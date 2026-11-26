@@ -1,0 +1,44 @@
+---
+description: Model selection policy for subagents in the Space Tones / mighty-tone project
+alwaysApply: true
+---
+
+# Agent Model Selection Policy
+
+When launching subagents via the `Task` tool, always choose the model based on task complexity:
+
+## Use `claude-opus-5-5-medium` (Opus 5.5) for:
+- Firmware source code changes (any `.cpp`, `.hpp`, `.c`, `.h` in `mighty-tone/firmware/`)
+- Feasibility analysis or architectural research
+- Protocol design (SysEx, BLE MIDI, CC map changes)
+- Security-sensitive or memory-critical firmware logic
+- Any task where a wrong answer could brick the amp or corrupt data
+- Multi-file refactors touching core state or protocol layers
+- Bug investigations in firmware or app state management
+
+## Use `claude-4.6-sonnet-max-thinking` (Sonnet) for:
+- UI-only Flutter/Dart changes (widget tweaks, color, layout)
+- Adding doc comments or updating string literals
+- Writing catalog/model data (e.g. `kDspCatalog` entries)
+- Small targeted fixes with a clear, pre-defined spec
+- Documentation updates
+
+## Default rule
+When in doubt, use Opus 5.5. The cost of a wrong firmware change far exceeds the token savings of using Sonnet on a critical task.
+
+## Mandatory context for ANY firmware agent
+Every agent that touches firmware MUST be told to read these docs BEFORE any analysis or code changes:
+1. `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — the authoritative platform spec (wins over all other docs)
+2. `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — full session history, binary composition, what's NUX vs. ours
+3. `mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md` — chip details, hook system, what we've reverse-engineered
+
+Failure to include these docs in a firmware agent prompt = wrong answers guaranteed.
+
+## Example
+```
+// Firmware Plan A dispatch — use Opus 5.5
+Task(..., subagent_type: "generalPurpose", model: "claude-opus-5-5-medium", ...)
+
+// DSP catalog entry update — Sonnet is fine
+Task(..., subagent_type: "generalPurpose", model: "claude-4.6-sonnet-max-thinking", ...)
+```

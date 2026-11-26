@@ -1,0 +1,36 @@
+---
+description: All firmware answers must be grounded in the REA and existing docs — no guessing
+alwaysApply: true
+---
+
+# No Guessing Rule — Firmware Answers Must Come from REA
+
+Every firmware claim must be grounded in one of:
+1. `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — the authoritative spec (always wins)
+2. `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — session history and binary composition
+3. `mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md` — chip details, hooks, REA findings
+4. `mighty-tone/firmware/v5/src/target/link/*.cpp` — our actual source (wins over docs for V5 behaviour)
+5. Direct REA output (Ghidra / REA MCP disassembly) for anything not yet in docs
+
+If the answer is not in these sources: say "we need to check the RE" and use the REA MCP tool (`user-rea`) to look it up. Never say "I think" or "probably" about firmware internals.
+
+## North Star alignment
+Every firmware decision must also be evaluated against `mighty-tone/docs/NORTH-STAR-VISION.md`. If a proposed change conflicts with the North Star, flag it explicitly before implementing.
+
+## What the REA gives us
+The REA (Reverse Engineering Analysis using Ghidra + REA MCP) produced:
+- Decompiled pseudo-C for every function in the NUX binary
+- All memory addresses, function pointers, data structure layouts
+- All callback table entries and their SRAM addresses
+- All SysEx command handlers, CC handlers, preset byte fields
+- Complete audio chain dispatch sequence
+
+This is BEHAVIORALLY equivalent to having NUX source code. We know what every function does.
+
+## What the REA does NOT give us
+- NUX's original variable names or build system
+- Ability to relink/recompile NUX's binary with different memory layout
+- Ability to change static .bss allocations without binary patching
+
+## For big structural changes (memory layout, new regions)
+These require binary patching at the .bss initialization level. This IS possible with REA knowledge — we have the addresses. But it must be verified against actual REA output before claiming it's feasible.
