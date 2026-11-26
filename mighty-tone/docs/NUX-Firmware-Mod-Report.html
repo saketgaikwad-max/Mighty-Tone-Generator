@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>NUX Mighty Space Firmware Modification — Feasibility Report</title>
+<style>
+  @page { margin: 1in; size: A4; }
+  body { font-family: -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 11pt; line-height: 1.6; color: #1a1a1a; max-width: 800px; margin: 0 auto; padding: 40px 20px; }
+  h1 { font-size: 22pt; border-bottom: 3px solid #1a1a1a; padding-bottom: 10px; margin-top: 0; }
+  h2 { font-size: 16pt; color: #2c3e50; border-bottom: 1px solid #ccc; padding-bottom: 6px; margin-top: 36px; page-break-after: avoid; }
+  h3 { font-size: 13pt; color: #34495e; margin-top: 24px; page-break-after: avoid; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 10pt; }
+  th, td { border: 1px solid #ccc; padding: 6px 10px; text-align: left; }
+  th { background: #f0f0f0; font-weight: 600; }
+  tr:nth-child(even) { background: #fafafa; }
+  code { background: #f4f4f4; padding: 1px 5px; border-radius: 3px; font-size: 10pt; font-family: 'SF Mono', Menlo, monospace; }
+  pre { background: #f4f4f4; padding: 12px; border-radius: 4px; overflow-x: auto; font-size: 9.5pt; font-family: 'SF Mono', Menlo, monospace; }
+  .verdict { background: #e8f5e9; border-left: 4px solid #4caf50; padding: 16px; margin: 20px 0; border-radius: 4px; }
+  .verdict h3 { margin-top: 0; color: #2e7d32; }
+  .warning { background: #fff3e0; border-left: 4px solid #ff9800; padding: 16px; margin: 20px 0; border-radius: 4px; }
+  .warning h3 { margin-top: 0; color: #e65100; }
+  .danger { background: #fce4ec; border-left: 4px solid #e53935; padding: 16px; margin: 20px 0; border-radius: 4px; }
+  .section-num { color: #888; }
+  .meta { color: #666; font-size: 10pt; margin-bottom: 30px; }
+  .page-break { page-break-before: always; }
+  ul { padding-left: 20px; }
+  li { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+
+<h1>NUX Mighty Space Firmware Modification</h1>
+<p style="font-size: 14pt; color: #555; margin-top: -8px;">Feasibility Report &amp; Research Findings</p>
+<div class="meta">
+  <strong>Prepared for:</strong> Saket Gaikwad<br>
+  <strong>Date:</strong> November 5, 2026<br>
+  <strong>Project:</strong> Mighty Tone &mdash; NUX Mighty Space Tone Generator<br>
+  <strong>Classification:</strong> Personal research / Not for distribution
+</div>
+
+<hr>
+
+<h2><span class="section-num">1.</span> Executive Summary</h2>
+
+<p>This report documents a feasibility study into modifying the NUX Mighty Space guitar amplifier firmware to support custom amp models using Neural Amp Modeler (NAM) technology. The goal is to allow the Mighty Tone app to generate tone patches that use <em>any</em> amp model &mdash; not just NUX's 29 built-in ones.</p>
+
+<div class="verdict">
+<h3>VERDICT: YES &mdash; This is feasible</h3>
+<p>An existing open-source project (<strong>mighty-nam</strong>) has already accomplished this on the NUX Mighty Plug Pro, a sibling device sharing the same processor chip and 98.95% identical firmware. The Mighty Space adaptation requires finding 15 device-specific function addresses in a 173 KB region of code &mdash; a well-scoped reverse engineering task with established tooling. The risk of permanently damaging the amp is very low due to bootloader-based recovery.</p>
+</div>
+
+<h2><span class="section-num">2.</span> Background</h2>
+
+<h3>2.1 The Problem</h3>
+<p>The NUX Mighty Space amp contains 29 built-in amp models and a fixed set of effects. The Mighty Tone app generates patches by selecting from these built-in options. Users cannot add new amp models (e.g., a Dumble, Diezel, or any custom tone) because the models are encoded in the amp's firmware, and the QR code/preset system can only reference models that exist on the chip.</p>
+
+<h3>2.2 The Proposed Solution</h3>
+<p>Modify the amp's firmware to replace the stock amp modeling engine with NAM (Neural Amp Modeler) inference. NAM uses AI-trained neural network "captures" of real amplifiers. With NAM on the chip, any amp ever captured could be loaded as a preset, giving Mighty Tone unlimited tone generation capability.</p>
+
+<h3>2.3 Inspiration</h3>
+<p>This investigation was prompted by the "Reverse Engineer Anything" (REA) movement and documented firmware hacks on the Line 6 HX Stomp (NAM support added via binary patching). A YouTube video by Rhett Shull documented these developments in the guitar community.</p>
+
+<h2><span class="section-num">3.</span> Key Discovery: mighty-nam</h2>
+
+<p>The most significant finding is the existence of <strong><a href="https://github.com/santismo/mighty-nam">santismo/mighty-nam</a></strong>, an active open-source project (MIT license) that has successfully modified the <strong>NUX Mighty Plug Pro</strong> firmware to run NAM.</p>
+
+<h3>3.1 What mighty-nam achieves</h3>
+<ul>
+  <li><strong>Replaces all 29 stock amp models</strong> with NAM A2 Lite neural network inference</li>
+  <li><strong>Keeps all stock effects</strong> &mdash; gate, compressor, drive, cabinet, EQ, modulation, delay, reverb</li>
+  <li><strong>Adds new effects</strong> &mdash; pitch shifter (&minus;12 to +12 semitones), auto wah (from open-source Daisy DSP library)</li>
+  <li><strong>Adds a looper</strong> &mdash; 30/60 seconds with overdub and undo/redo</li>
+  <li><strong>Provides control apps</strong> &mdash; Mac editor (Flutter) and phone controller (Web Bluetooth)</li>
+  <li><strong>Ships with starter captures</strong> &mdash; 3 MIT-licensed RiffSmith NAM models</li>
+</ul>
+
+<h3>3.2 How it works</h3>
+<ol>
+  <li>User downloads the official NUX V3.0.5 firmware from NUX's website</li>
+  <li>Opens a browser-based builder (runs entirely client-side, no uploads)</li>
+  <li>Builder patches the stock binary &mdash; injects compiled ARM code and NAM captures into reclaimed flash regions</li>
+  <li>User flashes the patched firmware using NUX's own Device Updater 2.2.1</li>
+</ol>
+<p>The builder distributes only the patch code, never NUX's proprietary firmware.</p>
+
+<h2 class="page-break"><span class="section-num">4.</span> Hardware Analysis</h2>
+
+<h3>4.1 Processor Identification</h3>
+<p>Both devices use the <strong>NXP MIMXRT1176</strong> (ARM Cortex-M7). This was confirmed directly from build paths embedded in both firmware binaries:</p>
+<pre>Space:    Y:\Studio\MIGHTY\SPACE\SPACE\master\devices\MIMXRT1176\drivers\fsl_*.c
+Plug Pro: Y:\Studio\MIGHTY\MP-3\MP-3\masterV2\devices\MIMXRT1176\drivers\fsl_*.c</pre>
+
+<h3>4.2 Hardware Specifications</h3>
+<table>
+  <tr><th>Parameter</th><th>Mighty Space</th><th>Mighty Plug Pro</th></tr>
+  <tr><td>SoC</td><td colspan="2" style="text-align:center">NXP MIMXRT1176 (Cortex-M7)</td></tr>
+  <tr><td>Sample Rate</td><td colspan="2" style="text-align:center">48 kHz / 32-bit</td></tr>
+  <tr><td>System Latency</td><td colspan="2" style="text-align:center">1.2 ms</td></tr>
+  <tr><td>IR Resolution</td><td colspan="2" style="text-align:center">512 samples</td></tr>
+  <tr><td>Effects Chain</td><td colspan="2" style="text-align:center">9 blocks, freely reorderable</td></tr>
+  <tr><td>Amp Models</td><td colspan="2" style="text-align:center">29 (TSAC-HD White-Box)</td></tr>
+  <tr><td>Output</td><td>2x4" speakers (30W Class-D) + headphones</td><td>Headphones only</td></tr>
+  <tr><td>Guitar Input</td><td>1/4" jack + B-5RC wireless</td><td>1/4" plug (direct)</td></tr>
+  <tr><td>Footswitch</td><td>2x TRS jacks</td><td>None</td></tr>
+  <tr><td>Dimensions</td><td>363 x 171 x 171 mm (4.06 kg)</td><td>81 x 41 x 30 mm (70 g)</td></tr>
+  <tr><td>Firmware Version</td><td>V3.0.4 (Oct 2024)</td><td>V3.0.5 (Aug 2024)</td></tr>
+</table>
+
+<h3>4.3 Space-Only Hardware Subsystems</h3>
+<p>The Mighty Space firmware includes additional NXP SDK drivers not present in the Plug Pro:</p>
+<ul>
+  <li><strong>fsl_lpspi.c</strong> (LPSPI5/6) &mdash; SPI buses for the Class-D amplifier and/or B-5RC wireless module</li>
+  <li><strong>fsl_semc.c</strong> &mdash; SDRAM controller, likely for speaker EQ processing</li>
+  <li>Additional GPIO configuration for footswitch jacks and speaker output routing</li>
+</ul>
+
+<h2><span class="section-num">5.</span> Firmware Binary Analysis</h2>
+
+<h3>5.1 Binary Comparison Results</h3>
+<table>
+  <tr><th>Metric</th><th>Value</th></tr>
+  <tr><td>Space firmware size</td><td>15,009,675 bytes</td></tr>
+  <tr><td>Plug Pro firmware size</td><td>15,009,655 bytes</td></tr>
+  <tr><td>Size difference</td><td><strong>20 bytes</strong></td></tr>
+  <tr><td>Byte-level match</td><td><strong>98.95%</strong> (14,852,051 / 15,009,655 bytes)</td></tr>
+  <tr><td>64KB blocks identical</td><td>225 / 230 (97.8%)</td></tr>
+</table>
+
+<h3>5.2 Region Map</h3>
+<table>
+  <tr><th>Region</th><th>Container Offset</th><th>Size</th><th>Status</th><th>Contents</th></tr>
+  <tr><td>1</td><td>0x000&ndash;0xC00</td><td>3 KB</td><td style="color:red">DIFFERENT</td><td>Container header, device name</td></tr>
+  <tr><td>2</td><td>0xC00&ndash;0x1C00</td><td>4 KB</td><td style="color:green">IDENTICAL</td><td>Small shared boot code</td></tr>
+  <tr><td>3</td><td>0x1C00&ndash;0x2C000</td><td>173 KB</td><td style="color:red">DIFFERENT</td><td>Device-specific init &amp; hardware drivers</td></tr>
+  <tr><td>4</td><td>0x2C000&ndash;0x43C00</td><td>95 KB</td><td style="color:green">IDENTICAL</td><td>Shared code</td></tr>
+  <tr><td>5</td><td>0x43C00&ndash;0x44400</td><td>2 KB</td><td style="color:red">DIFFERENT</td><td>Factory preset config (amp variant byte)</td></tr>
+  <tr><td>6</td><td>0x44400&ndash;0xE50400</td><td>14.7 MB</td><td style="color:green"><strong>IDENTICAL</strong></td><td>Entire DSP engine, amp models, effects</td></tr>
+  <tr><td>7</td><td>0xE50400&ndash;end</td><td>1 KB</td><td style="color:red">DIFFERENT</td><td>Changelog text, container footer</td></tr>
+</table>
+
+<h3>5.3 Container Format</h3>
+<p>Both firmwares use the <code>NUX DFU</code> container format (version 2) with TEXT, BINA, and EXTR sections. The BINA payload starts at container offset <code>0x3bc</code> in both files. <strong>No encryption or digital signatures</strong> &mdash; checksums only (MD5, Fletcher-32, CRC-32). This is the critical enabler for binary patching.</p>
+
+<h3>5.4 Protocol Compatibility</h3>
+<p>Analysis of the Mightier Amp source code confirms that the Mighty Space uses the <strong>exact same protocol handler</strong> (<code>PlugProCommunication</code>) and <strong>same preset format</strong> (<code>PlugProPreset</code>) as the Mighty Plug Pro. The Space is literally a code subclass, adding only: looper support, 10-band speaker EQ, and different BLE advertisement names.</p>
+
+<h2 class="page-break"><span class="section-num">6.</span> The Challenge: Hook Point Mapping</h2>
+
+<h3>6.1 What mighty-nam patches</h3>
+<p>The mighty-nam project modifies the Plug Pro firmware at 15 specific instruction addresses ("hooks") that redirect stock functions to custom NAM code, plus two code injection regions where new executable code is placed in reclaimed flash space.</p>
+
+<table>
+  <tr><th>Hook</th><th>Plug Pro Offset</th><th>Purpose</th></tr>
+  <tr><td>amp_process</td><td>0x55b4</td><td>Replace AMP DSP with NAM inference</td></tr>
+  <tr><td>amp_init</td><td>0x581a</td><td>Replace AMP init with NAM + bank code copy</td></tr>
+  <tr><td>bank_service</td><td>0x5868</td><td>Replace retired AMP service with preset recall</td></tr>
+  <tr><td>color_cycling</td><td>0x60ec</td><td>Hook preset color for NAM bank</td></tr>
+  <tr><td>dwt_reset</td><td>0x6498</td><td>Cycle counter reset tracker</td></tr>
+  <tr><td>preset_select</td><td>0x6a38</td><td>Hook preset button for NAM recall</td></tr>
+  <tr><td>codec_startup</td><td>0x8c96</td><td>ADC short-delay register write</td></tr>
+  <tr><td>button_handler</td><td>0xa05e</td><td>Looper gesture handling</td></tr>
+  <tr><td>active_dispatch</td><td>0xb23c</td><td>Replace effect dispatcher with active graph</td></tr>
+  <tr><td>audio_callback</td><td>0xe19c</td><td>Replace SAI audio IRQ with NAM processing</td></tr>
+  <tr><td>version_resp</td><td>0x1088c</td><td>Replace SysEx version with NAM identity</td></tr>
+  <tr><td>cmd_dispatch</td><td>0x21243</td><td>NAM protocol handler dispatch</td></tr>
+  <tr><td>irq_trampoline</td><td>0x229b0</td><td>Audio IRQ timing wrapper</td></tr>
+  <tr><td>retired_audio</td><td>0x1c0e8&ndash;0x1c270</td><td>Code injection (392 bytes)</td></tr>
+  <tr><td>nam_engine</td><td>0x1c45c&ndash;0x1d830</td><td>Code injection (5,076 bytes)</td></tr>
+</table>
+
+<h3>6.2 The problem</h3>
+<p><strong>All 15 hook points and both code injection regions fall in the 173 KB "different" region</strong> (Region 3 in the map above). The Space firmware has the same functions, but at different addresses because extra hardware initialization code (speakers, wireless, footswitch) shifts everything around.</p>
+
+<h3>6.3 What this means</h3>
+<p>We cannot simply copy the Plug Pro patch offsets to the Space firmware. Each hook address must be independently identified in the Space binary. However:</p>
+<ul>
+  <li>The functions <em>exist</em> in both &mdash; they're compiled from the same source code</li>
+  <li>The storage regions (preset bank, global settings, copied code) are at <em>identical</em> addresses</li>
+  <li>The NAM engine code itself is portable ARM Cortex-M7 code that needs no changes</li>
+  <li>Only the "wiring" (hook addresses) needs to be re-derived for the Space</li>
+</ul>
+
+<h3>6.4 Ghidra analysis status</h3>
+<p>Both firmware payloads have been imported into Ghidra 12.1.4 as ARM Cortex-M7 raw binaries (base address 0x30040000). Auto-analysis found 429 functions in the Space firmware and 470 in the Plug Pro. Function lists have been exported for comparison. Size-based matching identified plausible candidates for several hook points, but definitive matching requires Ghidra's Version Tracking binary diffing feature.</p>
+
+<h2 class="page-break"><span class="section-num">7.</span> Feasibility Assessment</h2>
+
+<div class="verdict">
+<h3>CAN WE PROCEED? YES</h3>
+<p>Every major technical unknown has been resolved. The remaining work is a well-scoped binary diffing task with established tooling and a complete reference implementation.</p>
+</div>
+
+<h3>7.1 What IS confirmed and ready</h3>
+<table>
+  <tr><th>Item</th><th>Status</th><th>Evidence</th></tr>
+  <tr><td>Same chip (MIMXRT1176)</td><td style="color:green"><strong>CONFIRMED</strong></td><td>Build paths in firmware strings</td></tr>
+  <tr><td>Same firmware format</td><td style="color:green"><strong>CONFIRMED</strong></td><td>NUX DFU v2, identical section layout</td></tr>
+  <tr><td>Same DSP engine</td><td style="color:green"><strong>CONFIRMED</strong></td><td>14.7 MB byte-identical</td></tr>
+  <tr><td>Same preset format</td><td style="color:green"><strong>CONFIRMED</strong></td><td>Identical bank addresses, Mightier Amp code</td></tr>
+  <tr><td>No encryption/signing</td><td style="color:green"><strong>CONFIRMED</strong></td><td>Checksums only in container</td></tr>
+  <tr><td>NAM engine portable</td><td style="color:green"><strong>CONFIRMED</strong></td><td>Generic Cortex-M7 code, same chip</td></tr>
+  <tr><td>Recovery possible</td><td style="color:green"><strong>CONFIRMED</strong></td><td>Bootloader separate, DFU mode exists</td></tr>
+  <tr><td>Proven on same chip</td><td style="color:green"><strong>CONFIRMED</strong></td><td>mighty-nam running on Mighty Plug Pro</td></tr>
+</table>
+
+<h3>7.2 What still needs work</h3>
+<table>
+  <tr><th>Task</th><th>Difficulty</th><th>Risk</th><th>Approach</th></tr>
+  <tr><td>Find 15 Space hook addresses</td><td>Medium</td><td>Zero (analysis only)</td><td>Ghidra Version Tracking binary diffing</td></tr>
+  <tr><td>Identify retired AMP code regions</td><td>Medium</td><td>Zero (analysis only)</td><td>Ghidra analysis of AMP model descriptor table</td></tr>
+  <tr><td>Validate Space hardware preservation</td><td>Low</td><td>Zero (analysis only)</td><td>Verify hooks don't touch speaker/wireless init</td></tr>
+  <tr><td>Build Space firmware builder</td><td>Medium</td><td>Zero (software only)</td><td>Adapt mighty-nam builder with Space addresses</td></tr>
+  <tr><td>Test with Unicorn emulator</td><td>Medium</td><td>Zero (emulation only)</td><td>Run mighty-nam test suite with Space addresses</td></tr>
+  <tr><td>Flash modified firmware</td><td>Low</td><td>Low (recoverable)</td><td>NUX Device Updater in DFU mode</td></tr>
+</table>
+
+<h3>7.3 Risk Assessment</h3>
+<table>
+  <tr><th>Risk</th><th>Level</th><th>Mitigation</th></tr>
+  <tr><td>Permanently brick the amp</td><td style="color:green"><strong>VERY LOW</strong></td><td>Bootloader is never modified; DFU recovery always available (USB + CHANNEL buttons)</td></tr>
+  <tr><td>Lose all presets and settings</td><td style="color:orange"><strong>CERTAIN</strong></td><td>Back up presets as QR codes first (Mighty Tone already does this)</td></tr>
+  <tr><td>Lose stock amp models</td><td style="color:orange"><strong>CERTAIN</strong> (while modded)</td><td>Reflash stock firmware to restore anytime</td></tr>
+  <tr><td>Speaker/wireless stops working</td><td style="color:green"><strong>LOW</strong></td><td>Separate hardware subsystems with independent drivers; patches don't touch their init code</td></tr>
+  <tr><td>Audio glitches or instability</td><td style="color:orange"><strong>MEDIUM</strong></td><td>NAM uses ~44-55% of CPU; timing-fault mute guard silences output on overrun (safe failure)</td></tr>
+  <tr><td>Firmware patch doesn't work</td><td style="color:orange"><strong>MEDIUM</strong></td><td>Validate everything in Ghidra + Unicorn emulator before touching hardware</td></tr>
+</table>
+
+<h2><span class="section-num">8.</span> Comparison with HX Stomp Precedent</h2>
+<p>The Line 6 HX Stomp NAM hack (by developer nocaseguy) serves as a proven precedent for this type of firmware modification.</p>
+<table>
+  <tr><th>Aspect</th><th>HX Stomp</th><th>NUX Mighty Plug Pro</th><th>NUX Mighty Space (target)</th></tr>
+  <tr><td>DSP Chip</td><td>ADSP-21469 SHARC</td><td>MIMXRT1176 (Cortex-M7)</td><td>MIMXRT1176 (Cortex-M7)</td></tr>
+  <tr><td>Firmware Protection</td><td>Checksums only</td><td>Checksums only</td><td>Checksums only</td></tr>
+  <tr><td>Patching Approach</td><td>Binary patch of stock</td><td>Binary patch of stock</td><td>Binary patch of stock (planned)</td></tr>
+  <tr><td>Recovery</td><td>Hardware DFU button</td><td>Blinking blue DFU</td><td>USB+CHANNEL DFU</td></tr>
+  <tr><td>Builder</td><td>Browser-based</td><td>Browser-based</td><td>Browser-based (planned)</td></tr>
+  <tr><td>Stock Effects</td><td>All preserved</td><td>All preserved</td><td>All preserved (planned)</td></tr>
+  <tr><td>Status</td><td>Working, community-tested</td><td>Experimental, limited testing</td><td>Research phase</td></tr>
+</table>
+
+<h2 class="page-break"><span class="section-num">9.</span> Recommended Next Steps</h2>
+
+<h3>Step 1: Binary Diffing (zero risk)</h3>
+<p>Use Ghidra's Version Tracking to match functions between the Space and Plug Pro Ghidra projects. Both projects are already imported and analyzed. This will produce the Space-equivalent addresses for all 15 hook points.</p>
+
+<h3>Step 2: Contact mighty-nam Developer (zero risk)</h3>
+<p>Open a GitHub issue on <code>santismo/mighty-nam</code> sharing these research findings. The developer has deep expertise and purpose-built tooling. They may be interested in collaborating on Space support.</p>
+
+<h3>Step 3: Create Space Address Map</h3>
+<p>Using the matched addresses from Step 1, create a Space-specific <code>relocations.json</code> mapping all Plug Pro addresses to their Space equivalents.</p>
+
+<h3>Step 4: Emulator Validation (zero risk)</h3>
+<p>Run the mighty-nam Unicorn CPU emulator test suite against the Space firmware with the new addresses. This verifies correctness without touching hardware.</p>
+
+<h3>Step 5: Build and Flash (low risk)</h3>
+<p>Create a Space-specific browser builder, generate a patched firmware image, and flash via NUX Device Updater in DFU mode.</p>
+
+<h3>Step 6: Integrate with Mighty Tone</h3>
+<p>Modify Mighty Tone to generate patches that reference NAM captures alongside NUX effects. QR codes would carry both stock effect settings and NAM model identifiers.</p>
+
+<h2><span class="section-num">10.</span> Tools and Resources</h2>
+
+<h3>10.1 Installed on this machine</h3>
+<ul>
+  <li><strong>Ghidra 12.1.4</strong> &mdash; <code>~/tools/ghidra_12.1.4_PUBLIC/</code></li>
+  <li><strong>JDK 21.0.5</strong> &mdash; <code>~/tools/jdk-21.0.5+11/</code></li>
+  <li><strong>REA 6.7.0</strong> &mdash; globally installed via npm (Reverse Engineer Anything)</li>
+  <li>Both firmware Ghidra projects at <code>~/Guitar/mighty-tone/research/firmware/ghidra-projects/</code></li>
+</ul>
+
+<h3>10.2 Key References</h3>
+<ul>
+  <li><strong>mighty-nam:</strong> <a href="https://github.com/santismo/mighty-nam">github.com/santismo/mighty-nam</a> (cloned at <code>~/Guitar/.research/mighty-nam</code>)</li>
+  <li><strong>Mightier Amp:</strong> <a href="https://github.com/tuntorius/mightier_amp">github.com/tuntorius/mightier_amp</a> (at <code>~/Guitar/.research/mightier_amp</code>)</li>
+  <li><strong>HX Stomp NAM (lite):</strong> <a href="https://github.com/nocaseguy/hx-stomp-nam-lite">github.com/nocaseguy/hx-stomp-nam-lite</a></li>
+  <li><strong>NXP MIMXRT1176 Reference Manual:</strong> <a href="https://www.nxp.com/docs/en/reference-manual/IMXRT1170RM.pdf">nxp.com (Rev. 5)</a></li>
+  <li><strong>NUX Firmware Downloads:</strong> <a href="https://nuxaudio.com/product/mightyspace/">nuxaudio.com/product/mightyspace/</a></li>
+</ul>
+
+<hr>
+<p style="text-align:center; color:#888; font-size:9pt; margin-top:30px;">
+  Generated November 5, 2026 &mdash; Mighty Tone Firmware Research Project<br>
+  To save as PDF: Open this file in a browser and press Cmd+P &gt; Save as PDF
+</p>
+
+</body>
+</html>

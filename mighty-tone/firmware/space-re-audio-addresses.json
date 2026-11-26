@@ -1,0 +1,96 @@
+{
+  "stock_reference": {
+    "file": "/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin",
+    "sha256": "29f0fa18c68ceadc75deff77b9203744869b7352dfec1dd3235cd96eabb9e930",
+    "warning": "firmware/spcnam01-payload.bin is NOT stock: sha256 5ba57fda... = the V1 candidate (plan candidate_sha256), patched at 0x5460 etc. rea-spcnam01-stock.snapshot was built from it. All addresses below were taken from the true stock file with Capstone, and checked against the PP V3.0.5 file plugpro-firmware-pure.bin (e971240a...) and the C-runtime RAM images v5/out/crt_SP.bin / crt_PP.bin."
+  },
+  "adc_input_buffer": {
+    "space": "0x2001a800",
+    "space_halves": ["0x2001a800", "0x2001a880"],
+    "space_layout": "int32 x 32 per half = 8 frames x 4 TDM slots, frame i slot k at [i*4+k]",
+    "v5_uses": "0x2001a800",
+    "match": true,
+    "confidence": "high",
+    "evidence": [
+      "Stock RX TCD built at 0xaab6: SADDR 0x404040a0 (SAI1 RDR0), NBYTES 0x40, CITER/BITER 2, DADDR 0x2001a800, scatter-gather to a second TCD with DADDR 0x2001a880 (literal 0xacc8)",
+      "IRQ 0xac4c picks the half by comparing eDMA TCD0 DLAST_SGA 0x40071018 with 0x2001aaa0, then calls 0x11444(rx, tx)",
+      "V5 mpp_probe_audio accepts only (0x2001a800,0x2001a900) or (0x2001a880,0x2001a980)"
+    ]
+  },
+  "dac_output_buffer": {
+    "space": "0x2001a900",
+    "space_halves": ["0x2001a900", "0x2001a980"],
+    "v5_uses": "0x2001a900",
+    "match": true,
+    "confidence": "high",
+    "evidence": ["TX TCD at 0xab18: SADDR 0x2001a900/0x2001a980, DADDR 0x40404020 (SAI1 TDR0)"]
+  },
+  "guitar_slot_selection": {
+    "space": "dual-ADC: slot 2 (high gain, x0.1, inverted) crossfaded with slot 3 (low gain, x-1.0) by 0x11b60, then x1.8076 -> mono buffer 0x2000b100",
+    "pp": "slot 3 only (PP 0xe6b0 unpack -> 0xe5e0 on slot 3); slot 2 = headset mic",
+    "v5_r3_uses": "rx[i*4+3] (slot 3 only, unscaled) = PP layout",
+    "v5_r4_uses": "stock Space routines 0x11939 -> 0x118c9 -> 0x377f x2 -> 0x11b61 -> 0x377f, output 0x2000b100",
+    "match_r3": false,
+    "match_r4": true,
+    "confidence": "high (code path and argument mapping); slot physical roles are inferred from code and codec registers, not measured",
+    "evidence": [
+      "0x11470 bl 0x11938(rx, 0x2000af40): de-interleaves slots 0..3 to 0x2000af40/af60/af80/afa0",
+      "0x11492 bl 0x118c8(0x2000afa0 slot3, 0x2000af80 slot2, 0x2000b040, 0x2000b060), coefficients/state 0x2000b378",
+      "gains from CRT .data: 0x2000af0c=-1.0 (slot3), 0x2000af10=0.1 (slot2), 0x2000af14=1.8076 (post-mix)",
+      "0x11b60: envelope of slot3 path (attack 0.0204, release 0.99996, x1.2, thresholds 0.0664/0.0941 at 0x2000b43c) -> out = s2 + (s3-s2)*min(w,1)",
+      "Codec table (21 regs, I2C 0x20) differs PP vs Space only in reg05 ADC2 gain (0x82 vs 0x22) and reg0B ADC input select (0x55 vs 0x06)",
+      "r4 source lines 546-553 of stock_chain_firmware.cpp map 1:1 to stock 0x1146a..0x114f6 (float-index offsets 0x36/0x2e/0x5e/0x66/0x11/0x12/0x13 = byte offsets 0xd8/0xb8/0x178/0x198/0x44/0x48/0x4c)"
+    ]
+  },
+  "audio_irq_handler": {
+    "space": "0xac4c",
+    "vector": "boot vector IRQ0 (DMA0/DMA16) = 0x25fdd, a veneer 'ldr r0,[pc]; bx r0' whose literal at 0x25fe0 = 0xac4d (V5 hooks exactly this word -> mpp_link_irq, which calls 0xac4d)",
+    "callback": "0x11444 (stock audio callback, replaced in V5 by mpp_probe_audio)",
+    "input_frontend_functions": {
+      "deinterleave": "0x11938",
+      "dc_block_2ch": "0x118c8",
+      "scale": "0x377e",
+      "dual_adc_crossfade": "0x11b60",
+      "chain_wrapper": "0x6f98 (copies r0 to node-0 buffers 0x2000ffc0/0x2000ffe0, runs dispatcher 0xda00, tails into preset level 0x6f5c)"
+    },
+    "secondary_path": "0xaa06 = SAI1 FIFO-polled IRQ handler (literal 0x26158) passing rx 0x20018390 / tx 0x200183d0 to 0x11444; not the DMA path. V5 would reject it as a fault. Whether it is ever enabled is unverified (low risk: DMA TCDs are configured by 0xaab6, called from 0xa98c)",
+    "confidence": "high"
+  },
+  "gpt_gate": {
+    "space": "GPT1 0x400ec000: CR=0x46, PR=0x17, IR=1, OCR1=100000 (init 0x96f0 / 0x9720); 0x9762 start, 0x9770 stop+read count into 0x2001492c",
+    "v5_uses": "CR 0x46, PR 23, IR 1, OCR1 100000, 0x20014928 == 24000000, ticks 0x2001492c",
+    "match": true,
+    "confidence": "high"
+  },
+  "master_gain_table_flash": {
+    "space": "0x248c0",
+    "space_absolute": "0x300248c0 (XIP alias; code reads the ITCM copy at 0x248c0)",
+    "contents": "101 float32, monotonic; [0]=-100 dB, [99]=-0.26 dB, [100]=0 dB; index = min(byte,99) for byte>=100",
+    "v5_uses": "0x248c0",
+    "match": true,
+    "confidence": "high",
+    "evidence": [
+      "Only two stock loaders: 0x11794 (master, byte 0x17) and 0x16724 (aux/line, byte 0x10)",
+      "The 400-byte table has no byte-identical copy anywhere in the PP image, so the V5 address cannot be a PP leftover"
+    ]
+  },
+  "master_runtime_state_sram": {
+    "space": "0x2000aec8 (output-stage block): route gains main 0x2000af38 (=2.0) and headphone 0x2000af3c (=0.3359); smoother state main +0x68/+0x6c, headphone +0x60/+0x64; coefficient 0x3f7fdf3b",
+    "space_knob_byte": "[[0x20006884]] + 0x17 (struct pointer stored at 0x2000687c+8); route select byte +6 (1 = headphone); byte +7 mutes main R",
+    "v5_uses": "0x20006884 -> +0x17 / +6 / +7; route gains 0x2000af38/0x2000af3c; private smoother state route_gain[2] in V5 .bss",
+    "match": true,
+    "confidence": "high",
+    "evidence": [
+      "Reader: stock 0x1177a..0x1183c (r4=0x2000aec8, r7=0x2000687c)",
+      "Writer: stock knob scanner 0xa578 (r4=0x2000687c, r7=100) stores (raw knob 0x2000e338[6]+1)*100/255 to [[0x2000687c+8]+0x17] at 0xa7a0",
+      "Route gain values from CRT .data image crt_SP.bin"
+    ]
+  },
+  "residual_pp_artifacts": [
+    {"where": "v5/src/target/link/tuner_capture.hpp:28", "issue": "Tuner reads raw slot 3 (rx[..*4+3]) = Space low-gain ADC, about 20 dB less sensitive than the stock front end. Not an address error.", "severity": "medium (tuner usability)"},
+    {"where": "v5/src/target/link/bluetooth_audio.cpp", "issue": "Uses PP address 0x200006f8 (PP headphone-master smoother) and the PP slot comment. In Space, 0x200006e8 is the aux-gain block used by 0x16718, so 0x200006f8 lands inside its scratch buffer. NOT compiled in the current build (no --bluetooth-audio).", "severity": "latent"},
+    {"where": "v5/src/target/link/link_firmware.cpp:51", "issue": "PP slot-3 reader; NOT compiled (--stock-chain substitutes stock_chain_firmware.cpp).", "severity": "latent"},
+    {"where": "codec reg 0x0A write (0xa114 hook)", "issue": "Writes 0x00->0x22 (ADC short delay), a PP-derived tweak. The register is 0x00 in both stock tables and the codec is the same part, so the meaning is the same. Not a cause of silence, but it is a deviation from stock.", "severity": "low"}
+  ],
+  "notes": "The audio-input buffer, IRQ, GPT gate, master table and master state addresses used by V5 are all Space-correct; no PP address leaked into the compiled input or master paths. The real input defect was semantic, not an address: r3 read the guitar the Plug Pro way (TDM slot 3 only). On Space, slot 3 is the low-gain ADC that stock only crossfades in on loud peaks, and normal-level guitar comes from slot 2. r4 (already in v5/src, VERIFICATION-V5.md section 11) calls the stock Space front end and was independently confirmed here argument by argument. Remaining hardware-only unknowns: physical slot roles (inferred from code and codec registers), the fault latch on GPT ticks >= 150, and the wireless-receiver input slot."
+}

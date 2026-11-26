@@ -1,6 +1,21 @@
 # Status
 
-Updated: 2026-10-20 (end of slice S1).
+## Space Tones (Firmware + Flutter App) — 2026-11-23
+
+| Item | State |
+|------|-------|
+| Firmware | SPCNAM01 V5 r21 — flashed, running on hardware |
+| Plan A source | Written (Tremolo/Phaser/AutoWah), **not compiled** → needs r22 build |
+| App | Code-complete Sprint 2; **never installed on a real device** |
+| Current phase | Plan A r22 build + app first device install |
+| Deep firmware audit | 🔄 Running (agent 0cb1e981) — Plan A correctness review; results pending |
+
+**Blockers:** ARM GCC toolchain not installed · Xcode not configured · Flutter SDK not installed  
+**Key docs:** `docs/FIRMWARE-HANDOFF-V3.md` (full session history) · `docs/EXECUTION-PLAN.md §3.2` (V1 task list T1–T12) · `app/STATUS.md` (app-level detail)
+
+---
+
+## Mighty Tone Generator (TypeScript/Vite PWA) — Updated 2026-10-20 (end of slice S1)
 
 | Slice | State | Notes |
 | --- | --- | --- |

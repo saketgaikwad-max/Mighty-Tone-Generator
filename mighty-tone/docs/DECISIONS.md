@@ -49,3 +49,49 @@ uses `paths` without `baseUrl` (deprecated in TypeScript 6). Use `npm ci` for re
   shows a name written into these bytes is unknown (check during U3).
 - Delay time calibration (R51): the clean fixture's Digital Delay decodes to ≈692 ms (raw 70). If the app's DLY page
   for preset 3 shows ≈692 ms (or the equivalent BPM), that verifies the `pro` tempo table without a new fixture.
+
+---
+
+# Space Tones App & Firmware — Decisions
+
+Short records of architecture decisions made during Space Tones development. Newest last.
+
+## STDEC-001: Graph engine replaces DaisySP blobs (North Star Layer-2 deviation)
+
+**Date:** 2026-11-24
+**Status:** Adopted in Session 8/9
+
+The [North Star Vision document](NORTH-STAR-VISION.md) describes a two-layer DSP extension model:
+- Layer 2 — DaisySP 4 KB compiled ARM blobs delivered over BLE, resident in the amp's BANKCODE region.
+- Layer 3 — BLE-installable compiled plugins with their own effect graph.
+
+The actual implementation deviates from both layers. Rather than delivering compiled blobs, the
+implementation uses a **primitive-graph engine**: effect behaviour is described as data graphs of
+firmware-resident primitive DSP operations (oscillators, filters, envelope followers, etc.) that are
+already compiled into the BANKCODE binary. Graphs are descriptors — structured data, not executable
+code — and can be stored in flash on the amp and distributed as files from the phone catalog.
+
+This avoids the BANKCODE size constraint on compiled blobs (656 B free as of r22), eliminates
+ARM cross-compilation from the phone-side toolchain, and means effect authoring is data-driven
+rather than firmware-compiled.
+
+Reference: `DSP-EFFECTS-LIBRARY-SPEC.md` §0.4 (primitive graph engine rationale).
+
+## STDEC-002: Supersede Handoff V3 Decision 4 — Phone-side DSP library
+
+**Date:** 2026-11-24
+**Status:** Adopted in Session 9
+
+FIRMWARE-HANDOFF-V3.md Session 8 Decision 4 stated:
+
+> Phone-side DSP library = UI catalog of compiled effects, NOT downloadable effect files.
+
+This decision is **superseded**. The phone-side DSP library **is** downloadable graph files:
+- Amp side: graph descriptors (`.graph` files) stored in the amp's flash (BANKCODE / V5-bank region).
+- Phone side: a catalog of graph descriptors that the app can browse, preview (parameter display),
+  and push to the amp via NS op NC + NW (Session 8 SysEx commands) or a future NS graph-upload op.
+
+Graph files are small, firmware-agnostic data blobs — not compiled ARM code — so they can be
+published to and downloaded from TONE3000 without an app release.
+
+Reference: `DSP-EFFECTS-LIBRARY-SPEC.md` §11.2 (catalog distribution and graph download flow).

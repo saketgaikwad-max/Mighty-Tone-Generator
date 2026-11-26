@@ -1,0 +1,112 @@
+{
+  "_meta": {
+    "firmware": "Space V3.0.4 stock, research/firmware/space-firmware-pure.bin (sha256 29f0fa18...)",
+    "reference": "Plug Pro V3.0.5 stock, research/firmware/plugpro-firmware-pure.bin (sha256 e971240a...)",
+    "v5_source": "firmware/v5/src (build sources from out/build-v5/build.json, linker target/link/usb_nam.ld)",
+    "address_convention": "Code addresses are payload offsets (ITCM, base 0). Odd values are Thumb function pointers. XIP flash alias = 0x30000000 + offset. RAM addresses are absolute.",
+    "confidence": "high = disassembly-verified on the Space binary; medium = pattern/structure match only; low = inference",
+    "evidence_tools": "firmware/v5/space_re/{tdis_sp.py, field_xref.py, indexed_census.py, xref_brute.py}, firmware/v5/verify_relocs.py",
+    "previously_verified_not_reinvestigated": [
+      "0x2001a800/0x2001a880 RX, 0x2001a900/0x2001a980 TX",
+      "0xac4c IRQ handler",
+      "0x20000274 codec table",
+      "0x248c0 master gain table",
+      "0x20006884 +0x17 master knob",
+      "0x2000af38/0x2000af3c route gains",
+      "0x5672 amp_init, 0x568a bank_service",
+      "0x2000b100 mono guitar buffer",
+      "0x11939, 0x118c9, 0x377f, 0x11b61 stock input functions"
+    ],
+    "result": "No PP-translated (Space-incorrect) address is reachable in the V5 build. needs_fix is empty. No v5/src files were modified."
+  },
+
+  "verified_correct": {
+    "A.preset_select": {"address": "0x73d0", "confidence": "high", "notes": "slot<7 guard; source 0x2000a598+0x2c+slot*128 = 0x2000a5c4+slot*128; memcpy (0x5368) to live copies 0x200068b4, 0x20006934, 0x20015d98. V5 hook site (LDR PC) in space_image_builder_v5.py. Called by button handler 0xc7e8..0xc818, MIDI Program Change handler 0xccce, and the boot loader (end of 0x7280..0x73b4)."},
+    "A.bank_service": {"address": "0x568a", "confidence": "high", "notes": "Previously verified. Stock body = bl 0x55ce; b.w 0x52c0 (amp-model arena loader). Hooked by V5 mpp_bank_service."},
+    "A.amp_init": {"address": "0x5672", "confidence": "high", "notes": "Previously verified. Stock: sets 0x20019916=1, bl 0x5726, bl 0x51e8, b.w 0x5220 (arena copy). Hooked by V5."},
+    "A.bank_request_trigger": {"address": "0xc7e8..0xc818 (button) / 0xccce (MIDI PC)", "confidence": "high", "notes": "There is no separate stock 'bank request' function. Preset change = write [*0x20006884]+2 = slot, then call 0x73d0. The button path walks the enabled mask *0x2000688c+0x13 and wraps after slot 6 (same semantics as PP 0xa0fc). MIDI PC writes program&0x7f to +2, then calls 0x73d0 (0x73d0 does the <7 check). mpp_bank_request is V5-internal code."},
+    "A.preset_save_stock": {"address": "0x740c", "confidence": "high", "notes": "save(slot): memcpy 0x200068b4 -> 0x2000a5c4+slot*128; 0xf2ea(EEPROM page slot+7, 128 bytes, write+verify+retry); ++0x20019922; readback. Callers 0x1468c (SysEx id 0x0b handler B) and 0x14da2 (id 0x75 system). Stock does NOT save presets to flash."},
+    "A.preset_storage_eeprom": {"address": "I2C EEPROM, bus addr 0xA0, 128-byte pages", "confidence": "high", "notes": "0xf280 page write (I2C write 0x9eaa + 20 ms delay 0xd2d4(0x4e20)); 0xf2d0 page read (0x9fb8); 0xf2ea write+memcmp(0xf370) verify+retry; I2C buffer 0x2000e9c0, busy flag 0x2001991c. Page 0 = 0x14-byte header plus an 8-byte signature check (mismatch -> factory reset 0x74d2). Pages 4 and 6 = 0x38-byte global blocks. Pages 7..13 = presets 0..6."},
+    "A.preset_ram_image": {"address": "0x2000a598 (size ~0x838)", "confidence": "high", "notes": "+0x00 header (0x2c); +0x2c 7 presets x 0x80 (0x2000a5c4+slot*128); globals at +0x740/+0x754/+0x78c/+0x7c4. V5 uses 0x2000a5c4 directly (VERIFICATION-V5 table)."},
+    "A.live_preset_copies": {"address": "0x200068b4, 0x20006934, 0x20015d98", "confidence": "high", "notes": "Destinations of 0x73d0. *0x2000687c points at the active one (0x200068b4)."},
+    "A.preset_init_defaults": {"address": "0x714c", "confidence": "high", "notes": "Initialises presets from defaults."},
+    "A.globals_unpack": {"address": "0x71fc / 0x722e", "confidence": "high", "notes": "0x722e writes settings +2 (current slot) at boot."},
+    "A.factory_reset": {"address": "0x74d2", "confidence": "high", "notes": "Defaults from flash 0x259f8; calls 0x78c2 (factory IR copy)."},
+    "A.v5_preset_bank_flash": {"address": "0x30384000..0x303a0000", "confidence": "high", "notes": "V5-owned (retired model-12 storage). No stock literal references 0x30384000..0x303a8000 (word scan over the whole payload = 0 hits)."},
+    "A.v5_globals_flash": {"address": "0x303a4000..0x303a6000", "confidence": "high", "notes": "V5-owned; 0 stock references."},
+    "A.v5_bankcode_flash": {"address": "load 0x303a6000 -> run 0x2030f000..0x20314000", "confidence": "high", "notes": "BANKCODE runs inside stock MPU region 7 (RBAR 0x20300017 at 0x83d0, RASR 0x03030027: XN=0, write-back cacheable). V5 cleans D-cache (0xe000ef68) and invalidates I-cache (0xe000ef50) after the copy."},
+    "A.flash_primitives": {"address": "erase 0x98d4 / program 0x9964 / read 0x99b0 / multi-page 0x99e0", "confidence": "high", "notes": "FlexSPI1 0x400cc000, helper 0x1087c. V5 calls 0x98d5, 0x9965, 0x99b1 (VERIFICATION-V5 also verified)."},
+    "A.user_ir_store": {"address": "0x30d30000..0x30dd2000", "confidence": "high", "notes": "54 slots x 0x3000 (0x224 header sector + 0x2000 data at slot+0x1000). Save 0x7786, directory load 0x7908, directory 0x20010330 (0x24 bytes/entry), data buffer 0x20010d38. Factory IRs at 0x30c80000 copied by 0x78c2. Disjoint from V5 regions."},
+    "A.fw_update_flag_region": {"address": "0x3003d000..0x3003efff (write at 0x3003df00)", "confidence": "high", "notes": "0x19304 erases 0x3003d000 and 0x3003e000 and writes 0x200 bytes from 0x200044c8. Reached from SysEx router predicate 0x19334 -> 0x19354. DANGER: boot region, V5 must never touch it."},
+
+    "B.active_dispatch": {"address": "0xda00", "confidence": "high", "notes": "Instruction-identical to PP 0xb23c. Chain order = preset+0x59..0x63 (11 bytes), route bits = preset+0x58&3, callbacks at 0x20000520+12*type, fade gains 0x200102c0, stage table 0x20000510. V5 hook site (LDR PC). V5 active_chain.cpp replacement uses p[1..9], p[89..99]."},
+    "B.route_manager": {"address": "0xd908 (V5 calls 0xd909)", "confidence": "high", "notes": "Instruction-identical to PP 0xb144. active_chain.cpp:64."},
+    "B.callback_table": {"address": "0x20000520 (12-byte entries {cb, flags, id+1})", "confidence": "high", "notes": "Index 0=0xda75, 1=0xdaf3, 2=0xdd69, 3=AMP 0x5461, 4=EQ 0xe847, 5=0x24cd5, 6=0xe017, 7=0xe3d7 (flag 0x22), 8=0xe63f (flag 0x22), 9=0xeb51, 10=0xda9b. Node index == preset byte index. active_chain.cpp:80."},
+    "B.node_records": {"address": "0x200005c0 / 0x200005c4", "confidence": "high", "notes": "Node input buffers 0x2000ffc0/0x2000ffe0. active_chain.cpp:65-66."},
+    "B.chain_buffers": {"address": "0x20010280, 0x200102a0, 0x200102c0", "confidence": "high", "notes": "active_chain.cpp:34,70."},
+    "B.amp_process_stock": {"address": "0x5460", "confidence": "high", "notes": "Reads preset[3]&0x40 bypass (0x55ae); amp params via map table 0x2000a180+0x6a (values 1..8) -> preset bytes 27..34. Uses the amp-model arena 0x202e4000..0x2031b000. V5 hook site (LDR PC); also the AMP callback table entry 0x5461."},
+    "B.eq_process_stock": {"address": "0xe846 (V5 calls 0xe847)", "confidence": "high", "notes": "Identical to PP 0xc03a; indexed parameter base preset+36 at 0xe834. cut_eq_runtime.cpp:7."},
+    "B.bypass_bits": {"address": "preset byte [node_index], bit 0x40", "confidence": "high", "notes": "Amp = preset[3]&0x40 (0x55ae). The dispatcher tests preset[node] for each node. V5 p[3]&0x40 and p[4]&63==4 (cut-EQ type) are consistent."},
+    "B.param_write_sysex": {"address": "SysEx F0 43 58 70, command table id 0x0d (A 0x146cb read / B 0x146fb write)", "confidence": "high", "notes": "id 0x0d B writes preset+0x5a..0x62 (chain order, 9 bytes) from msg+7, calls 0x143bc and 0x16628(0x20009a08, 8), then replies via 0x1440e (cmd 0x7e). id 3 B 0x14471 writes preset +0x55..0x57. id 0x0c A 0x1457f dumps the current preset. Per-parameter edits arrive through these command-table handlers (table at flash 0x243f4, RAM copy 0x20017e68)."},
+    "B.midi_cc_latch": {"address": "0xcc78 (CC) -> table 0x20016ba8", "confidence": "high", "notes": "Channel filter *0x2000688c+0x15 (0x10 = omni). flags[cc] |= 1 (USB) or 2 (BLE); value at +0x80 (USB) / +0x100 (BLE); +0x180 = pending-echo flags. CC echo/out: 0xeeb2, 0xefa2, 0xf19c (send USB 0xcc10, UART 0xcc44)."},
+    "B.midi_program_change": {"address": "0xccce", "confidence": "high", "notes": "Writes [*0x20006884]+2 = prog&0x7f, then calls 0x73d0. PC echo via 0xee6e. Lands in the V5 preset_select hook."},
+    "B.amp_model_arena": {"address": "0x202e4000..0x2031b000 (0x37000 bytes)", "confidence": "high", "notes": "Stock arena (literal at 0x5350/0x56cc; end 0x2031b000 = base+0x37000 at 0x52f4). Writers 0x51e8, 0x5220, 0x52c0, 0x5780 are reachable only from 0x55ce (<- 0x568a), 0x5672, 0x568a and 0x5460, all hooked by V5. No literal pointers to them. V5 STATE 0x202e4020..0x2030f000 and BANKCODE 0x2030f000..0x20314000 deliberately reuse this retired arena (named RETIRED_AMP_STATE in reclaimed_v1.ld). V5 never calls the arena functions."},
+
+    "C.usb_midi_rx": {"address": "0xae96(buf,len), called from 0x180f6", "confidence": "high", "notes": "Strips the USB-MIDI cable/CIN byte and writes ring 0x20018640."},
+    "C.ble_uart_rx": {"address": "LPUART1 eDMA ch3 -> 0x2001a000 (0x800 circular); 0xa304 copies to ring 0x20014c80", "confidence": "medium", "notes": "DMA position from CITER 0x40071076; TX 0xa2ea (DATA 0x4007c01c, STAT 0x4007c014). The register path is disassembly-verified; the claim that this UART is the BLE module is MEDIUM (inferred from the USB/UART channel split, no BLE GATT code on the MCU). The BLE MIDI characteristic write is handled by the BLE module, which forwards raw MIDI bytes over this UART."},
+    "C.midi_rings": {"address": "0x20018640 (USB), 0x20014c80 (UART)", "confidence": "high", "notes": "Ring layout: +0 write index, +4 read index, +0xc data, size 0x800."},
+    "C.midi_poll": {"address": "0xcd56 -> 0xcd1c (ch0 USB) / 0xcd2c (ch1 UART)", "confidence": "high", "notes": "ch0 is dropped if [0x200185d4]==0; ch1 is dropped if settings+0xe==0 && settings+0x71==1."},
+    "C.midi_parser_sysex_assembler": {"address": "0xcdaa(ring, channel)", "confidence": "high", "notes": "Assembles SysEx into 0x20016e28+1, length at +0x204. F7 is stored but not counted, so p[n]==0xf7 (matches V5 checks in stock_chain_firmware.cpp:624/640). Handles 0xB0 CC (-> 0xcc78) and 0xC0 PC (-> 0xccce)."},
+    "C.sysex_router": {"address": "0x151ac(frame, len, channel)", "confidence": "high", "notes": "Predicates in order: 0x150c6 (F0 43 58 70) -> cmd dispatcher 0x15004; 0x10ec8 -> 0x10ee8; 0x150e6 (F0 43 58 00) -> version 0x1502c; 0x19334 -> 0x19354 (fw-update); 0x15104 (F0 43 58 40) -> 0x15124; 0x142aa -> 0x14376; else 0x15238."},
+    "C.sysex_cmd_dispatcher": {"address": "0x15004", "confidence": "high", "notes": "Twin of PP 0x10864. id = msg[4]; 0x14ec8 selects handler B (record+5) if msg[5]==1, otherwise A (record+1). Log ring 0x20017438 (index 0x200174b8)."},
+    "C.sysex_cmd_table": {"address": "flash 0x243f4 (9-byte {id, A, B}, terminator 0x7f) -> RAM 0x20017e68 (id*9)", "confidence": "high", "notes": "0x14fce fills 128 defaults (stub 0x14457: replies cmd 0x7f sub 2 via 0x14938), then 0x14e9a copies the flash table. Boot caller 0xf222. Current handler pointer at 0x20017e64. Space-only id 0x1c (A 0x14cdd, B 0x14d15)."},
+    "C.version_response": {"address": "0x1502c", "confidence": "high", "notes": "F0 43 58 00 path. V5 hook DISABLED (builder asserts stock bytes)."},
+    "C.nam_transfer_entry": {"address": "flash 0x24407 = command-table id 4 handler A (stock value 0x14457)", "confidence": "high", "notes": "Space equivalent of PP 0x21243. A flash patch there takes effect via the boot copy to 0x20017e68+4*9+1. V5 hook DISABLED, so mpp_probe_query (the 'N' family: model/G/V/R/F/U/T/S/A/B/D/P/L) is unreachable from SysEx in the current build."},
+    "C.preset_dump_sysex": {"address": "id 0x0b handler A 0x145f3 (stored presets from 0x2000a5c4); id 0x0c handler A 0x1457f (current preset)", "confidence": "high", "notes": ""},
+    "C.preset_restore_sysex": {"address": "id 0x0b handler B 0x1466f", "confidence": "high", "notes": "Writes 0x200068b4, then calls 0x740c (EEPROM save)."},
+    "C.system_cmd": {"address": "id 0x75 handler B 0x14d71", "confidence": "high", "notes": "save 0x740c / factory reset 0x74d2 / 0x71fc."},
+    "C.ir_cmds": {"address": "ids 0x09/0x1a/0x10/0x53/0x54/0x50", "confidence": "high", "notes": "IR directory and data: 0x20010330, 0x20010d14, 0x20010d38."},
+    "C.sysex_send": {"address": "0x15238 (V5 0x15239)", "confidence": "high", "notes": "send(buf, len, channel): ch0 USB (ring 0x200174bc), ch1 UART. reply_transport.cpp:11, tuner.cpp:77."},
+    "C.reply_builder": {"address": "0x1440e (V5 0x1440f)", "confidence": "high", "notes": "(cmd, sub, data, len, channel)."},
+
+    "D.ptr_block": {"address": "0x2000687c", "confidence": "high", "notes": "+0 -> active preset record (0x200068b4); +8 -> settings (0x20006884 holds the pointer); +0x10 -> state (0x2000688c holds the pointer); +0x14 -> another block (byte +9 used for CC echo)."},
+    "D.preset_record_layout": {"address": "*0x2000687c", "confidence": "high", "notes": "Identical to PP. Direct bytes 1..9 = per-node enable/type; 0x4e..0x57 direct; indexed parameter bases 14, 19, 26 (amp, map -> 27..34), 36 (EQ), 69, 89, 90; 0x54 level (0x6f76); 0x58 route bits; 0x59..0x63 chain order. V5 p[3], p[4], p[27..35], p[36], p[37], p[84], p[89..99] all correct."},
+    "D.settings_byte_2_slot": {"address": "*0x20006884 + 2", "confidence": "high", "notes": "Same offset on PP. Written by 0x722e, 0xccce, the button handler. preset_runtime.cpp:73,119,155."},
+    "D.settings_byte_6_route": {"address": "*0x20006884 + 6", "confidence": "high", "notes": "Stock 0x1177c. listening.cpp:81 (headphone when ==1)."},
+    "D.settings_byte_7_mute": {"address": "*0x20006884 + 7", "confidence": "high", "notes": "Stock 0x1182e: non-zero -> 0x377e(buf, buf, 8, 0.0) mutes main right. listening.cpp:84."},
+    "D.settings_byte_0x17_master": {"address": "*0x20006884 + 0x17", "confidence": "high", "notes": "Previously verified; stock 0x117a4 min(.,99) into 0x248c0. listening.cpp:83."},
+    "D.state_byte_0x13_enabled_mask": {"address": "*0x2000688c + 0x13", "confidence": "high", "notes": "Button handler 0xc7e8..0xc818 loops over set bits. preset_runtime.cpp:55."},
+    "D.state_byte_0x15_midi_channel": {"address": "*0x2000688c + 0x15", "confidence": "high", "notes": "MIDI receive/transmit channel, 0x10 = omni (0xcc8a, 0xccde, 0xee7a). Not used by V5."},
+    "D.settings_pp_to_space_field_map": {"address": "PP->Space: +2->+2, +0x0d->+0x0e, +0x17->+0x18, +0x21->+0x26, +0x4f->+0x6e, +0x50->+0x6f, +0x51->+0x71, +0x55->+0x75, +0x56..58->+0x76..78, +0x5f->+0x80", "confidence": "high", "notes": "From field_xref votes at matched sites. NOTE: the Space +0x17 master knob is NOT the PP +0x17 (PP +0x17 = Space +0x18, a 0..3 cycle counter). V5 uses Space +0x17, which is correct. V5 uses no other settings byte."},
+
+    "E.audio_callback_hook": {"address": "0x11444", "confidence": "high", "notes": "Stock order: bl 0x9762, 0x158ac, 0x11138, 0xad60, 0x111c0, 0x11938, 0x11988. Same positions as PP 0xe1ae.. (0x82a6, 0x11448, 0xde24, 0x96b8, 0xdeb8)."},
+    "E.block_tick": {"address": "0x158ac (V5 0x158ad, stock_chain_firmware.cpp:496)", "confidence": "high", "notes": "Same role as PP 0x11448: sample counter [0x20018414+0x50] += 8, wrap at 48000 (0xbb80); +0x54 capped at 480000 (0x75300); software timers ticked via 0x159f0. The previous 10/53 body-similarity concern is resolved (PP adds LED GPIO; core is identical)."},
+    "E.gpt1_timer": {"address": "GPT1 0x400ec000 (+0 CR, +4 PR, +0xc IR, +0x10 OCR1, +0x24 CNT)", "confidence": "high", "notes": "Init 0x96fa/0x9732: CR=0x46, PR=0x17 (23), OCR1=0x186a0 (100000), IR=1. Start 0x9762 (CR|=1, V5 0x9763). Stop 0x9770 (V5 0x9771): stores CNT to 0x2001492c, clears EN, returns cnt/166.0. V5 guards (stock_chain_firmware.cpp:514-525, link_firmware.cpp:46-61) match exactly."},
+    "E.clock_hz_word": {"address": "0x20014928 (= 0x20014920+8)", "confidence": "high", "notes": "Written from 0x6880(2) at 0x96ee/0x972c; V5 expects 24000000."},
+    "E.tick_word": {"address": "0x2001492c", "confidence": "high", "notes": "Written by 0x9770 (GPT1 CNT)."},
+    "E.front_end_state": {"address": "0x2000aec8 (+0x44/+0x48/+0x4c gains fe[0x11..0x13], +0x78, +0x238)", "confidence": "high", "notes": "Literal in the stock callback pool 0x11c78. stock_chain_firmware.cpp:546-555."},
+    "E.master_wrapper": {"address": "0x6f98 (V5 0x6f99)", "confidence": "high", "notes": "45/45 instruction match (VERIFICATION-V5). Reads preset level 0x54 at 0x6f76."},
+    "E.usb_audio": {"address": "rec gain 0x11139, play gain 0x111c1, bufs 0x20019658/0x20019758, 0xad61, 0x2000c81c, 0x20013df0", "confidence": "high", "notes": "Call positions re-observed in the 0x11444 disassembly; pools verified in VERIFICATION-V5. usb_audio.cpp:7-14."},
+    "E.codec": {"address": "write 0x9e6d; table 0x20000274; reg10 0x2000027e; readback 0x200002a8/0x200002b2", "confidence": "high", "notes": "Readback = table+0x2a on both firmwares (VERIFICATION-V5). codec_startup.cpp:43-54."},
+    "E.misc_stock_ram": {"address": "0x20003ba0, 0x200043c4, 0x2000a5c4, 0x200068b4, 0x20006934", "confidence": "high", "notes": "VERIFICATION-V5 vote table plus the 0x73d0/0x740c disassembly here."},
+    "E.v5_linker_regions": {"address": "CODE 0x1f35c..0x20730; AUDIO_BODY 0x1efe8..0x1f170; STATE 0x202e4020..0x2030f000; BANKCODE 0x2030f000..0x20314000", "confidence": "high", "notes": "CODE/AUDIO_BODY verified retired (model-16 init and an unreferenced span) in VERIFICATION-V5. STATE/BANKCODE: see B.amp_model_arena."},
+    "E.non_address_constants": {"address": "0x129d8, 0x14714, 0x147d4, 0x14830, 0x14834, 0x74f, 0x186a0, 0x1d5b, 0x1fff, 0x3fff", "confidence": "high", "notes": "ELF disassembly: the A2Lite values are object offsets (ldr rX,=k; ldr [base,rX]); 0x74f is a model-size check; 0x186a0 is the GPT OCR value; 0x1fff/0x3fff are masks/divisors. None is a stock address."}
+  },
+
+  "needs_fix": {},
+
+  "unknown": {
+    "B.cc_to_parameter_apply": {"notes": "The consumer that applies latched CC values from 0x20016ba8 (+0x80/+0x100) to preset parameters was not found via direct literals (only 4 loaders: the latch plus 3 echo functions). It is probably reached via a base pointer. Not used by V5. LOW priority."},
+    "C.router_predicates_0x10ec8_0x142aa": {"notes": "0x10ec8->0x10ee8 and 0x142aa->0x14376 SysEx families are not characterised. Not used by V5."},
+    "C.ble_module_identity": {"notes": "The LPUART1 peer is inferred to be the BLE module (MEDIUM). Needs hardware confirmation or BLE-module firmware analysis."},
+    "A.content_table_0x30190000": {"notes": "0x30190000 index / 0x301a0000 data, 0x200 entries; likely drum patterns (MEDIUM). Disjoint from V5 regions."},
+    "D.settings_fields_unmapped": {"notes": "Space settings bytes 1, 4, 5, 9, 0xa, 0xd, 0x10, 0x16, 0x1b, 0x20, 0x21, 0x74 are accessed by stock but not semantically labelled. None is used by V5."},
+    "D.state_fields_0x0f_0x12": {"notes": "*0x2000688c +0x0f..0x12 are used by the USB gain path; semantics not labelled. Not used by V5."}
+  },
+
+  "dead_or_cosmetic_in_source": {
+    "mpp_fast_dispatch": {"file": "src/target/link/stock_chain_firmware.cpp", "notes": "Uses 0xda3d/0xda3f and cites patch site 0xda32, which the V5 builder never installs, so it is dead code. The offsets still match Space (0xda3c = blx ip). No change made."},
+    "build_report_strings": {"file": "src/tools/build_link_firmware.py", "notes": "Report-only metadata from older builds (e.g. 'retired stock audio callback body 0x1144c..0x118c2', copied_code_destination 0x20308000/0x20310000, later overwritten with 0x2030f000). Not linked."},
+    "comment_only_addresses": {"notes": "0x11470, 0x114f6, 0x14c2e, 0x14d5c, 0x11778, 0x1183c, 0x11988 appear only in comments and are Space-consistent."}
+  }
+}
