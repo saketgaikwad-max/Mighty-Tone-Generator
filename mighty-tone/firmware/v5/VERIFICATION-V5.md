@@ -1744,3 +1744,20 @@ r15–r22 were built from `out/r<N>-build/` driver scripts and are not logged in
   - Strum hard at high master: NP 112/114 rise, and reading 115 clears.
 - **Meter semantics:** `[0]`/`[3]` see whichever pair is routed; during a route change both pairs briefly carry signal. Counters are u32 and wrap after about 6.2 hours of continuous full clipping (2 × 16 samples × 6 kHz blocks).
 - All §21.7 and §23.5 items still apply.
+
+### 24.6 Field report 2026-11-26: r23 flash "did not take" — no defect in the r23 file
+
+**Report.** After a flash attempt, the BLE version query (`fw_check.py`) returned a build date at `[4..11]`, not `SPCNAM01`.
+
+**Suspects checked (all VERIFIED offline, `out/r23-recheck/`):**
+- **Container / bootloader CRC: refuted.** The NUX DFU v2 container has no checksum field (`space_patcher.py`: the file-size word at 0x08 is the only integrity field). All 27,793 record headers in r23 are byte-identical to stock, and so are r22, r10a and r4 (opcode plus page index only, with no per-page CRC). Like every earlier image, r23 differs from the stock container only inside the 512-byte page data. r4 and r10a, packaged the same way, flashed and booted on hardware. Identical header bytes `[0..63]` in r22 and r23 are therefore expected.
+- **"`SPCNAM01` missing from the file": explained.** The string is in the payload at `0x3667fc`, which is byte 508 of a 512-byte page. In the container, the 28-byte record header splits it 4 + 4, so `strings` on the `.bin` cannot find it. `pGPLUGPRO` is absent because r23 deleted the Plug Pro product string (§24.1); that is intended.
+- **Version hook: correct.** `0x1502c` holds `dff800f0 5df13020`, which loads `mpp_probe_version` at 0x2030f15d. The shipped BANKCODE disassembly matches the source. The stock router `0x151ac` is reached from exactly one site, the shared USB/BLE MIDI parser `bl 0x151ac` at `0xce22` (capstone, stock payload), and its `F0 43 58 00` branch is `b 0x1502c` at `0x151ee`. A running r23 therefore answers the BLE query with `SPCNAM01`.
+- **Linker / layout / boot: no change from §24.3–24.4.** `verify_r23.py` re-run gives 30/30 PASS. Emulation logs give: boot to `0x5b30`, `amp_init` OK, 0 faults, all 11 patch sites OK, and audio taps SHA-identical to r22.
+- **Reproducibility.** A clean rebuild from `src/` (with `ZIG_GLOBAL_CACHE_DIR` in the workspace; the builder was run with `--defer-emu`, which affects only the C-runtime emulation check) gives ELF `551721fa…`, unseeded payload `f433e246…`, seeded payload `983dc3f0…` and container **`3a1b3ca1815c3a5ed3618e4011ba5ca8226bc2ef3eb5c3aae57213dba9aa8537`**, bit-identical to the released file.
+
+**Conclusion.** The file is not the cause, and no rebuild is needed; the SHA-256 above stands.
+- If r23 had been written and crashed, there would be no BLE reply at all: the payload holds a single application image at `0x30040000`, and no backup image exists in it.
+- The amp answering like r6–r22 therefore means r23 was never written. Re-run the DFU procedure (§8 rung 1) and confirm that the updater reports completion.
+- The bootloader is outside the DFU payload and has not been reverse-engineered. Whether it has any pre-write rejection path **needs a check against the RE**.
+- `fw_check.py` cannot identify the build: r6–r22 all return the same stock date. Use `fw_check_r23.py` (BLE, read-only: version, NP 0, NP 1) or `query_v5_status.py` (USB). NP 1 = `0x7FF` means r23; `0x1` means r9–r22. If NP 1 = `0x7FF` but the version reply has no `SPCNAM01`, the BLE module is altering the reply, which would be a new finding.
