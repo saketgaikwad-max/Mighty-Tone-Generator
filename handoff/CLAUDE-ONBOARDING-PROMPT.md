@@ -119,11 +119,11 @@ Decide: do you have a terminal/tool access in this session?
 npm install -g rea-agents
 claude mcp add rea -s project -e JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home" -e GHIDRA_INSTALL_DIR="<ghidra_12.1.4_PUBLIC dir>" -- rea-agents mcp
 claude mcp add musicxml-abc -s project -- uvx --python 3.13 musicxml-abc-mcp
-git clone <garageband-llm-bridge repo> ~/garageband-llm-bridge && python3.13 -m venv ~/.music-tools-venv && ~/.music-tools-venv/bin/pip install -e ~/garageband-llm-bridge
+git clone https://github.com/extao15/garageband-llm-bridge.git ~/garageband-llm-bridge && python3.13 -m venv ~/.music-tools-venv && ~/.music-tools-venv/bin/pip install -e ~/garageband-llm-bridge
 claude mcp add garageband-bridge -s project -- ~/.music-tools-venv/bin/python ~/garageband-llm-bridge/garageband_mcp.py
 claude mcp add --transport http figma https://mcp.figma.com/mcp
 ```
-(The original `.cursor/mcp.json` defines `musicxml-abc` → `uvx --python 3.13 musicxml-abc-mcp` and `garageband-bridge` → `~/.music-tools-venv/bin/python ~/garageband-llm-bridge/garageband_mcp.py`. REA and Figma were user-level. None of them contain secrets.) Ask the user where the garageband-llm-bridge repo lives; it isn't inside Guitar. GarageBand bridge needs Accessibility + Screen Recording permission for the terminal. Then: "Run `claude`, type `/mcp`, and confirm each server shows connected." In REA, load `mighty-tone/firmware/rea-spcnam01-stock-CORRECT.mcp.snapshot`.
+(The original `.cursor/mcp.json` defines `musicxml-abc` → `uvx --python 3.13 musicxml-abc-mcp` and `garageband-bridge` → `~/.music-tools-venv/bin/python ~/garageband-llm-bridge/garageband_mcp.py`. REA and Figma were user-level. None of them contain secrets.) GarageBand bridge needs Accessibility + Screen Recording permission for the terminal. Then: "Run `claude`, type `/mcp`, and confirm each server shows connected." In REA, load `mighty-tone/firmware/rea-spcnam01-stock-CORRECT.mcp.snapshot`.
 
 **If Claude Pro (browser):** say exactly:
 "MCP servers (REA, GarageBand bridge, musicxml-abc) require Claude Code. Firmware reverse-engineering and GarageBand automation are not available in this session. Install Claude Code when ready."
