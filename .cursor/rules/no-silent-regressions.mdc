@@ -1,0 +1,34 @@
+---
+description: After any firmware or app change, verify existing audio and BLE functionality was not broken
+globs:
+  - "mighty-tone/firmware/**"
+  - "mighty-tone/app/**"
+alwaysApply: true
+---
+
+# No Silent Regressions Rule
+
+After every firmware build or app change, explicitly verify that previously-working capabilities are still intact. Never assume a change is safe without checking.
+
+## Firmware changes must verify:
+1. **Audio output still works** — if NAM was producing sound before, it must still produce sound after
+2. **NAM captures still load** — check NP page 5 (model CRC ≠ 0) after every DFU flash
+3. **Preset bytes unchanged** — run static check: preset bank byte-identical to previous build unless intentionally changed
+4. **No new forbidden commands** — grep for CC 29/30/83 and `F0 43 58 40` after every build
+5. **CPU budget preserved** — NP page 8 ticks must stay < 150 after any audio-path change
+
+## App changes must verify:
+1. **BLE connection still works** — if it connected before, it must still connect
+2. **Preset round-trip** — `fromBytes(toBytes(p))` must equal `p` for any existing preset fixture
+3. **NAM tone CC ranges** — no value ever sent outside gain≤96, bass/mid/treble≤24, mix≤100, out≤96
+4. **Save path** — NS op2 only, never `0x75 30 slot`
+
+## After a DFU flash specifically:
+- Always run `fw_check_usb.py` and confirm:
+  - NAM model CRC ≠ 0 (captures present)
+  - Listen mode = 0 (audio not disabled)
+  - Ready flag = 1
+- Then physically verify: plug in guitar, strum, confirm sound before declaring the flash successful
+
+## Principle
+A firmware flash that shows the correct version string but produces no audio is a FAILED flash. Version confirmation is necessary but not sufficient.
