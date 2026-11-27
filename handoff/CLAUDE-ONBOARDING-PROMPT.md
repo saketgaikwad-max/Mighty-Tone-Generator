@@ -36,7 +36,12 @@ Expect: `CONTEXT-BUDGET.md PROJECT-KNOWLEDGE.md RULES-COMPACT.md STARTUP-CHECKLI
 ## 🔧 Phase 2 — Installing core tools
 One step at a time. For each: purpose → command → wait for `done` → confirm with a version check → next.
 
-1. **Homebrew** (package manager for everything below):
+1. **Claude Code** (the AI coding CLI — needed for MCP servers and firmware RE work):
+   ```bash
+   npm install -g @anthropic-ai/claude-code
+   ```
+   Then: `claude --version`. Sign in when prompted (use your Anthropic/Claude account). Verify: `claude --help`.
+2. **Homebrew** (package manager for everything below):
    ```bash
    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
    ```
