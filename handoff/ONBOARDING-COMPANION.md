@@ -65,4 +65,4 @@ This is your guide to `CLAUDE-ONBOARDING-PROMPT.md`. Paste that file into Claude
 
 ---
 
-**Reminder:** never flash r22 until the static checks pass, `fw_check_usb.py` reports CRC ≠ 0, listen mode = 0 and ready = 1, and you've strummed and heard sound.
+**Reminder:** never flash r22 until it's verified. After flashing, a correct version string without audible sound counts as a failed flash.
