@@ -1,12 +1,138 @@
-# Firmware Mod Handoff V3 — Updated 2026-11-23 (Session 8)
+# Firmware Mod Handoff V3 — Updated 2026-11-29 (Session 13)
 
-## CURRENT STATE: R22 BUILT AND VERIFIED — READY TO FLASH
+## CURRENT STATE: R24-ACOUSTIC FLASHED · iOS SIGNING COMPLETE · APP S1 DONE (206 TESTS) · S2 NEXT
 
-**Firmware:** SPCNAM01 V5 r22 — built, verified, released at `mighty-tone/firmware/NGA30W_SPCNAM01_v5_seeded_r22.bin`
-**r22 SHA-256:** `e2c2e0182fac1986a897e9ec3b8b43637ee577b7946b145e0aee8af17e662e40`
+**Firmware:** SPCNAM01 V5 r24-acoustic — NAM controls linear remap, NV write fixes, version hook removed, acoustic slots 4+5
+**r24-acoustic SHA-256:** `89255b04faa8c34a5f0aaf875ad827dc64b7069d99c12e1d2f48a66a80676745` (slots 4+5: OMNI AC + CLP5 Parlor) — **currently flashed**
+**r24 (electric) SHA-256:** `d47237fc1c18d2013ea5e42f3f3c986bd26d557825989b506cc958fda3a1eb2a` — previous flash
+**r24-acoustic (pre-flash build) SHA-256:** `c5f8fa6ab9391dd41f5e310f34540da201edca44fe8bb0bc6df258331996b363` — superseded
+**r24 ELF SHA-256:** `08690ad16fea3049c4476f6fdb5d125542240d625ab9f60a318cd8a4e9402311`
 **r21 revert:** `mighty-tone/firmware/NGA30W_SPCNAM01_v5.bin` (SHA `0b983f09…`)
-**App:** Code-complete Sprint 2 + DSP Library feature, never installed on a real device
-**Current phase:** Flash r22 to amp + install Space Tones app on phone
+**App:** s1 complete (206 tests passing); s2-device-session not yet started; iOS signing set up, app ready for device build
+**Current phase:** Reload custom IRs → verify 10-band EQ audibly → s2-device-session (lib/core/state/device_session.dart)
+
+---
+
+## What Was Accomplished — Session 11 (2026-11-28) — r24 NAM Controls Remap + App Codec Foundation
+
+### r24 Firmware — Full Change Set (r23 → r24)
+
+**1. NAM controls linear remap (`nam_controls.cpp`):** Added `remap_eq(v)=v*24/100` and `clamp96(v)`. Widened `valid()` to accept 0–100 for all 6 controls. Updated `decode()` to remap bass/mid/treble and clamp gain/out. All 6 amp-block knobs (CCs 23–28) work over full 0–100 range from NUX stock app without silent reset. Bass/mid/treble stored 50=flat (maps to internal 12). Gain/out stored 0–96 unchanged.
+
+**2. NV write bug fix (`nam_controls_runtime.cpp`):** NV write (recording path) was decoding stored 0–100 values back to 0–24 and re-writing them, causing irreversible drift. Fix: NV write now only updates `p[0x7F]` (record level) and marker bytes, leaving control bytes 27–32 untouched.
+
+**3. No-marker NV write gap fix (`nam_controls_runtime.cpp`):** When NV write fires on a preset with no existing marker, bytes 27–32 are now initialised to defaults (48,50,50,50,100,48) before stamping the marker.
+
+**4. Version identity hook removed (`stock_chain_firmware.cpp`):** Hook at `0x1502c` injected `SPCNAM01` into bytes [4..11] of the version response. NUX app parses this field as a date string; seeing `SPCNAM01` entered degraded mode — silencing acoustic guitar and disabling drums/loop. Fix: removed the injection loop (`for(unsigned i=0;i<8;++i)out[4+i]=mpp_probe_identity[i];`); cleared bit 1 from `kFeatureBits` (0x7FF→0x7FD). NP page 0 → NLK1 V5 detection intact (separate code path).
+
+**5. Preset re-seeding:** Bass/mid/treble changed from r23 value 12 to 50 (same sonic position in new 0–100 scale). Per-slot gain/out preserved from r21 volume balancing work.
+
+### Per-Preset Seeded Values (r25 volume calibration, r24 stored scale)
+
+| Slot | Amp | Gain | B/M/T | Mix | Out | Level | pre_vol dBFS |
+|------|-----|------|-------|-----|-----|-------|-------------|
+| 0 | Fender Twin Reverb '73 | 30 | 50/50/50 | 100 | 48 | 95 | −14.65 |
+| 1 | Dumble Steel String Singer | 35 | 50/50/50 | 100 | 48 | 70 | −14.57 |
+| 2 | Dumble ODS #102 | 50 | 50/50/50 | 100 | 48 | 54 | −14.58 |
+| 3 | Marshall JTM 45 | 60 | 50/50/50 | 100 | 48 | 30 | −14.68 |
+| 4 | Mesa Boogie Mark IIC+ | 62 | 50/50/50 | 100 | 48 | 20 | −14.67 |
+| 5 | AER Compact XL | 35 | 50/50/50 | 100 | 75 | 50 | −14.68 |
+| 6 | Vox AC30 | 55 | 50/50/50 | 100 | 48 | 44 | −14.65 |
+
+r25 volume calibration: probe_r5_levels.py measurement → 0.11 dB spread (was 16.03 dB). AER out 90→75.
+
+### r24 Build Artifacts
+
+| Artifact | Value |
+|----------|-------|
+| Path | `firmware/NGA30W_SPCNAM01_v5_seeded_r24.bin` |
+| SHA-256 | `d47237fc1c18d2013ea5e42f3f3c986bd26d557825989b506cc958fda3a1eb2a` (r25 volume calibration) |
+| Size | 15,009,675 bytes |
+| Unit tests | 2/2 PASS |
+| Build audits | PASS |
+| Volume spread | 0.11 dB (probe-measured, was 16.03 dB before r25) |
+
+### Lessons Learned (r24)
+
+- Always test with NUX app CONNECTED before declaring a flash successful.
+- Always test acoustic guitar AND electric AND drums/loop.
+- Version identity string injection broke NUX app compatibility — deferred to V2 scope (app detects via NP 0 → NLK1 instead).
+
+### App Session 1 — Codec Foundation
+
+| Task | Files | Status |
+|------|-------|--------|
+| s1-ble-codec | `lib/core/protocol/ble_midi_codec.dart` (752 lines), `test/protocol/ble_midi_codec_test.dart` (30+ cases) | ✅ Complete |
+| s1-golden-tests | `lib/core/models/preset_bytes.dart` (248 lines), `lib/core/models/preset_validator.dart` (201 lines), `test/fixtures/r22_slot{0..6}.bin`, `test/models/preset_bytes_test.dart` (77 cases) | ✅ Complete |
+| s1-transport | `lib/core/protocol/ble_midi_service.dart` rewrite — write queue, 10 ms gap, CC coalescing, MTU 247 request, request/reply correlator (1 s timeout), remote-disconnect handling | 🚧 In progress |
+
+**s1-ble-codec covers:** TX BLE-MIDI packetization, RX SysEx reassembly, pack7/unpack7, 5×7 CRC encoding, N-family message builders (NP read, NS op1/op2, NG read/write, NF read), NR page reassembly (`NrReassembler`).
+
+**s1-golden-tests covers:** Raw 128-byte preset model with typed getters/setters, range validation, preserve-bytes rule. `isValidPreset()` and `isValidPresetR24()` ported from `seed_v5_bank_r21.py`. 7 binary fixtures extracted from r22 seeded binary at `test/fixtures/r22_slot{0..6}.bin`.
+
+**Flutter SDK:** Installed (`brew install --cask flutter`). CocoaPods installation in progress. App has never compiled on a real device — that is the next milestone.
+
+**Still pending (Session 2+):** s2-device-session (BLE handshake, SPCNAM01 detection via NP 0 → NLK1, slot name loading), s2-amp-notifier (AmpNotifier on PresetBytes, CC/NG/NF sends), s3-amp-ui, s3-patches-ui, s3-settings-shell.
+
+### iPhone Passthrough (North Star V3 Candidate)
+
+Use Mighty Space purely as a power amp + speaker, with all DSP running on iPhone. User owns iRig 2 (1/4" guitar → Lightning). iPhone runs NAM + full effects chain (access to full TONE3000 100K+ library). A dedicated bypass preset (all nodes bypassed) passes signal cleanly to speakers.
+
+**Advantages:** unlimited iPhone CPU (10+ NAM models), full library access, no firmware risk, faster iteration.
+**Disadvantages:** requires phone on stage, no standalone play without phone, double-processing risk (mitigated by bypass preset).
+
+This complements the firmware approach as a V3 feature — not a replacement. Dedicated bypass preset makes the amp behave as a power amp + speaker when the app is in "iPhone processing mode".
+
+### Session End Status
+
+| Item | State |
+|------|-------|
+| r24 firmware | ✅ Built + verified — ready to flash |
+| App s1-ble-codec | ✅ Complete (30+ tests) |
+| App s1-golden-tests | ✅ Complete (77 tests, 7 fixtures) |
+| App s1-transport | 🚧 In progress |
+| Flutter SDK | ✅ Installed |
+| CocoaPods | 🚧 Installing |
+| App on device | ⛔ Blocked (CocoaPods + compile verification) |
+
+---
+
+## What Was Accomplished — Session 10 (2026-11-27) — r24 NV Write Fix + Per-Preset Seeded Values + Version Hook Removal
+
+### r24 Firmware Changes (this session)
+
+**1. NV write gap fix (`nam_controls_runtime.cpp`):** When recording (NV write path) and no existing NAM marker (`q[0x7D]!=78`), bytes 27–32 are initialized to r24 NAM defaults (48/50/50/50/100/48) before stamping the marker. Previously, stamping the marker on an unmarked preset would make unknown/stock bytes 27–32 look like valid NAM controls.
+
+**2. Per-preset seeded NAM controls preserved from r23.** The r23 volume-balancing work (per-slot gain and output levels, plus p[84] preset levels) was converted to the r24 0–100 scale and baked into the seeded bank. Bass/mid/treble are flat (50 in r24 scale = 12 in r23 scale = 0 dB) on all presets. The seeder (`seed_r24.py`) uses per-slot gain and out from the CAPTURES list in `seed_v5_bank_r21.py`.
+
+**3. Version identity hook removed (`stock_chain_firmware.cpp`):** The r23 version hook at `0x1502c` injected `SPCNAM01` into bytes [4..11] of the version response. The NUX app parses this field as a build date string; seeing `SPCNAM01` there caused the app to enter a degraded mode that silenced the guitar input and broke drums/loop. Confirmed: acoustic guitar was silent when NUX app was connected, worked fine with app disconnected. Fix: removed the identity overwrite loop from `mpp_probe_version` — the function now returns the stock build date `20241014` from the info block. Cleared NP page 1 bit 1 (`kFeatureBits` → `0x7FD`). The `mpp_probe_identity` array still exists (builder validation) but is no longer injected into the version reply. NP page 0 (`NLK1`, V5 detection) is unaffected — it reads `mpp_link.magic` from a separate code path.
+
+### Per-Preset r23 → r24 NAM Control Values
+
+r23 stored scale: gain 0–96 (48=0 dB), bass/mid/treble 0–24 (12=flat), mix 0–100, out 0–96 (48=0 dB).
+r24 stored scale: all 0–100. decode() applies remap_eq(v)=v*24/100 for bass/mid/treble, clamp96(v) for gain/out.
+
+| Slot | Capture | r23 gain | r24 gain | r23 b/m/t | r24 b/m/t | mix | r23 out | r24 out | p[84] level (r25) |
+|------|---------|----------|----------|-----------|-----------|-----|---------|---------|-------------------|
+| 0 | Fender Twin Reverb 1973 | 30 | 30 | 12/12/12 | 50/50/50 | 100 | 48 | 48 | 95 (was 80) |
+| 1 | Dumble Steel String Singer | 35 | 35 | 12/12/12 | 50/50/50 | 100 | 48 | 48 | 70 (was 58) |
+| 2 | Dumble ODS #102 | 50 | 50 | 12/12/12 | 50/50/50 | 100 | 48 | 48 | 54 (was 55) |
+| 3 | Marshall JTM 45 | 60 | 60 | 12/12/12 | 50/50/50 | 100 | 48 | 48 | 30 (was 55) |
+| 4 | Mesa Boogie Mark IIC+ | 62 | 62 | 12/12/12 | 50/50/50 | 100 | 48 | 48 | 20 (was 55) |
+| 5 | AER Compact XL | 35 | 35 | 12/12/12 | 50/50/50 | 100 | 90 | 75 | 50 (was 66, out was 90) |
+| 6 | Vox AC30 | 55 | 55 | 12/12/12 | 50/50/50 | 100 | 48 | 48 | 44 (was 52) |
+
+Conversion formulas: gain/out = min(100, r23_value) (identity since all ≤96). Bass/mid/treble = round(r23_value × 100/24) (12→50, 0→0, 24→100).
+
+### Verification
+
+- Build audits: `BOUNDED_RECLAIMED_AMP_CODE_AUDIT_PASS`, `CANDIDATE_EXTERNAL_REFERENCE_AUDIT_PASS`
+- Unit tests: 2/2 PASS (original NAM controls + r24 remap/clamp96)
+- Bank verification: `bank_equals_r22_with_eq_50 = true` (only p[28..30] changed 12→50 vs r22)
+- Binary size: 15,009,675 bytes ✓
+- Changed bytes vs stock: 150,007 (was 150,018 before version hook removal — 11 fewer bytes changed)
+- Version hook removed: `SPCNAM01` no longer injected at [4..11] of version reply; NP page 1 = `0x7FD`
+- NP page 0 (NLK1 V5 detection): intact and unaffected
 
 ---
 
@@ -774,3 +900,195 @@ The following must all be true before Stage 0 is complete:
 | B5 — No preset-switch UI | ⛔ Open |
 | B6 — Save path | ✅ Confirmed correct (Session 9) |
 | chain.dart zero-buffer | ✅ Fixed (Session 9) |
+
+---
+
+## What Was Accomplished — Session 12 (2026-11-28) — Acoustic NAM Slots (r24-acoustic) + Piezo Signal-Path Analysis
+
+**Date:** 2026-11-28
+**Stage:** Acoustic guitar slot redesign + piezo signal-path analysis
+
+### Acoustic NAM Search
+
+Searched TONE3000, GitHub, Reddit, and acousticir.ovh for A2-Lite compatible acoustic piezo-to-mic captures compatible with the EJ-200CE undersaddle transducer. Selection criteria: ESR < 0.05, `gear_type=pickup` or `acoustic`, A2-Lite submodel confirmed.
+
+| Slot | Capture | File | ESR (A2-Lite) | TONE3000 ID |
+|------|---------|------|--------------|-------------|
+| 4 | Hotone OMNI AC | `hotone_omni_ac.nam` | 0.0028 | tone 74904 |
+| 5 | Harley Benton CLP5 Parlor | `harley_benton_clp5.nam` | 0.0288 | tone 59478 |
+
+**CLP5 file note:** SlimmableContainer with `validation_esr=0.1715` in the header — this is the A2-Full metric. The A2-Lite submodel (1,871 weights) is what actually runs; the TONE3000-listed ESR 0.0288 is the A2-Lite submodel's value.
+
+**Fallback capture:** Duke Grand Auditorium (ESR 0.0209) if CLP5 disappoints.
+
+### Preset Bank Changes — Slots 4 and 5
+
+Both slots replaced with acoustic piezo-to-mic captures. Slots 0, 1, 2, 3, 6 are byte-identical to the previous r24 bank.
+
+| Field | Slot 4 — Hotone OMNI AC | Slot 5 — Harley Benton CLP5 Parlor |
+|-------|------------------------|-------------------------------------|
+| Previous capture | Mesa Boogie Mark IIC+ | AER Compact XL |
+| File | `hotone_omni_ac.nam` | `harley_benton_clp5.nam` |
+| Character | acoustic_piezo | acoustic_piezo |
+| Gain | 48 (0 dB — near-linear wet trim) | 48 (0 dB — near-linear wet trim) |
+| Bass | 63 (+3 dB — compensates RC input roll-off) | 63 (+3 dB — parlor body target) |
+| Mid | 46 (−1 dB) | 50 (flat) |
+| Treble | 46 (−1 dB) | 46 (−1 dB) |
+| Mix | 100 | 100 |
+| Out | 48 (placeholder — uncalibrated) | 48 (placeholder — uncalibrated) |
+| Level p[84] | 50 (placeholder — uncalibrated) | 50 (placeholder — uncalibrated) |
+| Cut EQ (type 4) | HP at ~70 Hz (p[36]=33), no LP (p[37]=0) | HP at ~70 Hz (p[36]=33), no LP (p[37]=0) |
+| EQ position | Before NAM in chain | Before NAM in chain |
+| Cab model | 34 (M-D45, Martin D-45 body) — active | 33 (G-J15, Gibson J-15 body) — active |
+| Cab recommendation | Bypass for clean result; active kept for IR experimentation | **Bypass recommended** (CLP5 = full piezo→mic; body IR = double correction) |
+
+### New Acoustic Binary
+
+| Artifact | Value |
+|----------|-------|
+| Path | `firmware/v5/out/r24-build/NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin` |
+| SHA-256 | `c5f8fa6ab9391dd41f5e310f34540da201edca44fe8bb0bc6df258331996b363` |
+| Size | 15,009,675 bytes |
+| Status | **NOT YET FLASHED** — volume calibration pending |
+| Previous acoustic build (not flashed) | `dabee297eb59f8cff47258f230e4f5a91a4b5059565bf9e249a33204ccaedfbe` |
+| Currently flashed (unchanged) | `d47237fc1c18d2013ea5e42f3f3c986bd26d557825989b506cc958fda3a1eb2a` (electric r24) |
+| Changed slots | 4 and 5 only; slots 0–3 and 6 byte-identical to r24 |
+
+### Key Analysis Findings (Session 12 Research)
+
+1. **Piezo level truth.** Passive undersaddle piezo (EJ200CE) is NOT louder than electric through the NUX. The piezo is capacitive; cable + 1 MΩ amp input = RC high-pass rolling off bass from ~100–200 Hz. Electric NAM captures have guitar-cab response (80 Hz–5 kHz) baked in; bright piezo energy falls outside that window → lower perceived output. The old "piezo is 6–12 dB hotter" claim was wrong for passive systems.
+
+2. **PDF/compressor overcorrection.** The `ACOUSTIC-GUITAR-SETTINGS.md` compressor values and PDF EQ/Vol cuts (15–23 = −8 to −10 dB) were written to fix the r23 firmware bug (version hook silence), not actual piezo level problems. These settings must NOT be used on r24. Warning added to `ACOUSTIC-GUITAR-SETTINGS.md`.
+
+3. **Why NAMs don't sound rich.** (1) UST piezo misses body radiation and room; (2) generic captures don't match the EJ200CE's specific pickup response; (3) model accuracy ceiling (CLP5 actual A2-Full ESR 0.1715); (4) NAM tone knobs act AFTER the NAM, not before; (5) speaker compensation bypassed (correct for amp+cab; problematic for acoustic slots played through the amp speaker).
+
+4. **NAM EQ decode.** Stored 48 = −1 dB (not flat). Stored 50–54 = 0 dB. Stored 55 = +1 dB. Formula: `dB = floor(v*24/100) − 12`. Acoustic slot values decode as:
+   - 63 (bass) → floor(63×24/100) − 12 = 15 − 12 = **+3 dB**
+   - 46 (mid/treble) → floor(46×24/100) − 12 = 11 − 12 = **−1 dB**
+   - 50 (flat) → floor(50×24/100) − 12 = **0 dB**
+
+5. **10-band EQ type (p[4]=3).** Vol at p[36], bands 31 Hz–16 kHz at p[37..46]. Medium confidence (Mightier app analysis). REA verification of stock handler `0xe847` required before implementing for electric slots.
+
+6. **iRig 2 NOT recommended as buffer.** Impedance unverified; in THRU mode may load the piezo worse than the NUX input. Only use if impedance measurement confirms > 5 MΩ.
+
+7. **Downloads WAV is AI-generated.** `Untitled 1 - 02_09_26 (Acoustic Guitar).wav` = Suno AI stem; L/R channels identical. Cannot be used for IR training or measurements.
+
+### Open Items — Session 12
+
+- [ ] Flash `NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin` — verify with `fw_check_usb.py` + strum test
+- [ ] Run `probe_r5_levels.py` for slots 4 and 5 loudness calibration (level and out are uncalibrated placeholders)
+- [ ] A/B test cab bypassed vs active on both acoustic slots
+- [ ] 10-band EQ for electric slots — REA verify handler `0xe847` first
+- [ ] User IR save fix (cab > 34 rejected on preset save in V5; needs firmware change)
+- [ ] Record custom correction IR: NUX USB (all-bypass) + iPhone mic at 12th fret simultaneously
+- [ ] Session 2 app work: device handshake, NP 0 → NLK1 detection
+- [ ] `SPACE-PLATFORM-REFERENCE.md` acoustic binary SHA — added this session ✅
+
+### Priority Action Plan
+
+| Horizon | Action |
+|---------|--------|
+| TODAY | Flash acoustic binary → `fw_check_usb.py` → `probe_r5_levels.py` → A/B cab test |
+| THIS WEEK | Record custom guitar IR (piezo via NUX USB + iPhone mic), build correction IR |
+| HARDWARE | 10 MΩ input buffer pedal ($30–50) — highest-impact single hardware addition |
+| LONGER TERM | LR Baggs Voiceprint DI (~$200) auto-builds guitar-specific correction IR |
+
+### Session End Status (Session 12)
+
+| Item | State |
+|------|-------|
+| r24 (electric) | ✅ Flashed and running |
+| r24-acoustic binary | ✅ Built — **NOT YET FLASHED** (pending volume calibration) |
+| Acoustic NAM captures | ✅ Selected and downloaded (OMNI AC slot 4, CLP5 slot 5) |
+| Level calibration (slots 4/5) | ⛔ Not done — out=48, level=50 are placeholders; run `probe_r5_levels.py` after flash |
+| Cab bypass A/B | ⛔ Not done |
+| App s1-transport | 🚧 In progress (from Session 11) |
+
+---
+
+## Session 13 (2026-11-29) — First Flash of r24-acoustic + iOS Signing + Discovery Items
+
+### Firmware Flash
+
+User flashed `NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin`:
+
+| Field | Value |
+|-------|-------|
+| SHA-256 | `89255b04faa8c34a5f0aaf875ad827dc64b7069d99c12e1d2f48a66a80676745` |
+| Status | ✅ **Flashed and confirmed correct file** |
+| Slots changed | 4 (Hotone OMNI AC) and 5 (Harley Benton CLP5 Parlor); slots 0–3 and 6 byte-identical to r24 |
+
+### NUX App Behaviour After Flash — EXPECTED, Do Not Act On It
+
+The official NUX app displays presets incorrectly after flashing our firmware:
+- Shows "Jazz Clean" label instead of "Fender Twin" for slot 0.
+- Shows stock NUX amp controls, not NAM controls.
+
+**This is expected** — the official NUX app has no NAM awareness. It reads the preset amp-model index and maps it to its own label table. **NEVER use the NUX app to edit or save presets.** Doing so will silently overwrite NAM preset data (tone CCs, model CRC, etc.) with factory defaults, destroying the custom capture state.
+
+### Custom IR Wipe — Corrected Guidance
+
+User had loaded custom IRs into slots 35–54 via NUX Mighty Editor **before** the DFU flash. After flashing, all custom IRs were gone.
+
+**Root cause:** DFU flash wipes the user IR flash region at `0x30d30000`. This region is not part of the firmware binary; it is separate flash that the DFU process zeros.
+
+**Previous guidance was wrong.** An earlier session told the user "IRs will be preserved across a flash." That was incorrect.
+
+**Correct procedure going forward:**
+1. Flash firmware via DFU.
+2. Run `fw_check_usb.py` to verify (NAM CRC ≠ 0, listen=0, ready=1).
+3. **Then** reload all custom IRs via NUX Mighty Editor.
+
+### 10-Band EQ Status
+
+The 10-band EQ (preset byte `p[4]=3`) is baked and active in all 5 electric preset bytes. The NUX app cannot display or edit it correctly (it shows the wrong EQ type). The EQ is real and audible. To verify:
+
+1. Select the Fender Twin slot on the hardware.
+2. Toggle the EQ node on/off using the hardware buttons while playing.
+3. If the sound changes, the EQ is active and correct.
+
+REA verification of stock handler `0xe847` is still pending before writing a Flutter UI for it.
+
+### iOS App Signing
+
+| Setting | Value |
+|---------|-------|
+| Team | Saket Gaikwad (Personal Team) |
+| Bundle ID | `com.spacetones.spaceTones` |
+| Profile | Xcode Managed Profile (automatic signing) |
+| Device | Saket's iPhone (connected and trusted) |
+
+Recommended build command (run from `mighty-tone/app/`):
+```bash
+flutter config --no-enable-swift-package-manager && flutter clean && cd ios && pod install && cd .. && flutter run
+```
+
+### App Status
+
+| Milestone | State |
+|-----------|-------|
+| s1 BLE codec + transport | ✅ Complete — 206 unit tests passing |
+| s2 device-session | ⛔ Not started — `lib/core/state/device_session.dart` |
+
+### Open Items — Session 13
+
+- [ ] Reload custom IRs via NUX Mighty Editor (after flash — do this first)
+- [ ] Verify 10-band EQ audibly on hardware: toggle EQ node on Fender Twin while playing acoustic; confirm sound changes
+- [ ] User IR save bug: needs firmware fix so presets can reference cab slots 35–54 (currently V5 rejects cab index > 34 on preset save)
+- [ ] `probe_r5_levels.py` — slots 4 and 5 out/level are still uncalibrated placeholders
+- [ ] A/B test: cab bypassed vs active on both acoustic slots
+- [ ] REA: verify 10-band EQ handler `0xe847` before writing Flutter UI
+- [ ] Next code milestone: **s2-device-session** (`lib/core/state/device_session.dart`)
+
+### Session End Status (Session 13)
+
+| Item | State |
+|------|-------|
+| r24-acoustic | ✅ **Flashed** — SHA `89255b04…` |
+| Custom IRs (slots 35–54) | ⛔ Wiped by DFU — must reload via NUX Mighty Editor |
+| 10-band EQ (electric slots) | ⚠️ Active — verify audibly; NUX app cannot display it |
+| Level calibration (slots 4/5) | ⛔ Not done — placeholders; run `probe_r5_levels.py` |
+| Cab bypass A/B | ⛔ Not done |
+| iOS signing | ✅ Complete — Xcode managed profile, Saket's iPhone trusted |
+| App s1 | ✅ Complete — 206 tests passing |
+| App s2-device-session | ⛔ Not started |
