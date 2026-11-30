@@ -1,0 +1,595 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 7ceb6a5e-71d8-42b2-9761-04c20b81657f.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/7ceb6a5e-71d8-42b2-9761-04c20b81657f.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 20, 2026, 11:39 AM (UTC+5:30)</timestamp>
+<user_query>
+EMERGENCY: User flashed r10 and has NO SOUND AT ALL, even when switching to stock amps in presets. Amp boots (presets switchable), master cranked, still silent. Identical symptom to r3 (broken input path).
+
+This started in r6 when the global EQ call was added. Build a diagnostic firmware and investigate root cause.
+
+## Read first
+- `mighty-tone/firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r10.bin` -- current (broken) binary
+- `v5/src/target/link/stock_chain_firmware.cpp` -- contains the global EQ call added in r6
+- `v5/VERIFICATION-V5.md` Sections 13-17 -- build history
+- `mighty-tone/firmware/rea-audio-analysis.md` -- Section on global EQ, specifically boot init
+- `mighty-tone/firmware/rea-global-analysis.md` -- Section 0 (global EQ analysis), look for 0x59d4 (GEQ boot init)
+- `mighty-tone/firmware/space-re-full-address-table.json` -- verified addresses
+
+## Hypothesis
+The EQ call at 0x1692f zeroes the audio output on hardware because:
+1. The EQ's biquad coefficients are all zero (not initialized) when the first audio interrupt fires
+2. Biquad with zero coefficients: y[n] = 0 for all n -> complete silence
+3. Emulation initializes memory to known values; hardware has garbage/zero RAM at startup
+4. The guard `s[6]==0` passes on hardware (speaker output, not headphones) so the EQ DOES run
+5. Result: every audio sample is zeroed, complete silence
+
+## Task 1: Build diagnostic r10a (EQ call removed)
+
+In `stock_chain_firmware.cpp`, find the global EQ block added in r6 (the block calling 0x1692f). Comment it out entirely:
+```cpp
+// DIAGNOSTIC r10a: EQ call temporarily removed to test silence hypothesis
+// TODO: restore after fixing GEQ init
+// { ... 0x1692f call ... }
+```
+
+Build from scratch, seed with r10's preset data (same seeder, same cab assignments from r10).
+Output: `mighty-tone/firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r10a.bin`
+SHA-256 it. This is a DIAGNOSTIC build, not a release.
+
+## Task 2: Investigate the real fix
+
+The proper fix is NOT permanently removing the EQ. The EQ gives +3-12 dB and is worth keeping. The fix is ensuring the EQ state is initialized before the first audio callback.
+
+Investigate:
+1. Does the stock boot sequence call 0x59d4 (GEQ init) before the audio interrupt starts? Check the boot sequence in `rea-global-analysis.md` or run REA if needed (use `required_permissions: ["all"]`).
+2. What does 0x59d4 do? Does it set up flat biquad coefficients?
+3. Can V5 safely call 0x59d4 from its boot hook (the init hook that runs before the first audio interrupt)?
+4. Alternative: can V5 add a one-shot init flag and call 0x59d4 on the FIRST audio interrupt call instead of every call?
+
+## Task 3: Build r11 (EQ with proper init)
+
+Based on the investigation in Task 2, implement the correct fix:
+
+Option A (preferred): Call 0x59d4 from V5's boot hook before the audio interrupt starts.
+Option B (fallback): Add a static bool initialized=false flag; on first audio callback, call 0x59d4 then set initialized=true.
+Option C (last resort): Add a startup delay (wait N audio frames before calling the EQ) with a counter.
+
+Build r11 with the correct init + EQ call, seed with r10's preset data.
+Output: `mighty-tone/firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r11.bin`
+
+## Output
+1. `r10a` diagnostic binary -- for user to flash NOW to confirm hypothesis
+2. Root cause analysis written to `v5/VERIFICATION-V5.md` Section 18
+3. `r11` binary with proper fix -- the real flash candidate
+4. Clear explanation of what was wrong and why emulation passed but hardware failed
+
+## Rules
+- Use `required_permissions: ["all"]` for all shell commands
+- Do NOT touch preset data -- keep r10's cab assignments and level calibration
+- Priority: get r10a built FIRST so user can test immediately, then investigate r11
+- If 0x59d4 investigation reveals it cannot be safely called from V5, document clearly and use Option B or C
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by locating the global EQ block and the build/seed scripts so I can get r10a out first.
+
+I'm going to read the relevant files first, since the r10a build is the top priority.
+
+[L4 ASSISTANT]
+The EQ block is at lines 560–568. Next I'll check how r9/r10 were built so r10a reproduces the same pipeline.
+
+I'm noting that the user says the problem started in r6, and I'm not sure whether r6 through r9 were ever tested on hardware. I'll check the transcripts for that, then move on to finding the build process with build_elf.sh and space_image_builder_v5.py.
+
+I'm also looking at seed_v5_bank.py, and I want to see how r9 was built by reading build-r9.log.
+
+[L6 ASSISTANT]
+The seeder reads the unseeded `out/spcnam01-v5-payload.bin` (pinned SHA) and the builder overwrites it, so I'll back up the r9/r10 base before rebuilding.
+
+I'm going to run the seeder through the import with overrides, the same way r6 did, so it reads the v5 payload, pins the sha, and writes to the output suffix. The builder will then overwrite the unseeded r9 payload, so I'll back things up first. Next I want to check the builder's main for its output paths and build steps.
+
+Checking whether the builder calls build_elf on the offline ELF under out/build-v5.
+
+[L7 ASSISTANT]
+Now backing up the r10 base, making the r10a edit, and building.
+
+[L8 ASSISTANT]
+Base matches the documented r9/r10 hashes. Applying the r10a edit:
+
+I'm checking whether the baseline reproduces, since the r9 doc says the ELF matched bit-for-bit. Then I'll make the edit and build. I'm skipping a toggle macro because the user asked to comment it out, so I'll do that directly.
+
+[L8 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp]
+OLD:  // Stock Space global EQ 0x1692e (12-band, slots 3/4, params via 0x20006894),
+ // main/speaker route only: settings byte 6 is 1 when headphones are plugged.
+ // Its RAM (0x200052d4..0x20005adb, 0x20036080..0x200361ff) is outside V5 .bss.
+ {
+  const uint8_t* s=*(const uint8_t* const*)0x20006884
+
+[L10 ASSISTANT]
+Checking the Python version first, since the system python is 3.9. I'll look at the r9 log to see which interpreter the builder used last time, then run the build with bash build_elf.sh.
+
+[L11 ASSISTANT]
+Build passed all audits. Now seeding with the unmodified r10 seeder (only the payload pin and suffix overridden at runtime, as done in r6).
+
+I'm checking whether the jump targets moved. The function shift looks expected, since removing the EQ block pulls mpp_stock_preset_select and the others back, the same as in r5. Next I'll compare the jump decode against the r10-base plan and seed with the r10 seeder, overriding V5_PAYLOAD_SHA and OUT_SUFFIX.
+
+[L12 ASSISTANT]
+r10a is built; the only symbol moves are the expected −0x30 shift (r5 layout). Checking that the preset bank is byte-identical to r10 and that audio reaches TX in emulation:
+
+Confirming the shift matches the r5 layout. Next I'll check that the bank region is identical between the r10 and r10a seeded payloads, and run the audio gate emulation. I still need BANK_OFFSET from the seeder.
+
+[L12 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import seed_v5_bank as s
+a=open('out/spcnam01-v5-payload-seeded_r10.bin','rb').read();b=o]
+
+[L14 ASSISTANT]
+r10a is ready to flash: SHA-256 `faab56c76431a38f8657dae971c697632074bc0450effd6811c8b40ef92daed7`, guitar reaches TX in emulation with 0 faults. Now investigating the EQ init path.
+
+I've got r10a ready, so now I'm moving on to the investigation. I want to read the docs on 0x59d4 and 0x1692e, and I also want to test other explanations, starting with whether the user really reported identical symptoms across r7 through r10 and whether they ever heard anything from r6 to r9. I'll check the transcripts for hardware reports on r6 and later, beginning with a grep of the docs.
+
+[L15 ASSISTANT]
+I'm checking who sets up the biquad coefficients for the GEQ state at 0x200052d4, and whether the slot engine at 0x16004 recomputes them on each call or caches them behind a "changed" check. I'm also wondering whether that RAM is zeroed at startup by the C runtime's .bss handling, since I'm not sure what DTCM holds at power-on.
+
+I'm checking whether the slot engine's coefficients are recomputed each call or cached, and whether the stock boot code initializes those slot states, since I suspect V5 skipped that step. I'm also wondering if the scratch area above the stack top gets zeroed at startup, though it's probably written before it's read. Next I'll go through the global analysis notes, sections 4.1 and 0, and the audio analysis section 3.1.
+
+[L16 ASSISTANT]
+I'm checking whether the cached coefficients get rebuilt: the routine compares a stored 0x30-byte key against the current params and only rebuilds the 3-pole net when they differ. The open question is the case where the params block is all zero, since a zero cached key would then match and skip the rebuild.
+
+I'm wondering whether the state region at 0x200052d4 is zeroed by the CRT, and if so whether the zero cached key would match an all-zero params block. Emulation shows the EQ working, though, so a missing init would probably have shown up there too, which points me toward checking for a stock init function the V5 patch skips.
+
+I'm wondering whether the cab change in r10 is the real culprit, since r6 through r9 apparently worked on hardware. The IR indices I picked (13 and 18) might point at empty user slots, which could be producing NaN output.
+
+Now I'm checking whether the IR slots I picked for the r10 cab change are empty, since a NaN from an empty slot would trip the isfinite check, set running to 0, and leave the output silent even after a preset switch. Emulation never ran audio probes for r10, so that path hasn't been tested yet. I still need to see from the transcripts whether r6 through r9 were actually tested on hardware.
+
+The EQ engine caches its coefficients and starts from CRT-initialized RAM, so emulation and hardware should match. I'm now checking whether r6–r9 were actually heard on hardware, since r10 also changed the cab IRs.
+
+[L18 ASSISTANT]
+I'm going to look through the parent transcript, b747245d, which is the parent of this agent, and check the user messages there for any hardware reports.
+
+[L18 tool Shell: cd /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b && python3 -c "
+import json
+for l in ]
+
+[L20 ASSISTANT]
+I'm going back through the firmware history to find which hardware-heard build was last, and it looks like r4 was the last one I had a field report on. Builds r5 through r9 were never flashed, so r10 is the first flash since r4, which means the bug could be in any of those intermediate changes: the preset normalisation, the EQ and SysEx hook, or the preset layout rewrite.
+
+I'm noting that the parent's claim that the bug started in r6 isn't actually established, so I need to flag that. I'm also wondering whether the tuner works in r10, since the reports don't say, and I'll check line 113 in full to see what it covers.
+
+The transcript shows the last version flashed to hardware was r4, so r10 is the first hardware test of everything from r5 onward. I'm reading the full r10 field report next.
+
+[L21 ASSISTANT]
+I'm comparing r4 to r10 to find what changed, and r4 is still the last one I could actually hear, just quietly. Across r5 to r9 the differences are preset normalisation, an EQ change with sysex, a seed change, and a marker code. I'm also weighing a likely cause: V5's guards latch `running=0` on any fault, so one bad output silences everything after it, including stock amps since all audio passes through mpp_probe_audio. The
+
+I'm weighing whether the EQ's extra DSP time could push the tick count past the 150-tick fault latch, since emulation pins ticks at 50 and can't show that headroom. That would explain a hardware-only failure where everything goes silent, which also makes the EQ biquad state look like a weaker suspect. The cab IR convolution from r7 onward, and the GEQ from r6, both add CPU load that r4 never had, so the timing budget is a prime suspect.
+
+I'm checking what the tick counter actually measures, since the fault threshold of 150 only means something against a known clock. At 48 kHz an 8-sample block is about 167 µs, so if the GPT runs at 1 MHz the budget is tight, and NAM plus the cab and EQ could plausibly exceed it. Emulation can't confirm this because it pins the ticks at 50.
+
+I'm checking whether the emulator can count cycles for the IRQ path, since it can't show real timing. There's a SysEx status query that might report the fault and timer values from hardware, which would be a useful diagnostic, though sending it from the user's side may be awkward.
+
+A quick diagnostic that removes the EQ alone wouldn't be enough if the cab IR is the real load, so I'd also want to see what tick value the fault latch is actually reacting to. I'm checking the source for 0x2001492c and the 150-tick threshold to work out the tick units.
+
+The r10 report shows silence on every preset, and r5 through r10 all reached hardware for the first time together, so the EQ is no longer the only suspect. I'm checking whether V5's audio callback latches running=0 on an IRQ timing fault, since emulation pins those ticks at 50.
+
+[L22 ASSISTANT]
+I'm checking whether the GPT1 clock really runs at 24 MHz, and whether the counter reads 100000 at that point. The ratio uses a count in microseconds over a 166 µs block, so 150 ticks would be about 150 of those 166 µs. I'm also working out the coverage window, which starts at 0x9763 and stops at 0x9771, with the start call just before the front end.
+
+I'm estimating the cost of the callback by counting the instructions executed between 0x9763 and 0x9771 for three configurations: cab bypassed with no EQ, cab on with no EQ, and cab on with EQ. I'm checking which CPU this is, since the GPT1 address points to an i.MX RT1060, and weighing whether instruction counts are a usable proxy for the 150 µs budget. I also want to see whether the emulator's instruction-count hook is fast enough to reuse the probe_audio_gate.py setup.
+
+The GPT counter's 1 µs ticks against the 166 µs block period trip the latch at 150 µs of callback time, and the chain grew heavier since r4 with the global EQ and cab IRs. I'm measuring instruction counts per callback in emulation for each configuration next.
+
+[L23 ASSISTANT]
+I'm writing a probe that matches the gate version, but this time it counts executed instructions over the whole range. I'm also thinking about attributing counts to the EQ call, the cab, and NAM, and the simplest route looks like counting instructions per IRQ first.
+
+I'm comparing the r4, r10 and r10a seeded payload variants by instruction count, and I'm checking whether the EQ cost can be read off as the difference between r10 and r10a. The cab cost looks like it can be isolated by comparing r6 and r7, which share the same code, and I'm wondering which slot the boot uses.
+
+I'm thinking about calibration now: I can't read cycle counts directly, and I don't have a timer readout from the r4 hardware run to compare against. So I'll measure instruction counts per image, since a 1.6x ratio would show the risk, and the per-instruction hook cost should be manageable across the NAM blocks.
+
+I'm writing the probe file in v5/ and setting it up to measure instruction counts from the 0x9763 call to the 0x9771 call, plus the total. I'll put hooks at 0x9762 and 0x9770 to record the instruction index at each.
+
+I'm writing an emulation probe to count instructions in the GPT-timed window per audio block, and running it on r4, r6, r7, r10 and r10a.
+
+[L23 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_irq_cost.py]
+#!/usr/bin/env python3
+"""Offline probe: instructions executed per audio IRQ inside the GPT1-timed window.
+
+Same boot and input as probe_audio_gate.py (input=dual). Counts every executed
+instruction between the stock GPT1 start (0x9762) and stop (0x9770) calls,
+which is the window the V5 150-tick fa
+
+[L24 ASSISTANT]
+I'm checking whether the symbols differ across r4 through r9, and whether r6 through r10 match each other, with r9 identical to r6. I also want to see if r4 and r5 share a layout with r10a, which is shifted by -0x30, and whether r5 differs from r4 only in its seed. Next I'll confirm that r5-base has symbols and list the symbols for r5-base and r8-base.
+
+[L25 ASSISTANT]
+r4, r5 and r10a share one code layout, and r6–r10 share the other. Running all five in parallel:
+
+The r4 and r5 code paths match the r10a code, with identical symbols; r10a is roughly r5 plus the r9 marker immediates. I'm going to run five probes in parallel: r4 with the r10a-base symbols, r10a itself, r10 with the r8-base symbols, r7 with r8-base symbols and cab and EQ on, and r6 with cab off and EQ on.
+
+[L26 ASSISTANT]
+I'm noting that zsh doesn't do word-splitting the way bash does, so I'll switch to bash for this.
+
+[L26 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && bash -c 'A=out/r10a-base/spcnam01-v5-symbols.json; B=out/r8-base/spcnam01-v5-symbols.json
+for x in "r4]
+
+[L27 ASSISTANT]
+The cab IR looks like the much bigger cost here: it adds about 23.5k instructions (roughly 45% on top of the heard baseline), while the EQ only adds around 5.6k. To turn these counts into time I need a calibration, since I don't yet know the effective speed or IPC of the i.MX RT1060 at 600 MHz.
+
+I'm converting the instruction counts into time: 150 µs at 1 GHz is about 150,000 cycles, so 80k instructions only fits if the effective IPC stays below roughly 0.5 and the timing would trip. Whether that holds depends on the IPC, which I still don't know.
+
+I'm considering a calibration step: running the stock firmware's own callback with its factory preset to see how many instructions its heavy blocks take. If that worst case fits within the 166 µs budget, it gives a lower bound, though it won't settle whether 80k instructions fit.
+
+I'm checking whether the NAM model is heavier than the stock amp, so I want to run the stock firmware's callback with its boot preset and see what it costs. The probe script already drives the stock IRQ, so I'm reading how it does that.
+
+Inside the guarded window, r10 runs at 80.2k instructions per block, up from 51.6k on r4 (the last build heard on hardware), with the cab IR accounting for most of the increase. Next I'll compare it against stock firmware running a cab-enabled factory preset.
+
+[L28 ASSISTANT]
+I'm noting that the IRQ vector is 0xac4d and figuring out what the stock boot preset is, since the emulator has no EEPROM. The earlier probe runs already used stock-amp presets, so there's existing machinery I can reuse. I'm going to count the instructions in the stock GPT window between the start and stop calls.
+
+I'm also checking which blocks the stock boot preset enables, mainly whether the cab is on. The cab function's address isn't known yet, so I'll try to find it by comparing the PC histograms between the two runs, and I'll run the stock count with per-address instrumentation to see which functions dominate.
+
+[L28 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_irq_cost_stock.py]
+#!/usr/bin/env python3
+"""Offline probe: stock V3.0.4 instructions per audio IRQ in the GPT1 window (0x9762..0x9770).
+
+Boots the stock image (no EEPROM, so the CRT preset template / defaults) and
+prints the live preset heads p[0..10] so the enabled blocks are known.
+Usage: python3 probe_irq_cost_sto
+
+[L29 ASSISTANT]
+Stock boot preset comes in around 75.6k instructions and presumably works on hardware, which puts r10 at 80.2k only about 6% above it. That weakens the timing explanation somewhat, though the instruction mix is different since NAM sits in BANKCODE.
+
+Now I'm wondering whether the stock code runs from ITCM at base 0x0, while NAM's weights sit in OCRAM, which would make the r10 slowdown a memory-placement effect. I also need to figure out where the cab IR data lives in the stock build.
+
+[L30 ASSISTANT]
+I'm checking the stock boot in emulation, with the template preset and only the amp model 7 enabled. Stock with just the amp comes to about 75.6k instructions. Adding the cab brings it to roughly 99k, and since stock presets with the cab on presumably run fine on hardware, that should fit within the 166µs budget.
+
+Stock with the cab on should come to about 99k instructions, which is roughly the same code path, so the timing guard of 150 rather than 166 and the stock window could change things. The instruction counts alone don't explain a timeout unless NAM's per-instruction cost is much worse, and its code sits in OCRAM rather than ITCM, which matters for cache behavior.
+
+I'm weighing whether NAM's weight loads could be slow if OCRAM isn't cached, which would make it cost more than the instruction count suggests. But r4 already ran on hardware with NAM and was audible, so NAM evidently fit then. The open question is how much of r4's budget NAM took, and how much room the added cab cost leaves.
+
+Checking whether the cab's IR loading path differs from stock, since V5 may have skipped some setup step that the cab needs on hardware.
+
+I'm checking whether the cab's IR loading on hardware could differ from emulation, since emulation serves flash reads instantly and the IR data might come from a region that behaves differently on the real device.
+
+I'm wondering whether the cab's IR data is actually being loaded in emulation, since the main loop that seems to handle IR loading never runs in this setup. The cab clearly had an effect in emulation, though, so the IR must be getting used somehow, and I'm trying to pin down where that comes from before I chase the theory about uninitialized coefficients.
+
+I want to test whether the GEQ state at 0x200052d4 is actually set by the CRT startup. I'll run the CRT in emulation with RAM pre-filled with a 0xA5 pattern, the way uninitialized memory would look on power-on, and see whether that range gets overwritten. If it isn't, then the coefficients are garbage on hardware. I'll also repeat the full audio probe with garbage RAM, which should catch any other uninitialized memory the cab path reads.
+
+I'm going to check how emu.py sets up memory, then fill the DTCM and OCRAM regions with 0xFF before reset, since that mimics uninitialized power-on RAM and should expose any boot path that reads memory it never wrote.
+
+Stock firmware at about 75.6k instructions per block can't prove an overrun on its own, since NAM's real per-instruction speed is unknown. I'm now testing the hypothesis by booting each image in emulation with garbage-filled RAM, as on real power-on hardware.
+
+[L31 ASSISTANT]
+The audio probes all boot with RAM zero-filled (`ram_fill=0`). I'll rerun the audio gate with non-zero fills (0xA5 and 0xFF, where 0xFF bytes form NaN floats) via a small wrapper:
+
+The audio probes all run with ram_fill set to 0, while the emulator's default fill is 0xA5. I'll make the fill value configurable by monkeypatching E.machine to read it from the environment, and I still need to check the RAM and RAM_END range.
+
+[L32 ASSISTANT]
+I'm checking whether a memtest runs at boot and might overwrite RAM. My plan is a wrapper that overrides the emulator's default machine setting, plus a probe script that sets RAM fill and calls the audio gate probe's main.
+
+[L32 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_ram_fill.py]
+#!/usr/bin/env python3
+"""Run probe_audio_gate.py with RAM (0x20000000..0x203fffff) pre-filled with a
+non-zero byte before reset, to model uninitialised power-on SRAM on hardware.
+
+Usage: python3 probe_ram_fill.py <fill-hex> <payload.bin> [probe_audio_gate args]
+  fill-hex: e.g. a5, ff (0xffffffff w
+
+[L32 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && bash -c 'A=out/r10a-base/spcnam01-v5-symbols.json; B=out/r8-base/spcnam01-v5-symbols.json
+for f in a5 ]
+
+[L33 ASSISTANT]
+I'm seeing everything go silent with non-zero RAM fills, including r4, which did play on hardware. So a non-zero-RAM boot apparently silences everything in the emulator. Either the emulator breaks something specific to non-zero RAM, like the memtest stubs or peripheral modeling, or the RAM was effectively zero on hardware for r4. The chain_out values are also tiny, around 1e-23.
+
+The signal is tiny, about 1e-23, and it is the same across all three fills, so this looks like a deterministic branch on a nonzero RAM value rather than garbage propagating through. If the output grows by roughly 7.7% per sample, it may just be a slow fade-in ramp that would reach audible levels after around 90 blocks.
+
+I'm checking whether the tiny output is a ramp that starts near zero and grows exponentially, which would mean it might reach audible levels with more blocks. I'll run r4 with the ff fill for longer to see if it eventually reaches TX. Since the values are identical across fills, the garbage is probably steering a branch rather than changing the value itself.
+
+With any non-zero RAM fill every image goes silent in emulation, even r4, and the output grows about 7.7% per sample like a gain ramp rather than garbage. I'm running longer to see whether it recovers.
+
+[L34 ASSISTANT]
+The fade-in over about 150 blocks means the startup is just a short ramp, not silence, so the 40-block probe was simply too short. Next I'll run r10 and r10a with the fill for 400 blocks to see whether they recover too. If r10 recovers under garbage RAM, the uninitialized-EQ explanation is ruled out.
+
+If the EQ state were uninitialized, the garbage fill would make it NaN and the output would be broken, yet the output plays fine, so the state must be set up by the CRT or boot code.
+
+With garbage RAM, r4 fades in over roughly 150 blocks and then plays normally, a harmless startup ramp. Next I'm running r10 and r10a under the same boots for 400 blocks.
+
+[L34 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && bash -c 'A=out/r10a-base/spcnam01-v5-symbols.json; B=out/r8-base/spcnam01-v5-symbols.json
+for f in ff ]
+
+[L35 ASSISTANT]
+Both survive garbage RAM, but at block 399 r10 peaks 30 dB below r10a (186k vs 6.29M). I'm comparing the r10 and r10a trajectories under zero-filled and garbage RAM.
+
+So r10 sits about 30 dB below r10a at block 399, which is a big gap. I want to see how the two evolve over time under both ff fill and zero fill, since the EQ output might be fading in slowly through its wet ramp.
+
+I'm still checking the wet ramp math: at 0.9984 per sample, the time constant is about 78 blocks, so by block 400 the EQ output should be near full strength. I'll print the trajectories of both to confirm.
+
+[L36 ASSISTANT]
+The zero fill and ff fill runs came out identical, so the RAM contents don't affect the result. That rules out the idea that uninitialized memory is to blame; the EQ state is being set up the same way every time. The two series still differ, though. r10 falls from 14.3M at 150 down to 0.19M at 399, while r10a goes from 46.8M to 6.3M.
+
+Both series are decaying even though the input is a steady 1 kHz tone, so something in the chain is shaping the level over time. A noise gate on the preset, a slow volume ramp, or the EQ settings coming from the emulator's missing EEPROM data are the candidates I'm considering. If those reads return 0xFF or 0, the GEQ bands could be pushing the level in a way that wouldn't happen on hardware, where the EEPROM holds the user's actual settings.
+
+I'm noticing both series decay steadily even though the input is a constant 1 kHz tone, which would be odd for a stable chain. One possibility is a noise gate closing over time, or an emulation artifact like the cab IR convolution not settling. Checking whether r10 decays all the way to silence in longer runs would tell me if this is a real problem or something in the emulator.
+
+I'm checking whether the master knob setting could be driving a ramp toward zero, since that would pull both series down over time. The decay ratio between r10 and r10a isn't constant across blocks, though, so a shared gain ramp alone doesn't explain it.
+
+I'm going to look at the signal just before the volume stage instead of the transmitted output. That should show whether the EQ is pulling the level down or whether the decay comes from somewhere later in the chain. I'll also check r4 to see if it follows the same pattern.
+
+RAM fill patterns change nothing, so the uninitialized-coefficients theory is out, but r10's output decays much faster than r10a's on a steady 1 kHz tone. I'm checking the post-EQ chain output and the EQ parameters next.
+
+[L36 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import ast
+def load(p):
+    r={}
+    for l in open(p):
+        if l.startswith('irq ]
+
+[L37 ASSISTANT]
+I'm checking the pre-volume chain: r10 sits about 10 dB below r10a at 150 and falls to around −35 dB by 300–399, while r10a stays roughly steady. The level wobbles because a 1 kHz sine sampled at 48k only yields a few points per cycle, so I should average RMS over many blocks instead of trusting peaks. I'm also wondering whether the earlier 250-block r10a reading is still valid.
+
+The emulated EQ cutting 10–35 dB at 1 kHz doesn't match the r6 probe, which measured about +0.01 dB with the EQ in place. That probe may have pinned the EQ block to fixed values, so I'll dump the live EQ parameters and the 0x20006a68 block during emulation. The open question is what the GEQ banks on the user's device actually hold.
+
+I'm considering whether the EQ parameters could be driving the filter unstable, which would push the state to inf and then NaN, latching the fault and silencing output for good, even across preset changes. I'll check that by dumping the emulated EQ pointer, its bytes, the settings index, and the parameter block.
+
+In the probe, r10's EQ attenuates a 1 kHz tone by 10–35 dB, contradicting the earlier +0.01 dB claim, so I'm dumping the live EQ parameters the emulated boot ends up with.
+
+[L37 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_geq_state.py]
+#!/usr/bin/env python3
+"""Offline probe: global EQ 0x1692e inputs and output on a booted V5 image.
+
+Boot as probe_audio_gate.py, then report settings pointer 0x20006884 (byte 6
+route, byte 0x1b GEQ bank), the live GEQ block *0x20006894, the 13 parameter
+bytes 0x20000828 built by 0x1692e, and per-blo
+
+[L38 ASSISTANT]
+I'm working out what the GEQ's live block reads as in this emulation: with EEPROM not emulated, the banks come out zero, so every band and level sits at zero and the output lands around −30 dB. That's an artifact of the zero-EEPROM state rather than real hardware behavior, so it doesn't tell me much about the device. I also want to check the r6 doc's "+0.01 dB vs stock" claim, since the probe_output_level runs may have used the same zeroed banks.
+
+I'm checking whether stock would also sit near −30 dB if the user's EEPROM GEQ bank were zeroed, since the relative comparison might be hiding the absolute EQ gain. The open question is whether factory reset's copy from the flash defaults region survives the V5 build. The other thing to sort out is whether −30 dB on top of the earlier quiet output would actually register as silence.
+
+I'm checking whether the EEPROM GEQ page on the user's device holds reasonable values, since stock ran fine with it. If it did, the zeroed banks here are just an emulation artifact. I'm also wondering whether V5 might have overwritten that page, though I think the boot load path is the thing to verify next.
+
+I'm wondering whether the EEPROM loads at boot on the user's device, since the emulation reads zeros there and that would explain the −30 dB. If the hardware path does run, the bank values should be reasonable and the zeroed state is just an artifact. I still need to confirm the boot load order relative to the amp_init hook, and the route setting looks like it sends audio through the EQ.
+
+I'm weighing whether the EQ's roughly −30 dB is enough on its own to read as "no sound," or whether something harder, like a timing overflow latching a fault, would fit the complete silence better. Both stories fit the zeroed-EEPROM picture, but only the EQ one would actually be fixed by r10a, so a cab-timing culprit would mean r10a misses the problem. I'm thinking a second diagnostic variant, r10b, with the EQ removed and the cab bypassed, would separate the two cleanly.
+
+I'm weighing whether a permanent fault latch from a timing overflow would explain the total silence better than the EQ's attenuation, since a latch would also stop sound outright. The catch is that a latch tripped at boot would survive changing cab settings in the app until a reboot, so a simple cab-bypass toggle wouldn't be a clean test.
+
+I'm checking whether the SysEx query response from mpp_probe_query exposes any fault state or timer maximum, since a readable fault flag would let the user confirm a latched timing fault without guessing.
+
+In emulation the EQ bank reads as all zeros, so every band sits at −12 dB, which explains the 25–30 dB loss and the earlier "+0.01 dB" check that hid it. I'm now checking whether the device can report its fault and timer state over SysEx, to tell an EQ fault from an IRQ-overrun latch.
+
+[L40 ASSISTANT]
+Turns out the SysEx probe gives back the mpp_link values for each page, which is a clear hardware check. Since the user can send MIDI from the Mac, I'm weighing whether to write a small Python script with mido or python-rtmidi, given there's no built-in option.
+
+I can write `tools/query_v5_status.py` with `mido` and `python-rtmidi`, since macOS has no built-in option for this. The probe query is only enabled in r6 at 0x24407, and r10 has it too, so I can query r10 directly. Next I want to look at the IRQ timing pages to see whether they report max ticks per stage.
+
+The device can report this itself: `mpp_probe_query` page P gives the `mpp_link` words, with page 3 for callbacks, 4 for faults, 7 for runs, 8 for `timer_max`, and 9 for running. Both r10 and r10a support it over USB MIDI, and I'm checking what the extra IRQ-timing pages expose next.
+
+[L41 ASSISTANT]
+I'm checking the listen page and the IRQ stats snapshot, since the fault behavior looks different when MPP_IRQ_TIMING is enabled. Line 573 swaps the isfinite loop for an mpp_output_protect call, and the ticks check at 598 is next to it. I want to read irq_timing.cpp in full, especially mpp_output_protect, to see what it does.
+
+I'm wondering whether mpp_output_protect might zero the output under some condition, like when the magnitude exceeds a limit, since the EQ output is clamped around ±4.5 and it could mute on a peak above 1. I'll read irq_timing.cpp to check.
+
+[L42 ASSISTANT]
+The DWT cycle counter peaks at page 18, which gives the maximum cycle count for the whole IRQ. So the user can pull page 4 for faults, page 8 for timer_max in µs, page 9 for whether it's running, and pages 12 and 17/18 for last and max DWT cycles, which should be decisive. Next I need to locate mpp_output_protect, since MPP_IRQ_TIMING is enabled in this build with --irq-timing.
+
+Pages 12 and 17/18 give the last and maximum DWT cycle counts for the audio IRQ, a direct CPU-budget measurement. Next I'm checking `mpp_output_protect`, which replaces the plain finite-check in this build.
+
+[L43 ASSISTANT]
+The trigger list is clear now: NaN or infinite output, tick counts at or above 150 or exactly zero, GPT config changes, and wrong DMA buffer addresses all set the fault latch. Next I need to settle what I can actually do in the time left. The r10a build is already done as requested. The main hypothesis about the investigation has been ruled out by the evidence, so I'm weighing the remaining options against that.
+
+I'm checking whether calling 0x59d4 again from V5 would be safe, and it looks like it wouldn't be. It resets the settings struct and pointers, so a second call is unnecessary and risky, which makes that option moot. The strongest remaining candidate for the hardware-only silence is the IRQ overrun fault latch, since the added cab and EQ load would push ticks past 150 and stay silent until reboot. The decisive check is a hardware test on the query page.
+
+I'm checking whether the `query_v5_status.py` script can run here, which means seeing if the `mido` and `rtmidi` packages are already installed, and installing them from PyPI if not. For the r11 build, keeping the EQ call seems right since init isn't the problem, but I still can't pin down a real fix for the overrun without hardware measurements.
+
+Rather than a permanent latch on a timing overrun, a useful r11 might need a different approach. Keeping the EQ and cutting its cost is not quick, and adding an init call or startup delay would be pointless or harmful, since the EQ already starts within about nine blocks.
+
+I'm weighing whether to build a misleading r11 at all. A second diagnostic, r10b, could keep the EQ on but stop the tick latch from halting audio, so overruns would show up as audible glitches instead of silence. The catch is that late TX publication could still cause problems through the early-output path, and I'm not sure yet whether the next IRQ just gets delayed or overlaps.
+
+Checking the timing of the tick latch against the stock path: when the audio chain isn't running, it returns early with zeroed output, so total silence would look the same on the stock amp too. The tick-count side seems to fit the symptom. Past builds' instruction counts are worth comparing: r4 ran fine at about 51.6k, while r10a is 74.5k and r10 is 80k.
+
+I'm working out whether a single r10a flash can even tell me anything, since the result depends on where the cycle limit falls. Between roughly 51.6k and 74.5k instructions, r10a would stay silent; between 74.5k and 80.2k, it would play. A single test is therefore ambiguous unless I also get the tick counts from a query.
+
+The cab toggle doesn't offer a way out either. The boot preset has the cab enabled, so the latch trips during the first blocks, stays set after the app bypasses the cab, and comes back on reboot when slot 0 recalls the cab-on record from flash.
+
+Weighing a diagnostic build that drops the latch on overruns and leaves the EQ out, so I can see whether the audio plays clean, stutters, or stays silent for some other reason.
+
+I'm going to check the amp's current state over SysEx before flashing anything else, since the r10 build is already running on the hardware. Pages 4, 8, and 9 should show whether faults have latched and what the tick maximum is, which would confirm a timing overrun outright. I'm also leaning against an r11 that re-calls the 0x59d4 init, since that would reset the settings struct for no gain.
+
+I'm checking what the 0x59d4 routine actually writes, since calling it after the EEPROM load would overwrite the loaded settings struct. Its defaults (master at 50, drum enable, and a few others) belong to the settings struct, not the GEQ biquads, so it's not an init for the EQ itself. That's enough to rule out an r11 that re-calls it.
+
+I'm deciding against building an r11 for now, since I don't have a fix I can justify without a hardware measurement. Any change that reduces IRQ time would need numbers I don't have yet, and changing the overrun latch would alter the safety behaviour. So I'll document r11 as blocked on that measurement and spell out which build to make for each outcome.
+
+Next I'll check whether the MIDI libraries for the query script are already installed, and install them if not.
+
+The fault latch matches the field report, and the device can report its own counters, so I'm writing a small USB-MIDI status query tool, starting with a check of which MIDI libraries are available.
+
+[L44 ASSISTANT]
+I'm checking why `mido` is behaving oddly, possibly because of a local module directory, so I'll print its file path to see where it's loading from. Then I'll install `python-rtmidi` and `mido` in a virtual environment so the global setup stays clean, and work out the reply frame format sent through the output port.
+
+I'm working out the reply frame layout: the bytes after the header carry a flag, the page number, an error code, and five value bytes before the end marker. I'll also note that the channel argument picks USB (0) or BLE (1), and the USB port is probably named something like "NUX Mighty Space".
+
+[L45 ASSISTANT]
+The MIDI stack works. No amp is attached over USB right now, so I'll write the tool for the user to run once it's connected.
+
+No MIDI devices show up right now, likely because the amp isn't connected over USB or the sandbox is limiting access. That doesn't block the work, so I'll write the tool anyway.
+
+[L45 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/query_v5_status.py]
+#!/usr/bin/env python3
+"""Read V5 audio-engine status from the amp over USB MIDI (SysEx id 4 'N' 'P').
+
+Request  F0 43 58 70 04 02 'N' 'P' <page> F7
+Reply    F0 43 58 70 04 02 01 <page> <error> v0 v1 v2 v3 v4 F7   (value = sum v_i << 7i)
+
+Pages 0..11 are mpp_link words. Page 12 latches the IRQ DWT s
+
+[L46 ASSISTANT]
+I'm checking how replies go back over USB, and the request channel 0 does map to USB, so that part looks right. What I still need to confirm is whether the stock dispatcher actually handles USB MIDI SysEx, since the spec says the protocol is reachable over both USB and BLE. I'm also noting that the mido sysex data leaves out the F0 and F7 bytes, which is expected. Next I want to see whether timer_max gets updated before the latch.
+
+I'm checking whether the 0x59d4 routine resets the settings struct to defaults, which could clobber values loaded from EEPROM if it runs after that load. I want to confirm its store sizes and the caller order around 0x5c62 before deciding how to document Option A.
+
+The tool decodes the reply format confirmed in the r6 emulation. I'm checking what 0x59d4 writes and when it runs, to settle Option A.
+
+[L46 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+img=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/fi]
+
+[L47 ASSISTANT]
+I'm looking at the firmware's init routine at 0x59d4: it builds a RAM pointer table off 0x20006878 and fills the settings slots with default bytes, then tail-calls into 0x7908 and 0x7ca8. This looks like main()'s setup, called from 0x5c62 just before the main code runs.
+
+I'm weighing whether to call the init routine from the V5 path, and I'm leaning against it. Running it after the EEPROM load would overwrite the master volume, route, and drum settings, plus rebuild the pointer table. The emulation ends at its epilogue anyway, so it never reaches the codec, EEPROM, or timer setup, which would explain the zeroed GEQ bank.
+
+I'm checking whether the GEQ state at 0x200052d4 is zeroed after CRT, and whether the engine rebuilds its coefficients on the first call when the parameters differ. The emulation's gain ramp suggests they do, and the RAM fill matches the CRT initialization, so I'm treating that as settled.
+
+I'm wondering whether the GEQ bank on the user's device could be zeroed, which would push the EQ to extreme attenuation on real hardware, but the stock volume was presumably fine, so I'm setting that aside. I'm also checking whether cab IR loading could differ on hardware, starting with where the built-in IRs are stored.
+
+I'm wondering whether the built-in cab IR data sits in the flash region V5 reclaimed, which would give garbage coefficients and a fault on real hardware. I'm checking that against the emulation, which serves flash reads from the same payload and still shows the cab working with sensible attenuation, so I'm treating the two as equivalent for now.
+
+I'm weighing whether the timing could cause the problem: the emulation shows the stock firmware's r4 path fitting the audio interrupt window on hardware, so I'm estimating per-instruction time from that and seeing whether the heavier V5 runs land over the limit.
+
+I'm thinking about whether to run the query tool on the current r10 build before flashing r10a, since that could answer the question in about a minute without a flash. I'll keep the next steps narrow rather than building another variant, like an EQ-on, cab-bypassed r10b.
+
+I'm writing up the r10a state in the verification doc as Section 18, and saving the r10a source and payload alongside the r10 base so both are kept. I'm not building an r11 here, since the timing explanation hasn't been checked yet and a new binary would be fixing on an untested guess.
+
+I'm running a quick check on the r10a timing figures for the doc, then I'll copy the r10a source into its base folder and write up Section 18.
+
+Boot-time initializer 0x59d4 writes default settings once from main, before codec, EEPROM, GPT and audio init, and never touches the EQ state, so calling it again from V5 would overwrite EEPROM-loaded settings like master; Options A and B would add risk without fixing anything. I'm writing up Section 18 next.
+
+[L48 ASSISTANT]
+I'm noting that the chain_out fade-in around block 100 shows up for both zero and garbage inputs, which I read as just the startup ramp and fine. Next up is Section 18.
+
+[L49 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+OLD: - **All r9 hardware-only items apply.** Audio is otherwise identical to r9 (same firmware, same levels, same controls).
+
+NEW: - **All r9 hardware-only items apply.** Audio is otherwise identical to r9 (same firmware, same levels, same controls).
+
+## 18. Field report 2026-11-20: r10 total silence on every preset (stock amps too) — r10a diagnostic, root-cause analysis
+
+**Report.** r10 flashed: the amp boots and presets switch, but there is no sound at all on any preset, including stock amps, with master and patch level at maximum.
+
+**Correction to the premise "this started in r6".** The hardware history is: r2 audible, r3 silent, **r4 audible (quiet) — the last image ever heard**. r5–r9 were never flashed. r10 is therefore the first hardware test of *everything* added since r4:
+- r5: levels;
+- r6: global EQ + SysEx id 4;
+- r7: Space-layout preset bytes, **cab IR enabled on every slot**;
+- r8: recalibration;
+- r9: marker move;
+- r10: per-amp cabs.
+
+The EQ is one suspect among several, not an established cause.
+
+### 18.1 r10a diagnostic build (EQ call removed)
+
+- **Source.** The `0x1692f` block in `src/target/link/stock_chain_firmware.cpp` is commented out (`// DIAGNOSTIC r10a … TODO: restore after fixing GEQ init`). No other source changed.
+- **Build.** `bash build_elf.sh src out/build-v5` + `space_image_builder_v5.py` (`out/build-r10a.log`) pass, with the same 6 jump decodes, `BOUNDED_RECLAIMED_AMP_CODE_AUDIT_PASS`, `CANDIDATE_EXTERNAL_REFERENCE_AUDIT_PASS` and `crt_identical: true`.
+- **Symbol moves.** Exactly the −0x30 shift r6 had added: `mpp_stock_preset_select` 0x202b5→0x20285, `mpp_link_irq` 0x202f9→0x202c9 and `mpp_irq_page`. The symbols file is byte-identical to r5's.
+- **Seeding.** The unmodified r10 seeder (`47705e6e…`) was imported with only `V5_PAYLOAD_SHA` and `OUT_SUFFIX='_r10a'` overridden at runtime (`out/seed-r10a.log`).
+  - The **bank region (114,688 B) is byte-identical to r10**: same cabs and levels.
+  - r10 → r10a diff: 901 bytes, all code (0x73d4 .. 0x366a15).
+- **Emulation.** `probe_audio_gate.py input=dual blocks=250`: guitar reaches TX, 0 faults (`out/r10a-work/`).
+- r10 base artifacts are saved in `out/r10-base/` and r10a's in `out/r10a-base/`. `out/spcnam01-v5-payload.bin` now holds the **r10a** unseeded payload.
+
+| artifact | sha256 |
+|---|---|
+| ELF | `b2ce15e2c441774ee1256dc77ebeb16bb3eb4a3e44237cb1d90110b28bb9cf94` |
+| unseeded payload | `6296ed1b25d63a61efe17e27eb4a8b82429c511a63c87475facd4e757886dd92` |
+| seeded payload `out/spcnam01-v5-payload-seeded_r10a.bin` | `3909e24da83658a92f3d5464a1a3b4b56350c66ea28a80cd16379c06f3e85541` |
+| **container `out/NGA30W_SPCNAM01_v5_seeded_r10a.bin` (DIAGNOSTIC)** | **`faab56c76431a38f8657dae971c697632074bc0450effd6811c8b40ef92daed7`** (15,009,675 B) |
+
+### 18.2 The "uninitialised EQ coefficients" hypothesis — REFUTED (emulation, VERIFIED)
+
+1. **`0x59d4` is not an EQ initialiser** (capstone, stock image).
+   - It builds the RAM pointer table `0x20006878+4..+0x30` (incl. `0x20006884` settings and `0x20006894` GEQ pointer).
+   - It writes default settings bytes `0x16`, `0x17` (master), `0x18`, `0x1f`, `0x23`, `0x26`, `0x71` and `0x72`, then calls `0x7908`/`0x7ca8`.
+   - It never writes the EQ engine state `0x200052d4..0x20005adb`.
+2. **Stock already runs it before audio starts, and V5 does not bypass it.** The `main` init order at `0x5c3a..0x5c8c` is:
+
+   ```
+   0x5b34, 0x5b6c, 0x59d4 (@0x5c62), 0xa05c/0xa0e8 codec, 0x7284 EEPROM, 0xa198 BLE, 0x96c2 GPT, 0xa3ee, 0xa83c …
+   ```
+
+   V5 hooks only `amp_init`/bank service. §13 already showed `0x20006894` valid at `0x5b30`.
+3. **Calling `0x59d4` again (Option A or B) would be harmful.** Running after `0x7284` would overwrite the EEPROM-loaded settings, including master, with boot defaults, and rebuild the pointer table under a running system. **Not done.**
+4. **The EQ state is CRT-initialised, so power-on RAM contents cannot matter.**
+   - `probe_ram_fill.py` boots with all RAM pre-filled with `0xA5`, `0xFF` (NaN words) or seeded random bytes instead of 0.
+   - r10 and r10a produce **bit-identical TX** for every fill (`out/r11-work/fill-*-long.log`), with 0 faults.
+   - The coefficients are rebuilt on the first call (rea-global §4.1); the EQ output is non-zero from block 0.
+   - The ~100-block fade-in seen in all images (r4 included) is the existing startup ramp, not the EQ.
+5. **Option C (delay the EQ by N blocks) would change nothing.** The EQ already self-initialises within about 9 blocks.
+
+### 18.3 What emulation cannot see — and the leading hypothesis
+
+**Fault latch = exactly the reported symptom.** `mpp_probe_audio` sets `faults++` and `running=0` when any of these occur:
+- (a) the output is non-finite (`mpp_output_protect`);
+- (b) the **GPT1 window is ≥ 150 ticks (µs) or 0**;
+- (c) the GPT/clock configuration or DMA buffer pointers are wrong.
+
+Once latched:
+- every later IRQ returns before the stock chain and TX is zeroed, so even stock amps are silent;
+- the main loop keeps running, so presets still switch;
+- `mpp_bank_resume` refuses to restart until reboot;
+- the boot preset re-trips it after every power cycle.
+
+**Every emulation probe pins the GPT counter at 50,** so condition (b) has never been tested for r5–r10 (§13 "IRQ budget … unmeasured").
+
+**Work inside the 150-µs window, measured** (`probe_irq_cost.py`, instructions executed between the stock GPT start `0x9762` and stop `0x9770`, slot 0, dual-ADC 1 kHz input, steady state; `probe_irq_cost_stock.py` for stock):
+
+| image | EQ | cab (slot 0) | instructions in window | vs r4 | heard on HW |
+|---|---|---|---|---|---|
+| r4 | no | bypassed | 51,663 | — | **yes (audible)** |
+| r6 | yes | bypassed | 57,326 | +11 % | never flashed |
+| r7 | yes | **JZ120 on** | 80,803 | +56 % | never flashed |
+| r10 | yes | TR212 on | 80,230 | +55 % | **silent** |
+| r10a | no | TR212 on | 74,567 | +44 % | to test |
+| stock V3.0.4, amp only (template, all else bypassed) | yes | bypassed | 75,605 | — | stock |
+
+- The global EQ costs 
+
+[L50 ASSISTANT]
+I'm checking whether the stock emulation actually runs EQ, since the setting byte reads 0 there, which points to yes but I haven't confirmed it. I'll change that claim to "yes (route 0)" and note it's based on the V5 probe. I also want to verify the JZ120 slot-0 value of 0x01.
+
+Wrapping up now with the final summary.
+
+[L50 ASSISTANT FINAL_SUMMARY]
+r10a diagnostic is built and ready to flash. The "uninitialised EQ" hypothesis is wrong: emulation shows RAM contents make no difference. The most likely cause is V5's audio-overload safety cutoff, driven mostly by the cab IR enabled from r7 onwards. I did not build r11, because the requested fix targets a cause the evidence rules out; one read-only USB query on the r10 that's flashed now should tell us which fix r11 needs.
+
+[L51 ASSISTANT]
+I built the r10a diagnostic and it's ready to flash, but the EQ-initialisation theory turned out to be wrong, so I did not build r11. The requested r11 fixes (calling `0x59d4`, a first-callback init, or a startup delay) would not fix anything, and calling `0x59d4` again would be harmful. One read-only USB check on the r10 that's flashed now can tell us what r11 should actually change.
+
+**r10a (diagnostic, not a release):** `mighty-tone/firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r10a.bin`
+- SHA-256: `faab56c76431a38f8657dae971c697632074bc0450effd6811c8b40ef92daed7`
+- It is a fresh build with the EQ call commented out, and all build checks passed.
+- The preset bank is byte-for-byte r10's, so cabs and levels are unchanged.
+- In emulation the guitar reaches the output with 0 faults.
+- Without the EQ, the speaker loses whatever boost or cut the device's saved EQ applies (about 3 dB of boost with factory settings).
+
+**Why the hypothesis doesn't hold:**
+- **Start-up RAM doesn't matter.** I booted r10 and r10a with RAM full of 0xA5, 0xFF and random bytes instead of zeros. The output was bit-identical to the zero-RAM boot every time, so the EQ's filter state is set up before the first audio block, on hardware too.
+- **`0x59d4` isn't an EQ init.** It sets up the global settings and pointers, and stock already calls it once at boot, before audio starts. Calling it again would reset the settings already loaded from EEPROM, including master volume.
+- **"Started in r6" isn't established.** r4 was the last build you actually heard; r5–r9 were never flashed. So r10 is the first hardware test of everything added since r4.
+
+**Most likely cause: V5's audio-overload cutoff.** If one audio block takes 150 µs or more, V5 stops audio until reboot. That matches your report exactly: silence on every preset including stock amps, presets still switching, and the boot preset tripping it again after every power cycle. Every emulation test so far faked that timer at a safe value, which is why emulation passed. Counting the work done per audio block:
+
+| build | EQ | cab | work per block | vs r4 |
+|---|---|---|---|---|
+| r4 (heard) | off | bypassed | 51.7k instructions | — |
+| r10 (silent) | on | on | 80.2k | +55% |
+| r10a | off | on | 74.6k | +44% |
+
+The EQ adds about 5.7k of that; the cab IR, switched on from r7 onwards, adds about 23.5k. Instruction counts aren't real time on the amp, so r10a may still be over the limit and stay silent.
+
+**Do this before flashing anything:** with r10 still on the amp, the guitar plugged in and USB connected, run:
+
+```
+cd mighty-tone/firmware/v5
+.venv-midi/bin/python query_v5_status.py
+```
+
+I wrote this tool and set up its environment. It reads V5's own fault count, worst audio-block time and running flag, and changes nothing on the amp. No amp was attached here, so it's untested against the device; the reply format matches what the r6 emulation produced.
+- **Faults with worst time ≥150 µs:** confirmed overload. r11 has to cut audio work, mainly the cab; the EQ is only a small part.
+- **Faults with worst time below 150 µs:** a different safety check fired, and I'd instrument that next.
+- **No faults:** the engine is running and the problem is volume or routing, possibly the device's saved EQ settings.
+
+The full write-up is in Section 18 of `VERIFICATION-V5.md`.
+
+One more finding: the emulator never loads the EEPROM, so its EQ settings are all zero, which cuts 10–31 dB. That means the r6 "matches stock" level claim compared two equally muted outputs and hid this.
+
+`stock_chain_firmware.cpp` is left in its r10a state (EQ commented out). `out/spcnam01-v5-payload.bin` now holds the r10a build; the r10 originals are backed up in `out/r10-base/`.

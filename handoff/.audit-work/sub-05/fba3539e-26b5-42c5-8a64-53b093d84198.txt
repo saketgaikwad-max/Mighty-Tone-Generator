@@ -1,0 +1,635 @@
+# SOURCE: subagent of 05-2026-10-16-misc-cursor-absolute-mode: fba3539e-26b5-42c5-8a64-53b093d84198.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/3dfad81d-2532-4407-a715-052d9cfdf2be/subagents/fba3539e-26b5-42c5-8a64-53b093d84198.jsonl
+
+[L1 USER]
+<timestamp>Monday, Oct 19, 2026, 11:45 PM (UTC+5:30)</timestamp>
+<user_query>
+You are the BUILD PLANNER for a new web app. PLANNING ONLY: do not scaffold, install packages, write app code, or push to git. Your only file outputs are planning documents under /Users/saket.gaikwad/Guitar/mighty-tone/docs/ (create the folder). Research (reading local reference code, web search via the cursor-namespace WebSearch/WebFetch dynamic tools; check schemas with GetDynamicTools first) is allowed and encouraged where it reduces risk. No ripgrep binary in shell; use Grep/Read tools.
+
+# Product summary (agreed with the user)
+App name working title: Mighty Tone Generator. GitHub repo: saketgaikwad-max/Mighty-Tone-Generator (public, push access already configured via macOS Keychain on this machine; do NOT push). Hosting: GitHub Pages (free), installable PWA via Safari 'Add to Home Screen' on iPhone and on a personal Mac. No backend, no paid services, no accounts. Must NOT depend on the user's enterprise Cursor/Opus account at runtime; the project must be maintainable later with free tools (data-driven knowledge files, docs, tests).
+
+User hardware: NUX Mighty Space amp, firmware 20230331; MightyAmp iOS app 3.6.6 (can scan/load and share presets as QR codes). Mighty Editor desktop (Mac) used for loading user IRs. Instruments: Greg Bennett Avion AV-6 (assumed LP-style, HH Duncan Designed HB101N/HB102B, 3-way, 2 vol/2 tone); Harley Benton Jumbo King acoustic with Fishman Isys (active; bass, treble, phase, volume); Epiphone EJ-200CE (treat as passive under-saddle piezo, no knobs; note amp input 1 MOhm -> thin/quacky, compensate); Harley Benton F-style mandolin with single-coil-sized stacked humbucker (assume quiet), volume+tone. Users can also add any other instrument/pickup manually.
+
+Core loop: Chat-style sessions (create/name; full history stored). Per session pick instrument+pickup (smart defaults from profile or manual), tuning (standard/custom text) and capo fret. User types or dictates (iOS keyboard dictation) a tone prompt. App's built-in tone engine (deterministic, data-driven) produces an exact signal chain + parameters, names it (renamable), explains choices, gives an explainable confidence rating, and renders a NUX QR code. User loads it in MightyAmp, plays, gives feedback (quick chips like muddy/harsh/thin/boomy/too much gain/too wet + free text) and optionally attaches a QR image exported from the amp (decoded to know exact current state). Iterate. Version timeline per session with version selector, 'what changed' diffs, branch from any version. Lock-a-block. Optional variants: app asks if user wants options, user picks 1-5, else one per iteration. Save selected tones to a Saved Tones library with search + filters (instrument, tone type, genre, artist/song, confidence, uses user IR, date). Profile: instruments, amp firmware, IR slot inventory (20 user slots, indexes 35-54), playing context, learned preferences, Gemini key. Data stays on device (IndexedDB) + backup/export/import file. Master volume level matching across patches. Delay helper: user gives delay type + BPM + note division (e.g. dotted 1/8 at 100 BPM = 450 ms); app computes the nearest device value; changing only BPM on an existing patch must work; user may instead use tap tempo in the NUX app. Mandolin: two ready base tones (magnetic-electric mandolin tone; acoustic-sim via Optima Air/Stageman amp + built-in Acoustic IR G-HBIRD/G-J15/M-D45) that other requests build on. External IR flow only when user explicitly asks: Gemini (with Google Search grounding, free tier, user's own key stored on device) recommends the best few free trusted IRs with links and truncation notes; user downloads, then runs them through the built-in IR PREP TOOL, then loads into a slot via Mighty Editor and records it in the IR inventory. IR prep tool (in-browser, offline): decode WAV, resample to 48 kHz, trim leading silence, minimum-phase conversion, perceptually (log-frequency) weighted least-squares design of the best 512-tap FIR approximating the full IR magnitude, optional blend of two IRs, level normalisation, short fade, compute low-end residual and auto-suggest 10-band EQ compensation (31-250 Hz) that the tone engine applies, frequency-response chart + fidelity score, export 48 kHz WAV. Artist/song references: built-in reference library first; Gemini with search grounding for unknown references (it returns a structured intent JSON that the engine validates; the LLM never writes bytes); fallback copy-paste handoff to free ChatGPT/Claude via prefilled links (chatgpt.com/?q=, claude.ai/new?q=) and paste-back. If Gemini quota is hit, fall back to handoff; core engine never needs an LLM. Tone engine must encode expert practice (gain staging, cut-before-boost, context: home speaker vs band mix, 'less is more' with documented exceptions), instrument/pickup-aware shaping, feedback interpretation in context of instrument and prompt. Parked for later phases: slot planning/setlists, 'explain this tone' for arbitrary QR, live BLE/USB control, IR audio preview player, Apple on-device model via Shortcuts.
+
+# Verified technical facts (use them; cite sources in the plan)
+- Reference code (MIT): /Users/saket.gaikwad/Guitar/.research/mightier_amp (Flutter/Dart). Mighty Space = Mighty Plug Pro protocol/effects: lib/bluetooth/devices/effects/plug_pro/*.dart, presets/PlugProPreset.dart, NuxConstants.dart (PresetDataIndexPlugPro byte map, lines ~201-334), value_formatters/*. Also /Users/saket.gaikwad/Guitar/.research/mighty-patch-convert/converter.js (MIT).
+- QR payload: 'nux://MightyAmp:' + base64( [0x0F, 0x01] + 113 preset bytes ). .mspatch: 8404 bytes, preset at offset 4..117, rest zero (converter writes zeros). Byte map: slot type bytes Head_iCMP..Head_iCAB = 1..9 hold model index (low 6 bits) with 0x40 = OFF; params at fixed indexes; MASTER=84; delay_time_flag/bpmH/bpmL=85-87 unused by mightier_amp; LINK1..=89.. chain order (9 slots); UserName 100+. 7 preset slots on amp.
+- Models: 29 amps (incl. 8 hidden in official app: Twin Rvb, Class A15, Vibro King, Budda, Brit Blues, Match D30, Brit 2000, Uber HiGain; user wants them used), 34 cabs incl. Acoustic IR category G-HBIRD(32) G-J15(33) M-D45(34) designed by NUX for magnetic pickups (neck single coil recommended), plus 20 user IR slots 35-54. Optima Air (28) and Stageman (29) acoustic amps (Gain, Master, Bass, Mid, Treble). Cab params: Level -12..+12 dB, Low Cut 20-300 Hz linear, High Cut 5-20 kHz log. 6-band EQ 100/220/500/1.2k/2.6k/6.4k +-15 dB; 10-band EQ Vol + 31..16k +-15 dB. Delay models with time ranges: Analog 40-401 ms, Digital 80-990, Mod 18-1192, Tape 53-546, Pan 80-990, Phi 80-990; time is a 0-100 byte mapped piecewise (TempoFormatter.dart), ~7-14 ms steps. Reverbs, mods, comps, gate, 14 EFX as in the plug_pro files. User IRs truncated to 512 samples at 48 kHz (~10.7 ms); loaded only via Mighty Editor desktop. NUX site also lists 'ChopTones Custom IRs' (Bogna-T75, BritJH-G) not in mightier_amp (unverified).
+- Browser: Safari/iOS has no Web Bluetooth/Web MIDI (irrelevant for v1 QR flow). iOS home-screen web apps have persistent storage; still provide backup.
+- QR decode of user-supplied screenshots must work (e.g., jsQR or qr-scanner); QR encode (e.g., qrcode lib). Golden test fixtures: user will export 3-5 real QR codes from the amp (clean, high-gain, delay+reverb) into /Users/saket.gaikwad/Guitar; plan for this checkpoint. Optional extra fixtures from mightypatches.com patch images.
+
+# What to produce
+Write /Users/saket.gaikwad/Guitar/mighty-tone/docs/PLAN.md (primary) and, if useful, supporting docs (e.g., ARCHITECTURE.md, AGENTS.md, ESTIMATES.md). Contents:
+1. Recommended tech stack with justification (e.g., Vite + React or Preact or Svelte + TypeScript, PWA plugin, IndexedDB wrapper, QR libs, FFT/DSP approach for IR prep, testing: Vitest + Playwright, GitHub Actions -> Pages). Keep it free, small, offline-capable, iOS Safari friendly. Note the design system will be chosen by a parallel design track (dark, Apple-like, open-source UI kit); leave an integration point.
+2. Architecture: module boundaries and data flow (amp knowledge data files, patch codec, tone engine (intent parsing, vocabulary, rules, instrument models, reference library, feedback rules, confidence model), LLM adapters (Gemini, handoff), session/version store, IR prep DSP, UI). Define the key data schemas (Patch, Intent, Session, Version, Instrument, IRSlot, Profile) at a sketch level, and the structured intent JSON the LLM must return.
+3. Setup tasks: repo scaffold, CI, Pages, test fixtures, licensing/attribution for MIT-derived data.
+4. Agent structure: an ORCHESTRATOR agent (owns plan, sequencing, integration, merges, status reports to the user) ; worker agents per workstream (define each: scope, inputs, outputs, acceptance criteria, recommended effort level high/medium); a separate QUALITY agent (code review, byte-exact codec tests against real QR fixtures, tone-engine evaluation suite of prompt->expected-chain cases incl. instrument awareness, requirement traceability matrix mapping every user requirement above to features/tests, UX check vs mocks, final sign-off per phase). Describe handoffs, which run in parallel, and integration checkpoints.
+5. Phased task breakdown (Phase 0 setup ... Phase N release), dependencies (DAG), parallelizable tasks, user checkpoints (things only the user can do: export QR fixtures, test patches on amp, run Mighty Editor IR load, install PWA, rotate GitHub token at end).
+6. Risks and mitigations (e.g., reverse-engineered byte map errors, delay time tables, firmware differences, QR scan reliability from screenshots, Gemini free-tier limits/terms, iOS PWA quirks, IR prep quality claims, tone quality subjectivity).
+7. Estimates: wall-clock time and tokens per phase and total, with ranges and stated assumptions (token counts include reading/context; account for parallel agents overhead ~10-30%; effort level per phase). Previously given rough guidance to the user: total ~8-15M tokens at mixed medium/high effort; refine with your own reasoning given the expanded scope (IR prep tool, version timeline, variants, delay helper, references).
+8. A requirements traceability table: every requirement listed in the product summary -> phase/module -> acceptance test.
+
+Return in your final message: a concise summary (under ~400 words) of the plan, the agent roster, phase list with estimates (time + tokens), top 5 risks, and the list of user checkpoints, plus the paths of the docs you wrote.
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by checking the reference code to verify the byte map and effect files, then write the planning docs.
+
+I should plan efficiently, starting by checking the reference code to verify facts and sources before writing. I'll quickly skim key files, maybe run a couple of web searches, then draft PLAN.md and the supporting docs.
+
+[L4 ASSISTANT]
+I'm noting the delay time breakpoints are piecewise with 25ms steps across the digital range. Next I want to check PlugProPreset.dart, Delay.dart, and the converter.js, plus peek at those .research qr html files to understand what they contain.
+
+[L5 ASSISTANT]
+I'm noting a quirk in the setup where the QR start offset could shift if certain LINK1 bytes aren't effect types, but the createNuxData mapping seems to align index 0 directly with preset byte 0, which is reassuring. Next I want to check Delay.dart, Cabinet.dart, and Amps.dart to confirm how parameters map to formatters.
+
+[L6 ASSISTANT]
+I notice AnalogDelayV2 swaps its param mapping so Rate becomes time via Para1 — worth flagging as a risk since the naming differs confusingly from V1. I also want to check the qr html files for any prior research on real QR strings, maybe searching for "nux://" references.
+
+[L7 ASSISTANT]
+I'm checking whether NuxMightySpace overrides deviceQRId—it doesn't, since it extends PlugPro, so it stays at 15 (0x0F), which seems consistent. Now I want to look at the QR fix in setupPreset, since the LINK data offset might be shifted, so I should check Preset.dart around lines 150-210 to see how QR parsing handles the header.
+
+[L8 ASSISTANT]
+I'm noting the QR payload structure decodes to 115 bytes total, with an unresolved BITCTRL field, and flagging a risk that official app exports might shift the LINK chain. Now I want to verify some technical details—iOS PWA storage eviction rules for home-screen apps versus Safari's 7-day ITP, and Gemini's free tier grounding limits—so I'll run a quick search.
+
+The reference code checks out—byte map, QR header, 9-slot chain, IR start offset, and delay tables all confirmed. Next I'll do quick web checks on the riskiest external dependencies: Gemini's free tier and iOS PWA storage limits.
+
+[L10 ASSISTANT]
+I should flag that Safari's home-screen app storage is separate from regular Safari tab storage, so a PWA install won't share data with the browser tab, and Mac vs iPhone storage is also separate, which affects backup/export plans. I also want to double check in Phase 0 whether the Gemini API supports direct browser CORS calls — it should, since generativelanguage.googleapis.com typically allows client-side requests with an API key.
+
+Gemini 2.5 Flash may get deprecated, so I should make the model ID configurable rather than hardcoded. I also need to verify the cab filter formatter and the 512-sample IR claim, which seem already confirmed.
+
+Looking at setupPresetFromNuxDataArray, I'm noticing the QR decode logic needs to tolerate shifted chain bytes — some NUX app exports may not align effect type indices exactly where expected, so the codec should handle that gracefully, and encoding should be validated against real fixtures since this is a high-risk area. For unknown or unused bytes like Head_iWAH and BITCTRL at offset 88, I think the safest approach is template-based encoding — start from a known-good exported QR fixture and overlay only the changed fields, preserving anything unrecognized. I also want to check lines 338-345 to confirm the exact length of the UserName field starting at byte 100.
+
+[L11 ASSISTANT]
+I'm noting that the username field is truncated to 13 characters in the QR data due to the 113-byte preset size, and that formatter rounding means I should treat the raw byte values as the source of truth rather than the display values. Now I want to check which decibel formatter the master volume uses for PlugPro, so I'll grep for "decibelFormatter" in NuxMightyPlugPro.
+
+[L12 ASSISTANT]
+With the master dB mapping confirmed, I'm planning the documentation set I need to produce: a comprehensive PLAN.md, an ARCHITECTURE.md covering module boundaries and schemas, an AGENTS.md with roster and prompts, ESTIMATES.md, and a TRACEABILITY.md requirements matrix.
+
+For the traceability requirement, I decide to keep the full matrix in a dedicated TRACEABILITY.md file and just link to it with a brief summary from PLAN.md, rather than bloating the main plan.
+
+For tech stack, I'm leaning toward React 18/19 with TypeScript and Vite to maximize compatibility with Apple-like dark UI kits, using a UI adapter layer with design tokens, plus vite-plugin-pwa for offline/PWA support with proper iOS icon handling.
+
+I'm settling on Zustand for state management and Dexie for IndexedDB since it handles schema migrations and filtering well. For QR codes, I'm picking the `qrcode` library for encoding and weighing `qr-scanner` versus `jsQR` for decoding, considering BarcodeDetector support gaps in Safari and planning a fallback with image preprocessing like cropping and thresholding.
+
+For the audio DSP side, I'm leaning toward writing my own radix-2 FFT and windowed-sinc Kaiser resampler in TypeScript for deterministic, testable behavior rather than relying on OfflineAudioContext's variable quality, and similarly writing a custom WAV parser instead of depending on decodeAudioData's automatic resampling.
+
+For minimum-phase conversion I'll use the real cepstrum (homomorphic) method with a large zero-padded FFT, then design the 512-tap FIR filter by solving a weighted least-squares problem against the complex min-phase target over a log-spaced frequency grid, likely via Cholesky decomposition on the normal equations since that's computationally feasible in-browser.
+
+I'll add Tikhonov regularization plus an optional Gerchberg-Saxton-style iterative refinement to improve magnitude fit, then score fidelity by comparing against a naive truncation+window baseline using weighted RMS dB error across 1/3-octave bands from 80 Hz to 12 kHz. Since 512 taps at 48kHz gives only ~94 Hz resolution, I can't accurately model below ~100 Hz, so I'll compute the low-frequency residual error in the 31-250 Hz range and map that onto a 10-band EQ to compensate.
+
+For the tooling stack, I'm planning to run the EQ correction in a Web Worker, test with Vitest and Playwright (using WebKit for Safari/iOS emulation), lint with ESLint/Prettier under strict TypeScript, validate schemas with Zod, set up GitHub Actions CI for lint/typecheck/test/build/deploy, and use a lightweight charting library like uPlot for frequency response visualization.
+
+I'm leaning toward a custom SVG log-axis plot instead of uPlot to minimize dependencies and keep the design consistent. For image attachment I can rely on a simple file input that works natively on iOS, dictation can use the native keyboard without Web Speech API, and fuzzy search for Saved Tones can use MiniSearch. Now I'm thinking through the tone engine's knowledge data structure, likely a generated JSON model file extracted from the amp data via a one-time script.
+
+Parsing Dart source directly feels fragile, so I'm considering hand-transcribing into TS/JSON with a verification script that cross-checks counts and indexes against the Dart source using regex, run locally in dev only since CI won't have access to the research path outside the repo. The data files would cover amp/cab/fx models with full parameter metadata, formatters, and delay tables, plus a vocabulary layer mapping tone descriptors like "warm" or "glassy" to specific parameter adjustments.
+
+I also need genre and artist/song reference libraries as structured intents, instrument profiles capturing pickup type and tonal characteristics, gain-staging and signal-chain rules, feedback rules that adjust based on instrument/context, and a confidence model. For the pipeline, I'm thinking: parse the prompt with deterministic NLP (tokenization, synonym matching, regex for BPM/note divisions, negation and intensifier handling), convert to a structured intent, merge with session context like instrument/tuning/capo/locks, then have a planner select a chain archetype template.
+
+From there the system scores candidate models by character tags against intent and instrument compatibility, solves parameters through rule-based constraints with gain-staging budgets, estimates loudness for level matching, generates an explanation trace, computes confidence, and encodes the result. Everything should be deterministic so identical inputs give identical outputs, with seeded diversity for variant generation. Level matching relies on a heuristic loudness model per amp rather than real audio measurement, calibrated over time using user feedback chips that store per-amp offsets — and this estimate should be honestly labeled as such.
+
+Capo and tuning also factor into parameter choices: lower tunings tighten the low end by raising cab low-cut and adjusting gate thresholds for high-gain drop tunings, while a high capo brightens the tone and slightly reduces treble.
+
+For confidence scoring, I want explainable factors like intent coverage, reference match quality, instrument fit, resolved rule conflicts, distance from validated fixture patches, and feedback convergence, combined into a 0-100 score with bands and listed reasons. I still need to define the LLM intent JSON schema, and I'm sketching a version store structure with sessions, messages, and a DAG of versions tracking parent IDs and patch diffs.
+
+I'm designing the branching model where each branch has a head pointer, and defining the canonical patch structure covering FX blocks, chain order, master volume, and raw byte preservation as the source of truth. I'm also working out a delay time helper that converts BPM and note division into milliseconds for the delay effect.
+
+For converting that target delay time to a raw byte, I'm scanning the model's lookup table to find the closest match, with fallback logic suggesting alternative models (like swapping analog for digital) when the time exceeds the current model's range, and flagging ambiguous bytes like 85-87 for further investigation. I'm also noting model-specific quirks, like Analog V2's "Rate" parameter actually representing time, and reconciling how percentage-to-time conversion differs between the Pro and Digital delay tables.
+
+Plugging in b=46 gives 448.4 ms, which is close to the 450 ms target — good validation. Still, I should sanity-check this against real firmware behavior, ideally via a fixture where the NUX app displays a known delay time that I can cross-reference with an exported QR code.
+
+For the Gemini adapter, I'm planning a browser-side REST call to the generateContent endpoint with the API key passed via header and the google_search tool enabled, but I need to flag that structured JSON output combined with grounding search may not be supported together — I'll mitigate by requesting JSON in a fenced block and validating/repairing with Zod as a retry, treating this as a Phase 0 spike. The model ID should be configurable with a sensible free-tier default, and the API key will be stored in IndexedDB with a clear warning that it's unencrypted and device-only.
+
+Now I'm designing the handoff flow: building a compact prompt with schema and context, then opening chatgpt.com or claude.ai with a query parameter (watching URL length limits), with a copy-button fallback, and parsing pasted-back JSON for validation. I'm also sketching out the agent structure — an orchestrator owning the plan and task board, plus worker agents for platform/CI scaffolding, byte-exact Amp knowledge data and patch codec work, and the core tone engine covering intent parsing, vocabulary, rules, instrument modeling, and planning/solving logic.
+
+I'm continuing to lay out the remaining agents: content authoring (reference library, genre presets, feedback rules, mandolin tones), data/sessions (IndexedDB schema, version DAG, diffs, backup/migrations), UI/UX (screens, chat, timeline, QR, PWA install), IR prep DSP (worker processing, charting, fidelity, export), LLM adapters (Gemini integration, handoff, schema validation), and a quality agent responsible for review, golden tests, eval suite, and traceability.
+
+Now I'm mapping out the phased rollout: a setup phase covering scaffolding, CI, licensing, and spikes into QR decoding on iOS, Gemini CORS/grounding, and PWA install; a foundations phase building the knowledge extraction and byte-exact codec, QR encode/decode, data schema, and UI shell; then a tone engine MVP phase bringing together the parser, planner, solver, explainer, confidence scoring, instrument models, and an initial eval suite alongside the session chat UI.
+
+I'm continuing the roadmap into iteration (feedback loops, versioning, branching, variants, saved tones library, profile learning, backup/export), followed by a references and LLM phase (built-in library, Gemini adapter, handoff flows), and finally an IR prep tool phase covering DSP, charting, fidelity checks, export, and Gemini-driven IR recommendations with EQ integration.
+
+Then I'm sketching P6 hardening and release — performance, offline support, iOS quirks, accessibility, documentation, and a v1.0 sign-off with PWA installation and token rotation. I'm realizing P4/P5 can run parallel to P3 once P2 stabilizes, and the IR DSP core could actually start as early as P1 since it's independent — adjusting the dependency graph accordingly and starting to reason about token/context budgets per agent task.
+
+Estimating per-phase token consumption: P0 setup and spikes at roughly 0.4-0.8M tokens, and P1's combined workstreams (codec, store, UI shell, DSP core start, quality) running closer to 2.5-4.6M tokens, which pushes the total project estimate well beyond the original 8-15M guidance into something like 12-22M given the expanded scope.
+
+I realize the token-counting question is ambiguous since agentic sessions re-send context repeatedly and cache reads could inflate totals by 3-10x if counted. I'll simplify by defining "tokens" as effective uncached input plus output -- roughly what usage dashboards show as non-cache -- and just flag that cache-read multipliers could push real numbers much higher.
+
+I'm now breaking down estimates phase by phase: Setup is roughly 0.5-0.9M tokens over half a day to a day; Foundations (codec, data, store, shell, DSP core) runs 2.0-3.5M over 1-2 days; the Tone engine MVP and core UI loop takes 2.5-4.5M over 1.5-3 days; the iteration loop and library phase needs 2.0-3.5M over 1.5-2.5 days; and references plus LLM integration adds roughly 1.0-2.0M over about a day.
+
+I'm also factoring in the IR prep tool and flow at 1.5-3.0M tokens over 1-2 days running in parallel, and hardening/eval/release at 1.0-2.0M over 1-1.5 days. I'm deciding whether to track the Quality agent (1.5-2.5M) and Orchestrator (0.8-1.5M) separately or fold them into each phase's total along with a 10-30% parallel overhead, landing on the latter -- the phase numbers already account for everything including overhead, summing to roughly 10.5M low and 19.4M high across the whole project.
+
+Totaling that out gives 11-20M tokens with ~14M as a central estimate, which is higher than my earlier 8-15M guess but makes sense given the added IR prep, timeline, variant, and reference work. For wall-clock time, I'm thinking about the critical path through P0→P1→P2→P3→P6 taking roughly 6-10 working days of agent effort plus checkpoint latency, translating to about 1.5-3 calendar weeks depending on user availability -- though I should probably express this in agent-hours per phase instead since a single high-effort session might only take 2-6 hours, giving something like P0 at 3-6h, P1 at 6-12h, P2 at 8-16h, P3 at 8-14h, with P4 and P5 running in parallel at 4-8h and 6-12h respectively, and P6 wrapping up around 4-8h.
+
+I'm assigning higher token budgets to codec, engine, DSP, and quality work since those need more care, while scaffold, store, UI, and LLM integration can run at medium effort. For the top risks, I'm flagging byte-level encoding errors from reverse-engineering (unknown offsets, name length fields) as the biggest concern, mitigated through template-based encoding that preserves unknown bytes plus golden fixtures and amp verification; delay time table mismatches against firmware versions as the second risk, addressed with known fixtures and tap tempo fallbacks; and tone quality subjectivity as the third.
+
+Rounding out the list: Gemini's free-tier constraints (grounding, JSON schema, CORS, training data use) mean I should keep the model configurable and ensure the core engine never depends on the LLM; and iOS PWA quirks around storage isolation, file exports, and QR screenshot reliability need persistence helpers, backup reminders, Web Share API, and multi-strategy QR decoding. I'm also noting honesty constraints around IR limitations and uncertainty about how hidden/undocumented amp models might behave differently.
+
+For the first user checkpoint, I need 3-5 real QR fixtures exported from MightyAmp (clean, high-gain, delay+reverb, plus one with known delay ms, hidden amp, user IR slot, and acoustic IR), saved locally and copied into the repo's test fixtures folder, along with the corresponding values shown in the app for each.
+
+Second checkpoint: confirming GitHub Pages is enabled with Actions as the source, though Pages settings might need to be configured manually by the user if gh isn't authorized — worth flagging since pushing happens during implementation, not planning.
+
+Third checkpoint involves scanning an app-generated round-trip QR to verify the decoded fixture re-encodes correctly.
+
+Remaining checkpoints cover testing engine patches on the amp, installing the PWA on iPhone and Mac via Safari, setting up the Gemini API key in Profile, downloading and testing a recommended IR through the prep tool, final acceptance testing with backup export/import across devices, and ending with rotating or revoking the GitHub token used during setup.
+
+I also need to verify licensing: mightier_amp is MIT licensed under Dian Iliev (Tuntorius), so any derived data tables should include a LICENSE notice in THIRD_PARTY_NOTICES.md, and I should check mighty-patch-convert's author/license and confirm mightier_amp's LICENSE file actually exists.
+
+Good to know: Gemini's free tier still gives Search grounding (500 requests/day on 2.5 Flash, with Gemini 3+ billed per query), and iOS home-screen apps store data separately from Safari tabs — both factor into the plan. Next I'll check the licenses to get the attribution section right.
+
+[L14 ASSISTANT]
+Research is done. Now writing the planning docs: `PLAN.md` first, then the supporting architecture, agent, estimate, and traceability docs.
+
+Now I should write the documentation, starting with the PLAN.md file to keep things thorough but efficient.
+
+[L14 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/docs/PLAN.md]
+# Mighty Tone Generator — Build Plan (v1)
+
+Status: PLANNING ONLY. No code has been written. This document is the single source of truth for the
+build; the ORCHESTRATOR agent owns it and updates `docs/STATUS.md` (created in Phase 0) as work progresses.
+
+Supporting documents:
+
+| Doc | Purpose |
+| --- | --- |
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | Module boundaries, data flow, schemas (Patch, Intent, Session, Version, Instrument, IRSlot, Profile), LLM intent JSON, codec and DSP design |
+| [AGENTS.md](./AGENTS.md) | Orchestrator, worker and QUALITY agent definitions, handoffs, parallelism, integration checkpoints |
+| [ESTIMATES.md](./ESTIMATES.md) | Wall-clock and token estimates per phase, assumptions |
+| [TRACEABILITY.md](./TRACEABILITY.md) | Requirement → phase/module → acceptance test matrix (every requirement in the product summary) |
+| [SOURCES.md](./SOURCES.md) | Verified facts with file/line citations and web sources |
+
+---
+
+## 0. Product in one paragraph
+
+A free, offline-capable, installable PWA (GitHub Pages, repo `saketgaikwad-max/Mighty-Tone-Generator`) that turns
+a natural-language tone request into an exact NUX Mighty Space patch (firmware 20230331), rendered as a QR code the
+MightyAmp iOS app (3.6.6) can scan. A deterministic, data-driven tone engine does the work — instrument/pickup aware,
+tuning/capo aware, explains every choice and rates its own confidence. Users iterate in chat-style sessions with a
+version timeline (diffs, branching, lock-a-block, variants), save tones to a searchable library, and optionally use
+Gemini (user's own free key) or a ChatGPT/Claude copy-paste handoff for unknown artist/song references and external IR
+recommendations. An in-browser IR prep tool converts downloaded IRs into the best possible 512-tap / 48 kHz user IR
+and computes low-end EQ compensation the engine applies. All data is local (IndexedDB) with file backup.
+Runtime never depends on an enterprise AI account; the core never needs any LLM.
+
+---
+
+## 1. Recommended tech stack
+
+| Concern | Choice | Why (and rejected alternatives) |
+| --- | --- | --- |
+| Language | **TypeScript (strict)** | Byte-exact codec + DSP need types; maintainers with free tools (VS Code + tsc) get safety. |
+| Build | **Vite 6+** | Fast, zero-config static output for Pages; `base: '/Mighty-Tone-Generator/'`. |
+| UI framework | **React 19** (+ `react-dom`), function components | The parallel design track will pick an open-source, dark, Apple-like kit; nearly all candidates (Konsta UI, shadcn/ui + Radix, Framework7-React, Ionic React) ship React bindings first. Preact would save ~30 KB but risks kit incompatibility; Svelte narrows the kit choice. Revisit only if the design track picks a Svelte-only kit. |
+| Design-system integration point | `src/ui/kit/` adapter + `src/ui/tokens.css` | All screens import primitives only from `src/ui/kit/index.ts` (Button, Sheet, List, Chip, SegmentedControl, TextArea, Toast, NavBar, TabBar). The design track fills the adapter; a temporary unstyled kit lets UI work proceed before the design lands. |
+| State | **Zustand** (tiny, no boilerplate) | UI state only; durable state lives in the store module. |
+| Routing | **wouter** (hash-based) or React Router hash mode | Hash routes avoid 404s on GitHub Pages deep links. |
+| Persistence | **Dexie 4** over IndexedDB (+ `fake-indexeddb` in tests) | Indexed queries for library filters, versioned schema migrations, transactions. `navigator.storage.persist()` requested on every launch. |
+| Validation | **Zod** (+ `zod-to-json-schema`) | One schema definition validates LLM intent JSON, backup files, knowledge data files; JSON Schema exported for the LLM prompt. |
+| QR encode | **`qrcode`** (node-qrcode, MIT) | Byte-mode, configurable ECC; renders canvas/SVG/PNG. Payload ~170 chars → QR version ~8-10. |
+| QR decode | **`qr-scanner`** (MIT, Web Worker) primary, **`jsQR`** (Apache-2.0) fallback, with a preprocessing ladder (downscale, crop-to-largest-square, grayscale + adaptive threshold, invert) | Screenshots from MightyAmp contain UI chrome; multiple strategies raise success rate. Same lib family the reference converter uses (`QrScanner.scanImage`). |
+| DSP (IR prep) | **Pure TypeScript** in a **Web Worker**: own radix-2 FFT (or `fft.js`, MIT), own WAV parser/writer, windowed-sinc (Kaiser) resampler, cepstral minimum-phase, weighted least-squares FIR via Cholesky | Deterministic, unit-testable in Node, works offline on iOS. Avoid `decodeAudioData`/`OfflineAudioContext` for the core path (Safari resamples to context rate and results vary by device); keep it only as a fallback decoder for exotic formats. |
+| Charts | Small custom **SVG** log-frequency plot component | Two curves + residual; avoids a chart dependency and matches the design kit. (uPlot is the fallback if needs grow.) |
+| Search | **MiniSearch** (MIT, ~7 KB) | Saved Tones full-text + facet filters offline. |
+| PWA | **vite-plugin-pwa** (Workbox `generateSW`, `registerType: 'prompt'`) + manual iOS meta (`apple-touch-icon`, `apple-mobile-web-app-capable`, status-bar style) | Precache app shell + knowledge data; update prompt so iOS users get new versions deliberately. |
+| Unit / property tests | **Vitest** (+ `fast-check` for codec round-trip properties) | Same config as Vite; runs in Node for codec, engine, DSP. |
+| E2E | **Playwright** with **WebKit** project + `iPhone 15` device emulation, Chromium project for desktop | WebKit is the closest free proxy for iOS Safari. Real-device checks are user checkpoints. |
+| Lint/format | ESLint (typescript-eslint) + Prettier | Free, standard. |
+| CI/CD | **GitHub Actions**: `ci.yml` (lint, typecheck, unit, eval suite, e2e-webkit, build) and `pages.yml` (`actions/upload-pages-artifact` + `actions/deploy-pages`) | Free for public repos; Pages source = "GitHub Actions". |
+| Speech input | None in-app; rely on **iOS keyboard dictation** in a plain `<textarea>` | Zero code, works offline on device. |
+| LLM | Gemini REST (`generativelanguage.googleapi
+
+[L15 ASSISTANT]
+I'm double-checking the mod count claim against the actual list of effects—counting through ModCE1, ModCE2, StereoChorus, Vibrato, Detune, Flanger, Phase90, Phase100, StereoChorusFlanger, Vibe and the rest to see if the stated total of 12 actually matches.
+
+I'm also tallying up the EFX, comps, amps, and cabs lists one by one to verify the counts for each category match the claimed totals.
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/PLAN.md]
+OLD: 6 delays, 6 reverbs, 12 mods, 3 comps, 14 EFX
+NEW: 6 delays, 6 reverbs, 14 mods, 3 comps, 14 EFX
+
+[L16 ASSISTANT]
+Now I'm moving on to drafting ARCHITECTURE.md with the relevant schemas included.
+
+[L16 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/docs/ARCHITECTURE.md]
+# Mighty Tone Generator — Architecture
+
+Companion to [PLAN.md](./PLAN.md). Schemas here are sketches: the authoritative versions will live in
+`src/contracts/*.ts` (Zod) once Phase 0 freezes them. Citations refer to [SOURCES.md](./SOURCES.md).
+
+## 1. Repository layout
+
+```
+mighty-tone/
+  index.html, vite.config.ts, tsconfig.json, package.json
+  LICENSE, THIRD_PARTY_NOTICES.md, AGENTS.md, CONTRIBUTING-KNOWLEDGE.md
+  .github/workflows/{ci.yml,pages.yml}
+  public/            icons, manifest assets
+  knowledge/         ← DATA ONLY (JSON), schema-validated in CI
+    device/mighty-space.json        models, byte map, param formatters, delay tables, verified flags
+    engine/vocabulary.json          descriptor → target deltas (+ synonyms, negations)
+    engine/archetypes.json          tone archetypes → chain templates + param priors
+    engine/rules.json               expert-practice rules (id, condition, action, rationale, exceptions)
+    engine/instruments.json         instrument/pickup models (builtin profiles + generic types)
+    engine/references.json          artist/song reference library (structured intents + notes)
+    engine/feedback.json            feedback chip/text → contextual adjustments
+    engine/base-tones.json          mandolin base tones and other seed patches
+    engine/loudness.json            per-model relative loudness for level matching
+    engine/confidence.json          factor weights + band thresholds
+  src/
+    contracts/       Zod schemas + TS types shared by all modules (frozen per phase)
+    knowledge/       loaders + typed accessors for /knowledge JSON
+    codec/           bytes ⇄ Patch, .mspatch, QR string, formatters, delay math
+    qr/              encode (qrcode) / decode ladder (qr-scanner, jsQR) — browser only
+    engine/          parse/, plan/, solve/, shape/, level/, delay/, explain/, confidence/, diff/, variants/
+    llm/             gemini/, handoff/, prompts/, validate.ts
+    dsp/             wav, resample, fft, minphase, fir-wls, blend, residual, fidelity; worker.ts
+    store/           dexie db, repositories, migrations, backup
+    services/        use-cases orchestrating modules (generateTone, applyFeedback, importQr, branch, saveTone…)
+    ui/kit/          design-system adapter (filled by design track)
+    ui/screens/      Sessions, SessionChat, Timeline, Library, Profile, IRInventory, IRPrep, PatchInspector
+    ui/components/   QrView, ChainView, ParamTable, DiffView, ConfidenceBadge, FeedbackChips, FreqChart
+  tests/
+    fixtures/qr/     real amp QR images + decoded strings + expected.json
+    fixtures/ir/     synthetic + license-checked IRs
+    eval/            engine evaluation cases (YAML/JSON) + runner
+    e2e/             Playwright specs (webkit + chromium)
+  tools/extract-plugpro.ts   one-off extractor from local mightier_amp sources
+  docs/
+```
+
+Dependency rule (enforced by ESLint `import/no-restricted-paths`): `knowledge ← codec ← engine ← services ← ui`;
+`dsp`, `llm` depend only on `contracts`; `ui` never imports `codec`/`engine` directly except via `services`.
+
+## 2. Data flow
+
+### 2.1 Generate a tone
+```
+prompt text + SessionContext(instrument, pickup, tuning, capo, playing context, locks, current version)
+  │
+  ├─► engine/parse  (deterministic)  ──► Intent (source: "parser", coverage, unknownTerms[])
+  │        └─ if reference unknown AND user opted in ─► llm/gemini (grounded) ─► Intent JSON ─► validate (Zod)
+  │                                     └─ quota/offline/no key ─► llm/handoff (link + paste-back) ─► validate
+  ▼
+engine/plan    choose archetype + block models (score = intent tags × model character × instrument fit × prefs)
+engine/solve   parameters from priors + vocabulary deltas + rules (constraint pass: ranges, locks, gain budget)
+engine/shape   instrument/pickup/tuning/capo corrections (e.g., piezo quack cut, drop-tuning tightening)
+engine/delay   tempo → ms → byte (per model table)
+engine/level   master byte to target loudness
+engine/explain rule trace → human explanation;  engine/confidence → score + factors;  name generator
+engine/diff    vs parent version
+  ▼
+codec/encode (template overlay) ─► 115-byte payload ─► "nux://MightyAmp:" + base64 ─► qr/encode ─► QR image
+  ▼
+store: new Version (parentId, intent, patch, explanation, confidence, diff) under Session
+```
+
+### 2.2 Feedback iteration
+Feedback chips + free text → `engine/parse` (feedback mode) → `FeedbackIntent` → interpreted against
+(instrument, pickup, prompt archetype, current patch, locks) via `feedback.json` → new Version. If the user attached
+a QR exported from the amp, it is decoded first and becomes an "amp-state" Version (author: "user") that the
+feedback is applied to; diff shows what the user changed on the amp.
+
+### 2.3 IR prep
+File(s) → worker: decode WAV → resample 48 kHz → trim leading silence → (optional) blend two IRs (aligned, weighted)
+→ min-phase → WLS 512-tap FIR → normalize → 64-sample (configurable) fade-out → residual analysis → EQ suggestion
+→ fidelity score → WAV export. Result metadata saved on the `IRSlot` when the user records it in the inventory.
+
+## 3. Core schemas (sketch)
+
+```ts
+// ---------- Device knowledge ----------
+type BlockKind = 'gate'|'comp'|'efx'|'amp'|'eq'|'mod'|'dly'|'rvb'|'cab';
+// Head byte index per block (PresetDataIndexPlugPro): comp1 efx2 amp3 eq4 gate5 mod6 dly7 rvb8 cab9
+interface ParamDef {
+  key: string;            // 'gain','master','bass', 'time', 'lowcut'...
+  label: string;          // UI label as shown in MightyAmp
+  byteIndex: number;      // absolute index in 113-byte preset (e.g. AMP_Para1 = 27)
+  formatter: 'percent'|'db12'|'db15'|'lowcut'|'highcut'|'tempo'|'switch'|'enum';
+  tempoTable?: 'pro'|'proMod'|'proAnalog'|'proTape'; // delay/time params only
+  default: number;        // raw byte
+  enumLabels?: string[];
+}
+interface ModelDef {
+  id: string;             // stable slug, e.g. 'amp.plexi100'
+  block: BlockKind;
+  nuxIndex: number;       // value in low 6 bits of head byte
+  name: string;
+  hiddenIn
+
+[L17 ASSISTANT]
+I'm verifying all the parameter byte ranges I cited match up correctly, then checking the .mspatch offset calculations for the preset data.
+
+[L17 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/docs/AGENTS.md]
+# Mighty Tone Generator — Agent Structure
+
+Companion to [PLAN.md](./PLAN.md). A copy of the "maintainer" parts of this file goes to the repo root as
+`AGENTS.md` in Phase 0 so future free-tool agents (or humans) can follow the same conventions.
+
+## 1. Operating model
+
+- **One integration branch per phase** (`phase/N`), worker branches `wN/<task-id>-<slug>` off it. Only ORCH merges
+  into `phase/N` and from `phase/N` into `main`. `main` auto-deploys to Pages.
+- **Contracts first.** At the start of each phase ORCH freezes the relevant `src/contracts/*.ts` (Zod + types).
+  Workers may propose changes via a short ADR in `docs/DECISIONS.md`; ORCH approves and announces.
+- **Definition of done (every task):** code + unit tests + updated docs/knowledge rationale + TRACEABILITY row(s)
+  referenced in the PR/commit message + `npm run verify` (lint, typecheck, unit, eval, build) green.
+- **No secrets in logs.** No agent prints tokens or keys; no agent runs login flows.
+- **Status reporting.** ORCH updates `docs/STATUS.md` after every merge and posts a short status to the user at
+  each gate: done / in progress / blocked / user checkpoint needed / risks changed.
+
+## 2. Roster
+
+### ORCH — Orchestrator (effort: high)
+- **Scope:** owns PLAN.md, STATUS.md, DECISIONS.md, contracts, task assignment, sequencing per DAG, integration,
+  conflict resolution, merges, phase gates (with QA), user communication and checkpoint requests.
+- **Inputs:** this plan, worker outputs, QA reports, user feedback.
+- **Outputs:** frozen contracts per phase, merged phase branches, release tags, status reports.
+- **Acceptance:** every gate has a QA sign-off record; DAG respected; no merge with red CI; user checkpoints
+  requested with exact instructions and file locations.
+
+### W1 — Platform & PWA (effort: medium)
+- **Scope:** Vite/React/TS scaffold, ESLint/Prettier, Vitest/Playwright config (WebKit + iPhone emulation),
+  GitHub Actions CI and Pages deploy, vite-plugin-pwa, iOS meta/icons, `storage.persist()`, update prompt, perf budget,
+  spikes S8(a)(c).
+- **Inputs:** PLAN §1/§3, ARCHITECTURE §1.
+- **Outputs:** green CI, live Pages URL, installable PWA shell, spike notes.
+- **Acceptance:** `npm run verify` < 3 min locally; Pages serves under `/Mighty-Tone-Generator/`; offline reload
+  works in Playwright WebKit; Lighthouse PWA installable; bundle < 250 KB gzip initial.
+
+### W2 — Device Knowledge & Patch Codec (effort: high)
+- **Scope:** `tools/extract-plugpro.ts`, `knowledge/device/mighty-space.json`, formatters, delay tables, codec
+  (decode/encode/template overlay/LINK tolerance/name), `.mspatch`, QR string, QR encode/decode ladder, Patch
+  Inspector logic; spike S8(d).
+- **Inputs:** mightier_amp `NuxConstants.dart` (PresetDataIndexPlugPro), `plug_pro/*.dart`, `PlugProPreset.dart`,
+  `value_formatters/*.dart`, `plugProCommunication.dart`; mighty-patch-convert `converter.js`; real fixtures.
+- **Outputs:** typed device knowledge with provenance + `verified` flags, codec module, QR module, fixture tests.
+- **Acceptance:** model counts 29 amps / 34 cabs (+20 user IR slots 35–54) / 6 delays / 6 reverbs / 14 mods /
+  3 comps / 14 EFX / 2 EQs / gate; every real fixture decodes to its `expected.json`; decode→encode is byte-identical
+  for every fixture; property test: encode→decode identity on 10k random valid patches; `.mspatch` round-trip
+  matches converter.js behaviour; QR images decodable by the decode ladder in WebKit.
+
+### W3 — Tone Engine Core (effort: high)
+- **Scope:** parser, intent builder, planner, solver, instrument/tuning/capo shaping, gain-staging checks, level
+  matching, delay helper, variants, locks, feedback interpretation engine, learned-preference application, diff,
+  explanation, confidence, naming.
+- **Inputs:** Intent/Patch contracts, device knowledge, W4 content files.
+- **Outputs:** `src/engine/**` pure functions; `generate(context, prompt, seed) → Version draft`;
+  `applyFeedback(version, feedback) → Version draft`.
+- **Acceptance:** deterministic (same input → byte-identical output); all eval suite invariants hold; DLY-01
+  (100 BPM dotted 1/8 → Digital raw 46 ≈ 448 ms); locks never modified; every parameter change carries a rule trace.
+
+### W4 — Tone Knowledge Content (effort: high)
+- **Scope:** vocabulary, archetypes, expert rules with rationale + exceptions, instrument profiles (4 builtin +
+  generic pickup types), feedback rules, mandolin base tones, loudness table, built-in reference library (≈60–100
+  entries), gear→model similarity map, model character tags; `CONTRIBUTING-KNOWLEDGE.md`.
+- **Inputs:** device knowledge, contracts, public gear knowledge (cite sources in entries), user's instrument facts.
+- **Outputs:** `knowledge/engine/*.json` (schema-valid), rationale notes.
+- **Acceptance:** schema validation in CI; every rule has rationale + at least one eval case; every reference entry
+  has a source note; instrument profiles reflect the stated hardware (HB101N/HB102B 3-way; Fishman Isys active
+  bass/treble/phase/volume; EJ-200CE passive piezo + 1 MΩ compensation; mandolin stacked HB vol/tone).
+
+### W5 — Store & Sessions (effort: medium)
+- **Scope:** Dexie schema + migrations, repositories, sessions/messages, version DAG (branch, head, rename),
+  saved tones with MiniSearch index + facet filters, profile + IR inventory, learned-preference storage, backup
+  export/import (Zod), persistence requests.
+- **Outputs:** `src/store/**`, `src/services/*` persistence parts.
+- **Acceptance:** migrations tested from v1 forward; backup→wipe→import yields deep-equal data; 1 000 versions /
+  200 saved tones queries < 50 ms in fake-indexeddb; branching from any version keeps ancestry intact.
+
+### W6 — UI/UX (effort: medium; high for chat + timeline)
+- **Scope:** kit adapter (temporary), all screens and components, chat flow (prompt, response card, variant
+  question, feedback chips, QR attach), timeline + diff + branch, library, profile, IR inventory, IR prep UI + chart,
+  reference/LLM flows, error/offline s
+
+[L18 ASSISTANT]
+Now the estimates, traceability matrix, and sources docs.
+
+[L18 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/docs/ESTIMATES.md]
+# Mighty Tone Generator — Estimates
+
+Companion to [PLAN.md](./PLAN.md) §7.
+
+## Assumptions
+
+1. **Token definition:** total input + output tokens processed by all agents, including re-reading files and test
+   output, *excluding* the multiplier from prompt-cache reads. Usage dashboards that count cache reads
+   can show 3–8× higher "processed" totals for long agentic sessions; billed cost is usually much closer to these
+   numbers because cache reads are cheap.
+2. **Effort levels:** high = deeper reasoning, more verification loops (~1.5–2× tokens of medium for the same task).
+3. **Parallel overhead:** 15–25% added per phase for ORCH coordination, contract reading by each worker,
+   duplicated context, merge conflict resolution and QA reviews (inside the 10–30% band given earlier; at the low
+   end for serial phases, high end for P1–P3 with 4 concurrent workers).
+4. **Wall-clock** = agent working time with up to 4 workers in parallel; it excludes waiting on user checkpoints.
+   Calendar time depends mostly on how quickly U1/U3/U4/U7 happen.
+5. Scope = everything in PLAN.md Phases 0–6; parked items excluded. Knowledge content (references, vocabulary,
+   rules) is the most elastic line: ±40%.
+6. One rework loop per gate is assumed (typical: codec offset fix after U3, engine tuning after U4).
+
+## Per-phase estimate
+
+| Phase | Main workers (effort) | Agent wall-clock | Tokens (M) | Notes |
+| --- | --- | --- | --- | --- |
+| P0 Setup & spikes | W1 (M), W2 (H), W8 (M), ORCH (H) | 3–6 h | 0.6–1.0 | Spikes are cheap but decisive. |
+| P1 Foundations | W2 (H), W5 (M), W6 (M), W7 (H), QA (H) | 6–12 h | 2.0–3.5 | Codec + DSP core dominate; includes U3 rework loop. |
+| P2 Engine MVP + core loop | W3 (H), W4 (H), W6 (H), QA (H) | 8–16 h | 2.8–4.8 | Largest phase; eval suite v1 (~80 cases). |
+| P3 Iteration/versions/library/profile | W3 (H), W4 (M), W5 (M), W6 (H), QA (H) | 8–14 h | 2.2–3.8 | Timeline/diff/branch UI is the costliest UI. |
+| P4 References & LLM | W8 (M), W4 (H), W6 (M), QA (M) | 4–8 h | 1.2–2.2 | Reference library content is elastic. Runs in parallel with P3. |
+| P5 IR prep & IR flow | W7 (H), W6 (M), W8 (M), QA (H) | 6–12 h | 1.6–3.0 | WLS FIR + verification corpus. Runs in parallel with P3/P4. |
+| P6 Hardening & release | W1 (M), W6 (M), ORCH (M), QA (H) | 4–8 h | 1.0–2.0 | Final audit, docs, release. |
+| **Total** | | **sum 39–76 h; critical path ≈ 30–56 h** | **11.4–20.3** | Central estimate ≈ 15 M. |
+
+Breakdown of the central ~15 M by role: workers ≈ 10.5 M (70%), QA ≈ 2.3 M (15%), ORCH ≈ 1.5 M (10%),
+rework buffer ≈ 0.7 M (5%).
+
+## Why higher than the earlier 8–15 M guidance
+
+| Added scope | Δ tokens (central) |
+| --- | --- |
+| IR prep DSP (WLS FIR, min-phase, resampler, residual EQ, chart, verification corpus) | +1.8 M |
+| Version DAG, diffs, branching, lock-a-block UI | +1.0 M |
+| Variants with diversity selection | +0.4 M |
+| Delay helper with per-model tables and BPM-only edits | +0.3 M |
+| Built-in reference library + Gemini/handoff/paste-back | +0.9 M |
+| Traceability + UX checks by a dedicated QA agent | +0.6 M |
+
+## Ways to reduce cost
+
+- Run P4/P5 at medium effort except W7's FIR design and QA DSP verification (−1.0 to −1.5 M).
+- Cap the initial reference library at 40 entries and grow it later via the data files (−0.4 M).
+- Keep max concurrency at 3 in P1–P3 (−5–8% overhead, +15–20% wall-clock).
+- Reuse Playwright screenshot baselines instead of re-generating per phase.
+
+## Calendar
+
+With prompt user checkpoints: about 2 weeks. With typical delays (amp testing at weekends, Mighty Editor sessions):
+3–4 weeks. Earliest usable build (core loop on iPhone, no IR tool/LLM): end of Phase 2, roughly 20–35 agent hours
+from start.
+
+[L18 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/docs/SOURCES.md]
+# Sources and verified facts
+
+Local reference code lives outside the repo at `/Users/saket.gaikwad/Guitar/.research/` (not committed).
+Paths below are relative to that folder.
+
+| ID | Fact | Source |
+| --- | --- | --- |
+| S1 | Plug Pro preset byte map: head bytes `Head_iWAH`=0, `Head_iCMP`=1 … `Head_iCAB`=9, `Head_iSR`=10; params CMP 15–18, EFX 20–25, AMP 27–34, EQ 36–47, NG 49–52, MOD 54–59, DLY 61–68, RVB 70–73, CAB 75–80, SR 82–83; `MASTER`=84; `delay_time_flag`=85, `bpmH`=86, `bpmL`=87, `BITCTRL`=88; `LINK1..LINK11`=89–99; `UserName1..16`=100–115 | `mightier_amp/lib/bluetooth/devices/NuxConstants.dart` lines ~201–343 (`PresetDataIndexPlugPro`) |
+| S2 | QR payload = `[deviceQRId, deviceQRVersion]` + 113-byte preset; Plug Pro `deviceQRId`=15, `deviceQRVersion`=1; 9-slot chain (`effectsChainLength`=9); Mighty Space subclasses Plug Pro without overriding these | `presets/PlugProPreset.dart` (`qrDataLength`=113, `createNuxDataFromPreset`), `NuxMightyPlugPro.dart` lines ~100, 132–134, `NuxMightySpace.dart` |
+| S3 | Head byte: model index = `byte & 0x3f`; ON when `(byte & 0x40) == 0` | `PlugProPreset.dart` `setupPresetFromNuxDataArray` (~line 486–489) |
+| S4 | Decoder tolerance: if the byte at `LINK1` is not a valid head index, start index advances (up to 3 times) — "fix for QR" | `PlugProPreset.dart` ~lines 508–519 |
+| S5 | QR prefix `nux://MightyAmp:`; base64 decode; header check `data[0]`, `data[1]` | `presets/Preset.dart` `setupPresetFromQRData` (~line 185) |
+| S6 | `.mspatch`/`.mppropatch`: 8404 bytes, preset at offset 4 (113 bytes), rest zero; QR → patch and patch → QR | `mighty-patch-convert/converter.js` lines ~104–170 |
+| S7 | Model lists: 29 amps (incl. Twin Rvb, Class A15, Vibro King, Budda, Brit Blues, Match D30, Brit 2000, Uber HiGain, Optima Air nuxIndex 28, Stageman 29), 34 cabs ending G-HBIRD, G-J15, M-D45, then 20 user IRs with `nuxIndex = i + customIRStart(34) + 1` → 35–54; 3 comps, 14 EFX, 14 mods, 6 delays, 6 reverbs, 2 EQs | `PlugProPreset.dart` constructor lines ~84–219; `plug_pro/Amps.dart`; `communication/plugProCommunication.dart` lines 45–47 |
+| S8 | Delay time tables (s at raw 0/25/50/75/100) and piecewise-linear mapping; Pro formatters store raw 0–100 | `value_formatters/TempoFormatter.dart` |
+| S9 | Analog Delay V2: time is Para1 (named "Rate", formatter `tempoProAnalog`), "Echo" is Para2, "Intensity" Para3 | `effects/plug_pro/Delay.dart` `AnalogDelayV2` (~lines 75–109) |
+| S10 | Formatters: percent raw=value; cab level/master dB −12..+12 → `floor((v+12)/24*100)`; EQ ±15 dB → `floor((v+15)/30*100)`; low cut `20 + raw/100*280` Hz; high cut log 5 k–20 kHz | `value_formatters/PercentageFormatter.dart`, `DecibelFormatter.dart`, `FrequencyFormatter.dart`; master uses `decibelMPPro` (`NuxMightyPlugPro.dart` line 129) |
+| S11 | Cab params: Level = CAB_Para4, Low Cut = CAB_Para5, High Cut = CAB_Para6 | `effects/plug_pro/Cabinet.dart` lines ~46–67 |
+| S12 | Licenses: mightier_amp MIT © 2020-2021 Dian Iliev (Tuntorius); mighty-patch-convert MIT © 2023 tuntorius | `mightier_amp/LICENSE.md`, `mighty-patch-convert/LICENSE` |
+| S13 | Gemini API free tier: Grounding with Google Search free up to 500 RPD for 2.5 Flash (shared with Flash-Lite); Gemini 3+ grounding billed per search query; free-tier content "used to improve our products"; RPD resets at midnight Pacific; limits per project | https://ai.google.dev/gemini-api/docs/pricing (updated 2026-10-16), https://ai.google.dev/gemini-api/docs/google-search, https://ai.google.dev/gemini-api/docs/rate-limits |
+| S14 | iOS Home Screen web apps: storage separate from Safari; not subject to ITP 7-day eviction; best-effort eviction under pressure unless `navigator.storage.persist()` granted (heuristic) | https://bugs.webkit.org/show_bug.cgi?id=181849, https://webkit.org/blog/14403/updates-to-storage-policy/, https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria |
+
+Facts given by the user and **not independently verified** in this planning pass (treat as `verified: false` until a
+fixture or user test confirms): user IR truncation to 512 samples @ 48 kHz; IRs loaded only via Mighty Editor
+desktop; Acoustic IR cabs designed by NUX for magnetic pickups; 7 preset slots on the amp; NUX "ChopTones Custom IRs"
+(Bogna-T75, BritJH-G) existence and indexes; firmware 20230331 matching the Plug Pro map.
+
+[L19 ASSISTANT]
+I verify the wall-clock and token sums for both low and high estimates, and they check out correctly.
+
+Now I'm building out the full traceability matrix, listing every requirement from the product summary — platform constraints like GitHub Pages hosting, PWA installability, no backend/paid services, hardware targets for the Mighty Space and various instrument profiles, and core loop requirements covering sessions, instrument/pickup selection, tuning, capo settings, and prompt input.
+
+I continue enumerating: the tone engine's exact chain/param determination, naming and renaming tones, explanations and confidence ratings, QR rendering and decoding from amp images, iteration with version timelines, diffing, branching, locking blocks, and variant generation rules. Then I move into the Saved Tones library with search/filter capabilities, and the user profile covering instruments, amp firmware, IR slot inventory, playing context, learned preferences, and API key storage.
+
+From there I detail device data persistence, backup/export/import, master volume matching, a delay helper that converts BPM and division into nearest device values, BPM-only patch edits, tap tempo, and mandolin-specific base tones (magnetic-electric and acoustic-sim via Optima Air/Stageman with acoustic IRs). I then outline external IR handling—only on explicit request, using Gemini with search grounding for trusted free IR recommendations, user-provided API keys, and the full IR preparation pipeline: decoding WAV, resampling to 48k, trimming silence, minimum-phase conversion, weighted least-squares FIR fitting, optional IR blending, level normalization, and fade application.
+
+I continue into residual low-end correction via EQ suggestions, frequency response charts with fidelity scoring, 48k WAV export done entirely offline in-browser, and loading patches into device slots via the Mighty Editor with inventory tracking. For references, I prioritize a built-in library, fall back to Gemini grounding for unknown references with structured, validated intent JSON (never raw byte writing by the LLM), and handle quota limits via handoff to ChatGPT/Claude with prefilled links—ensuring core functionality never depends on LLM availability. I also cover engine expertise around gain staging, cut-before-boost philosophy, context-aware shaping (home vs band), minimalism with documented exceptions, and instrument/pickup-aware feedback interpretation, plus technical specifics like the eight hidden amps, acoustic IR cabs, QR payload format and .mspatch files, QR decoding from screenshots, golden test fixtures, optional community fixture sets, MIT licensing, and iOS persistent storage.
+
+Now I'm noting parked items excluded from v1, plus operational tasks like rotating the GitHub token, integrating with the design system, and mapping delay time ranges per model. Finally I'm setting up a requirements table format with test IDs like CODEC-01, linking each requirement to its phase, module, and acceptance test.
+
+[L19 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/docs/TRACEABILITY.md]
+# Requirements Traceability Matrix
+
+Owner: QA agent. Every requirement from the agreed product summary maps to phase/task (PLAN.md §5), module
+(ARCHITECTURE.md §1) and an acceptance test. Test ID prefixes: `UNIT-` (Vitest), `PROP-` (fast-check), `GOLD-`
+(real-fixture golden), `EVAL-` (engine evaluation suite), `E2E-` (Playwright WebKit/Chromium), `DSP-`, `LLM-`,
+`MAN-` (manual/user checkpoint), `DOC-` (doc review). Status column is filled by QA at each gate
+(`todo` / `pass` / `waived:<ADR>`).
+
+## Platform, hosting, maintainability
+
+| ID | Requirement | Phase / task | Module | Acceptance test | Status |
+| --- | --- | --- | --- | --- | --- |
+| R01 | Working title "Mighty Tone Generator" in manifest, title, About | P0.2 | ui, public | E2E-001 manifest name + `<title>` | todo |
+| R02 | Public repo `saketgaikwad-max/Mighty-Tone-Generator`; nothing pushed until approved | P0 S2 | ops | MAN-001 ORCH confirms first push after user approval | todo |
+| R03 | Hosted free on GitHub Pages | P0.2 | CI | E2E-002 smoke test against deployed URL in `pages.yml` | todo |
+| R04 | Installable PWA via Safari "Add to Home Screen" (iPhone) | P0.2, P2 | PWA | E2E-003 manifest/SW checks (WebKit); MAN-U5 iPhone install + offline launch | todo |
+| R05 | Installable on personal Mac | P2 | PWA | MAN-U5 Mac Safari "Add to Dock" + offline launch | todo |
+| R06 | No backend, no paid services, no accounts | all | architecture | UNIT-ARCH-01 no network calls except opt-in Gemini/handoff links (fetch spy across e2e); DOC-001 | todo |
+| R07 | No runtime dependency on enterprise Cursor/Opus account | all | architecture | E2E-004 full loop with network disabled; DOC-002 dependency audit | todo |
+| R08 | Maintainable with free tools: data-driven knowledge files, docs, tests | P0 S10, P6.3 | knowledge, docs | UNIT-KN-01 all `knowledge/**/*.json` schema-valid; DOC-003 CONTRIBUTING-KNOWLEDGE walkthrough adds an instrument without code | todo |
+| R09 | Design system from parallel track via integration point | P1.6, P2+ | ui/kit | UNIT-ARCH-02 screens import only `ui/kit`; E2E-UX screenshots vs mocks | todo |
+
+## Hardware and instruments
+
+| ID | Requirement | Phase / task | Module | Acceptance test | Status |
+| --- | --- | --- | --- | --- | --- |
+| R10 | Target NUX Mighty Space, firmware 20230331 (Plug Pro protocol) | P0.4, P1.2 | knowledge/device, codec | GOLD-001 all user fixtures decode; profile default firmware `20230331` UNIT-PROF-01 | todo |
+| R11 | Generated QR loads in MightyAmp iOS 3.6.6 | P1 G1 | codec, qr | MAN-U3 scan re-encoded fixtures; MAN-U4 scan engine patches | todo |
+| R12 | Mighty Editor (Mac) is the user-IR loading path | P5.4 | ui/IR | DOC-004 in-app instructions; MAN-U7 | todo |
+| R13 | Avion AV-6 profile: LP-style, HB101N neck/HB102B bridge, 3-way, 2 vol/2 tone | P2.2 | knowledge/instruments | UNIT-INST-01 profile fields; EVAL-INST-AV (neck vs bridge produce different shaping) | todo |
+| R14 | Jumbo King with Fishman Isys (active; bass, treble, phase, volume) | P2.2 | knowledge/instruments | UNIT-INST-02; EVAL-INST-JK (acoustic prompt → Optima Air/Stageman family, phase advice on boom/feedback) | todo |
+| R15 | EJ-200CE passive under-saddle piezo, no knobs; 1 MΩ input → thin/quacky compensation | P2.2, P2.3 | knowledge/instruments, engine/shape | EVAL-INST-EJ (quack-zone cut, low-mid support, high cut, comp on) | todo |
+| R16 | HB F-style mandolin, single-coil-sized stacked humbucker (quiet), volume+tone | P2.2 | knowledge/instruments | UNIT-INST-03; EVAL-INST-MD (gate light, low cut ≥ ~100 Hz) | todo |
+| R17 | Users can add any other instrument/pickup manually | P3.7 | store, ui/Profile | E2E-010 add instrument with custom pickup → selectable in session → engine uses generic pickup type | todo |
+
+## Sessions and core loop
+
+| ID | Requirement | Phase / task | Module | Acceptance test | Status |
+| --- | --- | --- | --- | --- | --- |
+| R18 | Chat-style sessions: create, name/rename, full history stored | P1.5, P2.8 | store, ui | E2E-011 create/rename/reload keeps all messages; UNIT-STORE-01 | todo |
+| R19 | Per-session instrument + pickup, smart defaults from profile or manual | P2.8 | services, ui | E2E-012 default = last used/profile default; override persists | todo |
+| R20 | Tuning: standard or custom text | P2.8 | engine/shape, ui | EVAL-TUNE-01 drop/low tunings tighten low end; custom text stored | todo |
+| R21 | Capo fret | P2.8 | engine/shape, ui | EVAL-CAPO-01 capo ≥5 slightly reduces treble; stored per session | todo |
+| R22 | Type or dictate prompt (iOS keyboard dictation) | P2.8 | ui | E2E-013 plain textarea, no input blocking; MAN-U5 dictation works | todo |
+| R23 | Deterministic, data-driven engine produces exact chain + parameters | P2.1–P2.6 | engine | PROP-ENG-01 same input+seed → byte-identical; UNIT-ENG-* | todo |
+| R24 | Engine names the tone; user can rename | P2.6, P3.3 | engine/explain, store | UNIT-NAME-01 name ≤13 chars for QR + longer display name; E2E-014 rename | todo |
+| R25 | Explains choices | P2.6 | engine/explain | EVAL-EXPL-01 every changed param has a rule trace entry | todo |
+| R26 | Explainable confidence rating | P2.6 | engine/confidence | UNIT-CONF-01 factors sum to score; EVAL-CONF-01 piezo + metal → low band with reason | todo |
+| R27 | Renders NUX QR code | P1.3, P2.8 | qr, ui | GOLD-002 rendered QR decodes back to identical payload; MAN-U4 | todo |
+| R28 | Feedback chips (muddy/harsh/thin/boomy/too much gain/too wet) + free text | P3.1 | engine, ui | EVAL-FB-* per chip × instrument; E2E-020 | todo |
+| R29 | Attach QR image exported from amp → decoded exact current state | P3.2 | qr, codec, services | GOLD-003 fixture screenshots decode; E2E-021 attach → "amp-state" version + diff | todo |
+| R30 | Iterate (repeat generate/feedback) | P3 | services | E2E-022 5-iteration loop keeps history and lineage | todo |
+| R31 | Version timeline + version selector | P3.3 | store, ui | E2E-023 select any version → QR/params shown | todo |
+| R32 | "What changed" diffs | P3.3 | engine
+
+[L20 ASSISTANT]
+I noticed the plan estimated around 75 rows but the actual count is 97, so I need to correct that discrepancy, and confirm SOURCES.md exists before fixing the traceability count.
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/PLAN.md]
+OLD: The full matrix (≈75 rows: every requirement
+NEW: The full matrix (97 rows, R01–R97: every requirement
+
+[L21 ASSISTANT FINAL_SUMMARY]
+The build plan is written: six planning docs under mighty-tone/docs, centred on PLAN.md. It covers 7 phases (0–6), 10 agents (an orchestrator, 8 workers and a quality agent), about 30–56 hours of agent time on the critical path and 11–20M tokens (around 15M expected). There are 9 points where only you can act. No code, packages or git operations were touched.
+
+[L22 ASSISTANT]
+The plan is written: six planning docs under `/Users/saket.gaikwad/Guitar/mighty-tone/docs/`, with `PLAN.md` as the main one. Nothing was scaffolded, installed or pushed.
+
+**Plan in brief.** The stack is Vite, React 19 and strict TypeScript, deployed to GitHub Pages as an installable PWA. Data lives on the device in IndexedDB, and screens use one adapter folder (`src/ui/kit/`) so the design track's UI kit can drop in later. The amp's patch bytes are always the source of truth. New patches are built on top of a real QR exported from your amp, so bytes we don't understand keep valid values. The tone engine is deterministic and driven by JSON data files. An LLM only ever returns a structured "intent" that the engine checks; it never writes bytes. The IR prep tool runs offline in the browser.
+
+**Agents.** An Orchestrator owns sequencing, merges and status reports. Eight workers cover:
+- Platform and PWA
+- Amp knowledge and the patch format
+- Tone engine
+- Tone knowledge content
+- Storage and sessions
+- UI
+- IR prep audio processing
+- LLM adapters
+
+A separate Quality agent does code review, byte-exact tests against real QRs, the tone-engine test suite, the traceability matrix, UX checks and sign-off at each phase. Phases 4 and 5 run alongside Phase 3.
+
+| Phase | Agent time | Tokens |
+| --- | --- | --- |
+| 0 Setup and risk spikes | 3–6 h | 0.6–1.0M |
+| 1 Patch format, storage, app shell, audio core | 6–12 h | 2.0–3.5M |
+| 2 Tone engine and core loop | 8–16 h | 2.8–4.8M |
+| 3 Feedback, versions, library, profile | 8–14 h | 2.2–3.8M |
+| 4 References and LLM | 4–8 h | 1.2–2.2M |
+| 5 IR prep tool | 6–12 h | 1.6–3.0M |
+| 6 Hardening and release | 4–8 h | 1.0–2.0M |
+| **Total** | **30–56 h on the critical path; 2–4 weeks calendar** | **11.4–20.3M (about 15M expected)** |
+
+That total is above the earlier 8–15M guidance mainly because of the IR prep tool, version branching, variants and the reference library.
+
+**Top 5 risks:**
+1. **Patch format errors.** The byte map is reverse-engineered, the chain-order position shifts in some QRs, and several bytes are undocumented. This is why patches are built on real fixtures, and you'll scan re-encoded QRs before engine work ships.
+2. **Delay timing.** The time tables may differ on firmware 20230331, and the Analog delay stores its time in a slot labelled "Rate". A fixture with a known ms value will confirm the mapping.
+3. **Tone quality is subjective.** Mitigated by rules with written rationale, the test suite, the explained confidence rating and your listening test.
+4. **Gemini free tier can change.** Limits, model retirements and free-tier data use are outside our control, so the engine never needs an LLM and the ChatGPT/Claude handoff is the fallback.
+5. **iOS PWA quirks.** The home-screen app's storage is separate from Safari's and can be evicted unless persistence is granted, so backup and export are prominent.
+
+**Your checkpoints:**
+- **U1:** export 3–5 QRs from the amp, ideally including one delay patch with a known ms, one hidden amp, one acoustic IR and one user IR, plus screenshots of their parameter pages.
+- **U2:** enable Pages in the repo settings, if needed.
+- **U3:** scan re-encoded QRs in MightyAmp.
+- **U4:** test generated patches on the amp with all four instruments.
+- **U5:** install the PWA on iPhone and Mac.
+- **U6:** create a Gemini key and test it.
+- **U7:** load a prepared IR with Mighty Editor.
+- **U8:** final acceptance, including backup from iPhone to Mac.
+- **U9:** rotate the GitHub token.
+
+Files are in `/Users/saket.gaikwad/Guitar/mighty-tone/docs/`:
+- `PLAN.md`
+- `ARCHITECTURE.md`
+- `AGENTS.md`
+- `ESTIMATES.md`
+- `TRACEABILITY.md`
+- `SOURCES.md`
+
+I should keep the final response concise, aiming for under 400 words.
+

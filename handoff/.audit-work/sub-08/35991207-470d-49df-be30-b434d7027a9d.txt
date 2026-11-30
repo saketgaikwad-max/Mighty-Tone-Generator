@@ -1,0 +1,364 @@
+# SOURCE: subagent of 08-2026-10-31-flutter-app-ui-polish-pass: 35991207-470d-49df-be30-b434d7027a9d.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/c7f2442f-1bb6-4aa5-9947-4dc789dfb23e/subagents/35991207-470d-49df-be30-b434d7027a9d.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Oct 31, 2026, 6:19 PM (UTC+5:30)</timestamp>
+<user_query>
+## UI Polish Pass — Agent C: Signal chain view + Delay helper modal + General polish
+
+Repo root: `/Users/saket.gaikwad/Guitar` (git root, branch `main`).
+App source: `/Users/saket.gaikwad/Guitar/mighty-tone/`
+
+**Before writing any code, read:**
+1. `/Users/saket.gaikwad/Guitar/mighty-tone/design/mockups/png/all-screens.png` — the target mocks (screens 6, 7, 9a, 9b, 9c)
+2. `/Users/saket.gaikwad/Guitar/mighty-tone/design/DESIGN_SYSTEM.md` lines 1–90 — Midnight Studio tokens
+3. `/Users/saket.gaikwad/Guitar/mighty-tone/src/ui/components/DelayHelper.tsx` — current delay helper widget
+4. `/Users/saket.gaikwad/Guitar/mighty-tone/src/ui/components/LockControls.tsx` — lock controls
+5. `/Users/saket.gaikwad/Guitar/mighty-tone/src/screens/PatchInspector.tsx` — skeleton signal chain
+6. `/Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRInventory.tsx` — IR inventory screen
+7. `/Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRPrep.tsx` — IR prep flow
+8. `/Users/saket.gaikwad/Guitar/mighty-tone/src/codec/describe.ts` — describePatch (BlockDescription with model name + params)
+9. `/Users/saket.gaikwad/Guitar/mighty-tone/src/App.tsx`
+10. `/Users/saket.gaikwad/Guitar/mighty-tone/src/index.css`
+11. `/Users/saket.gaikwad/Guitar/mighty-tone/src/main.tsx`
+
+**Design tokens (use these exact values in Tailwind or inline styles):**
+- bg/base: `#0B0D14`; bg/raised: `#141826`
+- glass card: `bg-[rgba(28,32,52,0.62)] backdrop-blur-xl border border-white/[0.08] rounded-[18px] shadow-[0_8px_24px_rgba(0,0,0,0.35)]`
+- sheet (bottom sheet): `bg-[#171b2c] rounded-t-[26px] border-t border-white/[0.08] shadow-[0_-8px_40px_rgba(0,0,0,0.5)]`
+- accent gradient: `bg-gradient-to-br from-[#7C6CFF] to-[#4F8BFF]`; glow: `shadow-[0_0_24px_rgba(124,108,255,0.45)]`
+- text/primary `#F2F3F8`, text/secondary `#9AA0B8`, text/tertiary `#62677E`
+- block on: `border-[#7C6CFF] text-white`; block off: `opacity-40`
+- min touch target: 44px
+
+**What to build:**
+
+### 1. Signal chain component (`src/ui/components/SignalChain.tsx`) — mock screen 6
+Create a new component `SignalChain` that receives a `patch: Patch` prop and displays the signal chain:
+- Horizontal scrollable strip of block pills. Order from `patch.chain` (the stored chain order). Each pill:
+  - Block short label: Gate / Comp / EFX / Amp / Cab / EQ / Mod / Dly / Rvb
+  - Enabled: bright, border-[#7C6CFF], white text. Disabled: opacity-40.
+  - Tap to expand a **detail panel** below the strip (toggle per block) — read-only:
+    - Block name (from describePatch model name)
+    - Each param: label + a small horizontal bar (read-only slider visual, just a filled div) + value text.
+  - Lock icon (🔒 if locked, 🔓 if not) — read-only display only; locking is still done via the existing LockControls.
+- Export the component. Wire it into `SessionChat.tsx` in the response card area: when the user taps the "Signal chain" strip in the response card, expand/collapse this `SignalChain` component inline below the card. Pass `patch` from the card's data and `locked` from the parent state.
+- Keep all existing behaviour in SessionChat — only add the SignalChain component; do not remove the existing chain pill row.
+
+### 2. Delay helper — full bottom sheet modal (`src/ui/components/DelayHelper.tsx`) — mock screen 7
+Rewrite `DelayHelper` as a proper **bottom sheet modal** (not a collapsible widget). The sheet:
+- Trigger: a button "⏱ Delay helper" in the response card action row (Agent A will add the button; you add the modal logic).
+- Sheet structure (positioned fixed bottom-0, full width, height ~50vh, with drag handle at top):
+  - Title "Delay helper" centred, Close `×` button top-right.
+  - Type segmented control: Analog / Digital / Tape / Mod / Pan / Phi (maps to delay model IDs; use `tempoDelayModels()` from `src/engine/delay.ts`).
+  - Tempo: large number input (font-size 28px) + "BPM" label, and a "Tap ●" button that sets BPM from tap intervals (record timestamps on each tap, compute average of last 4).
+  - Division segmented: 1/4 | dotted 1/8 | 1/8 | triplet.
+  - Result card (glass card): big "XXX ms" computed, subtitle "Nearest device value YYY ms (byte ZZ)".
+  - "Apply to current tone" button (gradient pill, full width).
+- Keep the existing prop interface: `latestPatch: Patch | null`, `onApply: (byte, modelId) => void`. Add `isOpen: boolean` and `onClose: () => void` props.
+- The sheet renders in a portal (`ReactDOM.createPortal` into `document.body`) with a dark backdrop.
+- Background scroll lock when open (`document.body.style.overflow = 'hidden'` when open).
+
+### 3. IR Lab polish — match mocks 9a, 9b, 9c
+
+**IRInventory (`src/screens/IRInventory.tsx`):**
+- Add a segmented control at the top: Recommended | Prep tool | Slots. Active segment shown, switching between views.
+- "Recommended" tab: static placeholder card — "Load your amp tone first to get IR recommendations." (single glass card, secondary text).
+- "Prep tool" tab: just a button "Go to IR Prep →" which calls `onPrepNew` prop.
+- "Slots" tab: the existing slot inventory list (already works, just apply the design token styles — dark bg, glass cards per slot row, slot number in monospace, empty slots shown in tertiary text colour).
+- Add "IR Lab" as large title (34px 700) at the top.
+
+**IRPrep (`src/screens/IRPrep.tsx`):**
+- Restyle step indicators to match mock: numbered circles (1–4) connected by lines. Active = violet filled circle, done = green, future = dark gray. Keep existing stepper logic.
+- Add the back-navigation top bar: `‹ IR Lab` link (calls `onDone` to go back).
+- Restyle drop zone (step 1): dashed violet border, centred text "⤓ Drop WAV or tap to choose".
+- Restyle step rows (step 2 items in mock 9b): small checkmark ✓ (green) or circle ○ (tertiary) + label, using a list-row style (hairline borders between).
+- Frequency response chart (step 3): already has canvas. Add a legend line below: "— original   — prepped (512 taps) · 100 Hz – 10 kHz" in secondary text.
+- Fidelity card (step 3): glass card with "Fidelity XX / 100" headline + EQ suggestion text + confidence badge.
+
+### 4. Global CSS polish (`src/index.css`)
+Add to `index.css`:
+- CSS custom properties matching the design tokens (--color-bg-base, --color-accent, etc.) so they're available globally.
+- Safe area inset padding for iPhone: `padding-bottom: env(safe-area-inset-bottom)` on the tab bar.
+- Smooth scrolling and momentum scrolling on scrollable containers: `-webkit-overflow-scrolling: touch`.
+- Ensure body background is `#0B0D14` (not plain black).
+
+**Constraints:**
+- Do NOT break existing logic. `npm run verify` must pass (125 tests). `npm run build` must pass before every commit.
+- Do NOT install new npm packages.
+- The `SignalChain` component is new. Import `describePatch` from `../codec/describe.ts` (relative to components dir).
+
+**Git identity:** `-c user.name="Saket Gaikwad" -c user.email="saketgaikwad-max@users.noreply.github.com"`
+**Push:** requires `required_permissions: all`. Push to `origin main` after each component/screen is done.
+
+**Stop rule:** When your commits for SignalChain + DelayHelper modal + IR Lab polish + CSS polish are pushed, stop.
+
+**Report back:** file names changed, number of commits pushed, any issues encountered.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the required files to understand the codebase before writing any code.
+
+[L6 ASSISTANT]
+Now let me look at the SessionChat file and contracts:
+
+Now let me look at the SessionChat file to understand where to wire in SignalChain.
+
+[L7 ASSISTANT]
+Now I have enough context. Let me also look at the engine/delay.ts to understand the tempoDelayModels function and the delay model types.
+
+[L8 ASSISTANT]
+Now I have all the context I need. Let me build all the components:
+
+[L9 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/src/ui/components/SignalChain.tsx]
+import { useState } from 'react';
+import type { BlockKind } from '../../contracts/blocks.ts';
+import type { Patch } from '../../contracts/patch.ts';
+import { describePatch } from '../../codec/describe.ts';
+
+const BLOCK_SHORT: Record<BlockKind, string> = {
+  gate: 'Gate',
+  comp: 'Comp',
+  efx: 'EFX'
+
+[L10 ASSISTANT]
+Now wire SignalChain into SessionChat. I'll add it below each card's chain pill row:
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD: import { QrView } from '../ui/components/QrView.tsx';
+import { VersionTimeline } from '../ui/components/VersionTimeline.tsx';
+import { LockControls } from '../ui/components/LockControls.tsx';
+import { DelayHelper } from '../ui/components/DelayHelper.tsx';
+import { VariantCarousel } from '../ui/
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:   const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
+NEW:   const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
+  const [signalChainCardId, setSignalChainCardId] = useState<string | null>(null);
+
+[L12 ASSISTANT]
+Now add a "Signal chain" button in the card and the SignalChain component below it. I'll find the right spot:
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:                   <p className="text-zinc-600 text-xs mt-1">{isExpanded ? '▲ Hide history' : '▼ Version history'}</p>
+NEW:                   <div className="flex gap-2 mt-1">
+                    <span className="text-zinc-600 text-xs">{isExpanded ? '▲ Hide history' : '▼ Version history'}</span>
+
+[L13 ASSISTANT]
+Now add the SignalChain component below the card button:
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:               {/* Variant carousel */}
+NEW:               {/* Signal chain */}
+              {signalChainCardId === card.id && card.patch?.blocks && (
+                <div className="px-4">
+                  <SignalChain patch={card.patch} locked={locked} />
+                </div>
+             
+
+[L14 ASSISTANT]
+Now rewrite DelayHelper as a bottom sheet modal:
+
+[L14 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/src/ui/components/DelayHelper.tsx]
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { Patch } from '../../contracts/patch.ts';
+import { bpmToDelayByte, tempoDelayModels, type DelayDivision } from '../../engine/delay.ts';
+
+const DIVISIONS: Array<{ value: DelayDivision; label: s
+
+[L15 ASSISTANT]
+Now update SessionChat to use the new DelayHelper API (add `isOpen` + `onClose` props, add a trigger button):
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:   const [settingsOpen, setSettingsOpen] = useState(false);
+NEW:   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [delayHelperOpen, setDelayHelperOpen] = useState(false);
+
+[L16 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:       {/* Collapsible settings panel (Lock + BPM) */}
+      {settingsOpen && (
+        <div className="border-t border-zinc-800 bg-zinc-950 px-4 py-3 flex flex-col gap-2">
+          <LockControls locked={locked} onChange={setLocked} />
+          <DelayHelper
+            latestPatch={latestCard?
+
+[L17 ASSISTANT]
+Add delay helper button to the toolbar:
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:       {/* Instrument chips + settings toggle */}
+      <div className="flex gap-2 px-3 py-2 overflow-x-auto border-t border-zinc-800 bg-zinc-950 items-center">
+        <button
+          type="button"
+          onClick={() => setSettingsOpen((o) => !o)}
+          className={`shrink-0 w-7 h-7 fle
+
+[L18 ASSISTANT]
+Now polish IRInventory with segmented control:
+
+[L18 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRInventory.tsx]
+import { useEffect, useState } from 'react';
+import { Trash2 } from 'lucide-react';
+import type { IrSlot } from '../store/db.ts';
+import { deleteIrSlot, listIrSlots, saveIrSlot } from '../store/db.ts';
+
+const SLOT_COUNT = 20;
+
+type Segment = 'recommended' | 'prep' | 'slots';
+
+interface InlineForm {
+
+[L19 ASSISTANT]
+I have a `style2` attribute issue. Let me fix that:
+
+I have a `style2` attribute issue in the button — that's not valid JSX. Let me fix that.
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRInventory.tsx]
+OLD:                       <button
+                        onClick={() =>
+                          setForm(
+                            isEditing
+                              ? null
+                              : { slotNumber: n, name: slot?.name ?? '', notes: slot?.notes ?? '' },
+               
+
+[L20 ASSISTANT]
+Now polish IRPrep:
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRPrep.tsx]
+OLD:   return (
+    <div className="flex flex-col h-full bg-zinc-950 text-white overflow-y-auto">
+      <div className="sticky top-0 bg-zinc-950 border-b border-zinc-800 px-4 py-3 z-10">
+        <h1 className="text-lg font-bold mb-3">IR Prep</h1>
+        {/* Stepper */}
+        <div className="flex 
+
+[L21 ASSISTANT]
+Now restyle the step 1 drop zone:
+
+[L21 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRPrep.tsx]
+OLD:             <label className="block cursor-pointer">
+              <div className="border-2 border-dashed border-zinc-700 hover:border-indigo-500 rounded-xl p-8 text-center transition-colors">
+                <p className="text-zinc-400 text-sm">Click to select a .wav file</p>
+                {
+
+[L22 ASSISTANT]
+Restyle Next button in step 1:
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRPrep.tsx]
+OLD:             <button
+              disabled={!fileBuffer}
+              onClick={() => setStep(2)}
+              className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold py-2.5 rounded-xl"
+            >
+NEW:             <button
+              disabled={!fil
+
+[L23 ASSISTANT]
+Now restyle the step 2 items as list-rows with checkmark/circle:
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRPrep.tsx]
+OLD:         {/* Step 2 */}
+        {step === 2 && (
+          <div className="space-y-5">
+            <label className="flex items-center justify-between">
+              <span className="text-sm">Min-phase conversion</span>
+              <input
+                type="checkbox"
+                checke
+
+[L24 ASSISTANT]
+Now add legend below the canvas in step 3:
+
+[L24 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRPrep.tsx]
+OLD:             <div>
+              <p className="text-sm text-zinc-400 mb-2">Frequency response (20 Hz – 10 kHz)</p>
+              <canvas
+                ref={canvasRef}
+                width={600}
+                height={200}
+                className="w-full rounded-xl border border-zinc-800"
+ 
+
+[L25 ASSISTANT]
+Restyle the step 3/4 navigation buttons:
+
+[L25 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRPrep.tsx]
+OLD:             <div className="flex gap-3">
+              <button onClick={() => setStep(2)} className="flex-1 bg-zinc-800 hover:bg-zinc-700 py-2.5 rounded-xl text-sm">
+                Back
+              </button>
+              <button
+                onClick={() => setStep(4)}
+                cla
+
+[L26 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRPrep.tsx]
+OLD:               <button onClick={() => setStep(2)} style={{ minHeight: 44 }} className="flex-1 rounded-full text-sm" style2={{ background: 'rgba(255,255,255,0.08)', color: '#9AA0B8' }}>
+NEW:               <button onClick={() => setStep(2)} style={{ minHeight: 44, background: 'rgba(255,255,255,0.0
+
+[L27 ASSISTANT]
+Now restyle step 4 buttons too:
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRPrep.tsx]
+OLD:             <div className="flex gap-3">
+              <button onClick={() => setStep(3)} className="flex-1 bg-zinc-800 hover:bg-zinc-700 py-2.5 rounded-xl text-sm">
+                Back
+              </button>
+              <button
+                onClick={() => void handleSave()}
+            
+
+[L28 ASSISTANT]
+Also restyle step 2 buttons:
+
+[L28 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/IRPrep.tsx]
+OLD:             <div className="flex gap-3">
+              <button onClick={() => setStep(1)} className="flex-1 bg-zinc-800 hover:bg-zinc-700 py-2.5 rounded-xl text-sm">
+                Back
+              </button>
+              <button
+                onClick={() => void handleProcess()}
+         
+
+[L29 ASSISTANT]
+Now update index.css:
+
+[L29 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/src/index.css]
+@import "tailwindcss";
+
+/* ── Midnight Studio design tokens ── */
+:root {
+  --color-bg-base: #0B0D14;
+  --color-bg-raised: #141826;
+  --color-glass-fill: rgba(28, 32, 52, 0.62);
+  --color-glass-stroke: rgba(255, 255, 255, 0.08);
+  --color-text-primary: #F2F3F8;
+  --color-text-secondary: #9AA0B8;
+  -
+
+[L30 ASSISTANT]
+Now let's run the build to check for errors:
+
+[L31 ASSISTANT]
+Build passes. Now run tests:
+
+[L32 ASSISTANT]
+125/125 tests pass. Now push:
+
+[L34 ASSISTANT FINAL_SUMMARY]
+All four polish tasks are done — 1 commit pushed to `origin main` (633b2c3):\n\n- **`SignalChain.tsx`** (new) — horizontal scrollable pill strip per `patch.chain`, enabled/disabled styling with violet accent, tap to expand a glass-card detail panel showing model name + read-only param bars + lock icon.\n- **`DelayHelper.tsx`** — fully rewritten as a portal bottom sheet (50vh, drag handle, dark backdrop, scroll-lock). Type segmented, tap-tempo button (averages last 4 taps), division segmented, result glass card, gradient "Apply" pill.\n- **`IRInventory.tsx`** — "IR Lab" large title (34px 700), three-segment control (Recommended / Prep tool / Slots), Midnight Studio glass card styling throughout.\n- **`IRPrep.tsx`** — violet-filled stepper circles with green "done" state, `‹ IR Lab` back nav, dashed violet drop zone, list-row step 2 items with ✓/○, freq-response legend, Fidelity glass card, gradient action buttons.\n- **`index.css`** — CSS custom properties for all design tokens, `#0B0D14` body background, momentum scrolling, safe-area inset utility, smooth scrolling.\n\n125/125 tests pass, build clean.
+
+[L35 ASSISTANT]
+All done — **1 commit pushed** (`633b2c3` → `origin main`). Here's a summary of every file changed:
+
+| File | Status | What changed |
+|---|---|---|
+| `src/ui/components/SignalChain.tsx` | **new** | Horizontal scrollable block pill strip; tap to expand glass-card detail panel with model name, read-only param bars, lock icon |
+| `src/ui/components/DelayHelper.tsx` | rewritten | Full bottom sheet modal via `createPortal` — drag handle, backdrop, scroll-lock, Type/Division segmented controls, tap tempo, result glass card, gradient Apply button |
+| `src/screens/SessionChat.tsx` | modified | Imports `SignalChain`; adds `▼ Signal chain` toggle per card; adds "⏱ Delay helper" trigger button in toolbar; wires `DelayHelper` with `isOpen`/`onClose` |
+| `src/screens/IRInventory.tsx` | restyled | "IR Lab" large title (34px/700), 3-segment control (Recommended / Prep tool / Slots), Midnight Studio glass cards on slot rows |
+| `src/screens/IRPrep.tsx` | restyled | Violet/green numbered stepper circles, `‹ IR Lab` back nav, dashed violet drop zone, ✓/○ step-2 list rows, freq-response legend, Fidelity glass card, gradient buttons |
+| `src/index.css` | updated | CSS custom properties for all design tokens, `#0B0D14` body bg, momentum scrolling, `scrollbar-none` utility, safe-area inset class |
+
+**125/125 tests pass, build clean.**

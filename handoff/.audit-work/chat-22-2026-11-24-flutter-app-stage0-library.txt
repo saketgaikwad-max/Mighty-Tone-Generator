@@ -1,0 +1,900 @@
+# SOURCE: 22-2026-11-24-flutter-app-stage0-library
+# FILE: /Users/saket.gaikwad/Guitar-handoff/chats/22-2026-11-24-flutter-app-stage0-library/raw.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 24, 2026, 5:15 PM (UTC+5:30)</timestamp>
+<user_query>
+You are completing two Stage 0 library feature tasks for the Space Tones Flutter app. Neither requires the app to compile first.
+
+Read these for context before starting:
+- mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md (sections on NAM upload, TONE3000 protocol)
+- mighty-tone/docs/FIRMWARE-HANDOFF-V3.md (session context)
+- mighty-tone/app/lib/core/protocol/tone3000_client.dart (existing client to build on)
+- ~/.research/mighty-nam/app/packages/nam_link/lib/src/model.dart (A2-Lite reference to port FROM)
+- mighty-tone/app/pubspec.yaml (check available dependencies)
+
+Task 1: A2-Lite converter
+Create mighty-tone/app/lib/core/protocol/a2lite_converter.dart by porting the NAM model converter from the reference implementation.
+
+Strict A2-Lite validation requirements (all must be enforced with clear error messages):
+- Architecture: WaveNet only
+- Sample rate: 48000 Hz exactly
+- Weight count: 1871 exactly (not 1870, not 1872 — strict check per SPACE-PLATFORM-REFERENCE.md)
+- Model type: A2-Lite (Slimmable submodel)
+
+The converter must:
+- Accept raw .nam file bytes
+- Validate all A2-Lite requirements, returning a typed error if any check fails
+- Convert to the 8192-byte MAP2 slot format used by the firmware
+- Return the slot bytes ready for NAM upload
+
+If the .nam file fails validation, return a clear user-facing error string (e.g. 'Not A2-Lite: weight count is 2048, expected 1871').
+
+Task 2: TONE3000 OAuth scaffold
+Update mighty-tone/app/lib/core/protocol/tone3000_auth.dart and related state to add:
+1. PKCE OAuth flow using flutter_web_auth_2 (check pubspec.yaml - add dependency if missing)
+2. Secure token storage using flutter_secure_storage (add to pubspec.yaml if missing)
+3. Replace the placeholder client ID 't3k_pub_space_tones_v1' with a real constant that can be configured (keep as a named constant so it can be updated without searching the codebase)
+4. Session persistence: on app start, check for a stored token and restore session without re-auth if valid
+5. Token refresh with epoch guard (the existing tone3000_client.dart has a refresh call — wire it to the secure store)
+
+Do NOT implement the full download-to-amp flow (that is Stage 5). Just get OAuth + secure token storage working end-to-end so the NAM library screen can show a real 'Sign in to TONE3000' flow.
+
+Return: list of files created/modified and what each does.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the required context files before implementing the tasks.
+
+[L2 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+
+[L3 ASSISTANT]
+Let me read more context files in parallel now.
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/tone3000_auth.dart]
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/tone3000_client.dart]
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/pubspec.yaml]
+
+[L3 tool Read: /Users/saket.gaikwad/.research/mighty-nam/app/packages/nam_link/lib/src/model.dart]
+
+[L4 ASSISTANT]
+The reference model file was not found at the given path. Let me search for it.
+
+[L4 tool Shell: Find model.dart reference file]
+
+[L4 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md]
+
+[L5 ASSISTANT]
+The reference model.dart file doesn't exist at the given path. Let me search for it elsewhere, then proceed to understand what's needed. I know enough from the SPACE-PLATFORM-REFERENCE.md to implement the A2-Lite converter.
+
+Let me look at the existing tone3000_client.dart's `_a2LiteWeightCount` method and the spec from SPACE-PLATFORM-REFERENCE.md §4.1 to understand what I need to implement.
+
+From the spec (§4.1):
+```c
+struct Map2Slot {          // what NL transfers and what record@256 stores (first 7516 B)
+```
+Still writing struct definition...
+
+Now I'm figuring out the .nam to slot conversion rules: the JSON needs version "0.7.0", architecture "WaveNet", sample_rate 48000, and the config must match the A2-Lite signature exactly—specific layer arrays, kernel sizes, dilations, activation counts, bottleneck size, head kernel, and FiLM settings.
+```
+
+Now I'm working out the V5Record layout—the model field at offset 256 holds the 7516-byte MAP2 slot (header plus 1871 weights), followed by padding bytes, and I'm double-checking the arithmetic to confirm the total record size lines up correctly.
+
+The full slot is actually 8192 bytes: 7516 bytes of header and weights, plus 676 bytes of 0xFF padding at the end. I need the converter to take raw JSON .nam file bytes, validate them against A2-Lite requirements, and produce this 8192-byte MAP2 slot format. Let me check if there's a reference model.dart implementation elsewhere to confirm this logic.
+
+
+
+[L5 tool Shell: Search for nam_link model.dart reference]
+
+[L5 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/tone3000_session.dart]
+
+[L6 ASSISTANT]
+The file exists but was found at `/Users/saket.gaikwad/Guitar/.research/mighty-nam/app/packages/nam_link/lib/src/model.dart`. Let me read it.
+
+[L6 tool Read: /Users/saket.gaikwad/Guitar/.research/mighty-nam/app/packages/nam_link/lib/src/model.dart]
+
+[L6 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+
+[L7 ASSISTANT]
+Now I have all the context I need to implement both tasks. Let me plan what I need to do:
+
+## Task 1: A2-Lite Converter
+
+I need to create `mighty-tone/app/lib/core/protocol/a2lite_converter.dart` by porting the NAM model converter from the reference implementation.
+
+Looking at the reference (`model.dart`), the key operations are:
+1. Parse JSON from bytes
+2. Handle both direct WaveNet and SlimmableContainer formats
+3. Validate:
+   - `version` == '0.7.0'
+   - `architecture` == 'WaveNet'
+   - `sample_rate` == 48000
+   - exactly 1871 weights (all finite)
+   - config topology must match A2-Lite's exact structure: 1 layer array with 3 channels, specific kernel sizes and dilation patterns, LeakyReLU activations, bottleneck of 3, head kernel of 16, active layer1x1, and inactive FiLM layers
+4. Convert validated weights into the MAP2 slot binary format (8192 bytes) with its header structure, then return the slot bytes
+
+Writing slot format struct...
+
+The validation logic strips the `head_scale` field from config and deep-compares the remainder against `liteTopology()`, throwing a format exception if they don't match. Since I don't have access to the actual `topology.dart` file, I'll need to infer its contents from the spec or search for it elsewhere.
+
+
+
+[L7 tool Shell: Find topology.dart reference file]
+
+[L7 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_library_screen.dart]
+
+[L8 tool Read: /Users/saket.gaikwad/Guitar/.research/mighty-nam/app/packages/nam_link/lib/src/topology.dart]
+
+[L8 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_segment.dart]
+
+[L9 ASSISTANT]
+Now I have all the context I need. Let me plan the implementation:
+
+## Task 1: A2-Lite Converter
+
+I'll create `mighty-tone/app/lib/core/protocol/a2lite_converter.dart` porting from the reference `model.dart`:
+
+Key things to port:
+1. `crc32` function (I can import from `tone3000_catalog.dart` via `export 'tone3000_catalog.dart' show CatalogPage, crc32` - need to check if `crc32` is there, actually it's already exported from `tone3000_client.dart`)
+2. The liteTopology constant, the parsing logic reworked into a pure conversion function, the validation rules, and the MAP2 slot building logic.
+
+I should verify whether `crc32` is already defined in `tone3000_catalog.dart` so I can reuse it rather than duplicating the implementation.
+
+
+
+[L9 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/tone3000_catalog.dart]
+
+[L10 ASSISTANT]
+Now I have all the context. Let me also check if there's a `flutter_web_auth_2` or `flutter_secure_storage` package in pubspec.yaml already. Looking at the pubspec.yaml, they're NOT there. I need to add them.
+
+Also, looking at `tone3000_session.dart`, I see that `Tone3000Session` is a UI state class. The `tone3000_auth.dart` has `ToneSessionStore` as an abstract class that needs to be implemented. And `Tone3000Client` already has the OAuth PKCE logic.
+
+What I need to do for Task 2:
+My plan is to add the web auth and secure storage dependencies, build a `FlutterSecureSessionStore` implementing `ToneSessionStore`, promote the client ID to a top-level constant, restore sessions on app launch, and hook `_refresh()` to persist updated tokens back into secure storage.
+
+Looking at the existing pieces, `tone3000_client.dart` already handles the PKCE flow, session persistence via `ToneSessionStore`, restore, and refresh with an epoch guard, while `tone3000_auth.dart` defines the abstract store, flow, and session classes. `tone3000_session.dart` holds the Riverpod-facing UI state, and `nam_library_state.dart`'s `loginToTone3000()` is still just a stub that sets an authenticating status without any real OAuth logic.
+
+So what's missing is wiring in the actual secure storage implementation of `ToneSessionStore` and connecting it to the real login flow.
+
+I'm sketching out the file changes: add `flutter_web_auth_2` and `flutter_secure_storage` to pubspec, implement `SecureSessionStore` in `tone3000_auth.dart`, add a client ID constant, build a `Tone3000SessionNotifier` with `signIn()`/`restoreSession()`/`signOut()`, wire the provider in `main.dart`, and update `loginToTone3000()` to use the real flow instead of the stub.
+
+
+
+[L10 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/main.dart]
+
+[L11 ASSISTANT]
+Now I have a complete picture. Let me implement both tasks.
+
+## Task 1: `a2lite_converter.dart`
+
+I'll port from the reference implementation but:
+- Adapt to the Space Tones app structure (no `topology.dart` file, include the topology inline)
+- Add clear error messages as required
+- Use `crc32` from `tone3000_catalog.dart` (already available via import)
+- Return a `Result` type (using sealed classes) or just throw with specific error messages
+
+The error message format requested: `'Not A2-Lite: weight count is 2048, expected 1871'`
+I'm deciding to make the converter return either the slot bytes or a typed error via a sealed class result, implemented as a static function. I'm checking the reference's validation logic, which throws a FormatException if the model isn't NAM 0.7.0 WaveNet at 48kHz.
+
+I'm also verifying the config matches the A2 Lite topology by comparing a deep-equality check after extracting head_scale, and confirming the weights list has exactly 1871 finite float32 values, throwing FormatExceptions with clear messages otherwise. Now moving to the TONE3000 auth module, I need to set up PKCE OAuth using flutter_web_auth_2.
+
+The web auth flow opens a URL and waits for the redirect scheme to match, then I pass the callback into the client's completion step. I'm planning out a secure storage wrapper, a client ID constant, and an auth notifier that handles sign-in by launching the browser flow and persisting the resulting session, plus a restore method to reload any saved session on startup.
+
+For mobile, the redirect URI should use a custom scheme like `com.spacetones.space-tones://oauth/callback`. I'll put the `Tone3000AuthNotifier` in `tone3000_session.dart` alongside the UI session state, and for session restoration on startup I'm weighing whether to call it in `main()` before `runApp`, from an app lifecycle widget, or have the provider trigger it itself.
+
+Since `SpaceTonesApp` is a `ConsumerWidget` rather than a `ConsumerStatefulWidget`, I don't have a natural `initState` hook there, so I'm considering using `WidgetsBinding.instance.addPostFrameCallback` in `main()` or restructuring the app widget to support startup logic for restoring the stored session.
+
+Thinking more idiomatically for Riverpod, I settle on adding a `Tone3000AuthNotifier` to the session file that auto-restores on init, updating `main.dart` to inject `SecureSessionStore`, and fixing `loginToTone3000` in `nam_library_state.dart` to use that notifier. But re-reading the task description, I realize it's actually asking for a PKCE OAuth scaffold using `flutter_web_auth_2` in `tone3000_auth.dart`, which reframes what I need to build.
+
+I'm breaking this into concrete steps: add `flutter_web_auth_2` and `flutter_secure_storage` to pubspec, define the real client ID constant, implement a `SecureSessionStore` and a browser-based sign-in method in `tone3000_auth.dart`, add the auth notifier with sign-in/sign-out/restore logic in `tone3000_session.dart`, and wire session restoration into `main.dart`.
+
+The existing `Tone3000Client.authorize()` already builds the PKCE URL, so I just need to call the web auth flow with it and pass the resulting callback URI to `complete()`. I'll also need to register the callback URL scheme in the platform manifests, though since we're not running the app I just need to wire the logic correctly rather than test it live.
+
+I'm sketching the plan: add `flutter_web_auth_2` and `flutter_secure_storage` dependencies, then update `tone3000_auth.dart` with named constants for the client ID, redirect scheme, and redirect URI, using secure storage to persist tokens.
+
+I'm also outlining a `Tone3000AuthNotifier` state notifier for `tone3000_session.dart` that restores sessions, handles sign-in/sign-out, and finally wiring the secure session store into `main.dart` via provider overrides.
+
+For the NAM library screen, I realize `loginToTone3000()` currently just flips to an "authenticating" status, so I need to update it to actually trigger the PKCE OAuth flow by delegating to `Tone3000AuthNotifier.signIn()`.
+
+I'm weighing whether `NamLibraryState` should keep a mirrored `tone3000Session` field that syncs with the auth notifier, since `StateNotifier` can access other providers through `Ref` even if it can't watch them reactively in the usual sense.
+
+So I'll plan to have `Tone3000AuthNotifier` own sign-in/sign-out/restore logic exposed via `tone3000AuthProvider`, then have `loginToTone3000()` simply delegate to that notifier, and update the NAM library screen to read session state from `tone3000AuthProvider` directly instead of duplicating it in `NamLibraryState`.
+
+For step 6, I'm updating the `namLibraryProvider` definition so `NamLibraryNotifier` also receives the `Ref`, letting it delegate sign-in logic to the auth provider. The new files remain `tone3000_auth.dart` for `SecureSessionStore`, client ID, and redirect constants, and `tone3000_session.dart` for the auth notifier itself.
+
+I also need to swap the hardcoded placeholder client ID string for `kTone3000ClientId`, add the required dependencies to `pubspec.yaml`, inject `SecureSessionStore` and restore sessions in `main.dart`, and update `tone3000_browse_sheet.dart` to trigger a real sign-in flow for the NAM library screen.
+
+
+
+[L11 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/tone3000_browse_sheet.dart]
+
+[L12 ASSISTANT]
+Now I have enough context. Let me implement both tasks.
+
+For Task 2, the key insight is:
+- `tone3000_browse_sheet.dart` already watches `tone3000SessionProvider` for auth state
+- `tone3000SessionProvider` reads from `namLibraryProvider` currently
+- I need to change this so there's an independent `tone3000AuthProvider` that owns the session state
+
+Actually, looking at the current code:
+```dart
+final tone3000SessionProvider = Provider<Tone3000Session>(
+  (ref) => ref.watch(namLibraryProvider).tone3000Session,
+);
+```
+
+The session is actually owned by `NamLibraryNotifier`, so `loginToTone3000()` currently just sets a placeholder authenticating state rather than performing real OAuth. The cleanest fix is to make `NamLibraryNotifier.loginToTone3000()` actually drive the OAuth flow and update that session state directly.
+
+Writing OAuth flow logic...
+```
+
+Actually, I realize `Tone3000Client` keeps its session token private, exposing only a `connected` boolean, so `Tone3000Session` really just needs to track authentication status rather than hold actual tokens itself.
+
+The sign-in flow goes through `authorize()` to get a flow URL, opening it via `flutter_web_auth_2`, then calling `complete()` with the callback URI so tokens get persisted through `ToneSessionStore`. After that, I can just check `client.connected` to update the UI state, and I'll need to implement `ToneSessionStore` using `flutter_secure_storage` since the client already triggers persistence internally.
+
+For restoring sessions, calling `restoreSession()` reads from storage and updates the client's state accordingly. Now I have a clear plan: add client ID, redirect scheme, and redirect URI constants plus a `SecureSessionStore` implementation in the auth file; create a `Tone3000AuthNotifier` state notifier with sign-in and restore methods plus a provider in the session file; and update the client ID provider to use the new constant.
+
+Beyond those, I still need to update `main.dart` to wire in the secure session store and add restore-on-startup logic, update the pubspec with the web auth and secure storage packages, and figure out how `loginToTone3000()` in the library notifier should trigger the actual OAuth flow. The core architectural question is whether session state should stay owned by `NamLibraryNotifier` (meaning it needs some way to invoke OAuth, either by reaching into the auth notifier or inlining the logic) or whether it should move entirely into `Tone3000AuthNotifier`, which would mean restructuring how the session provider is derived.
+
+Weighing the two options, I lean toward keeping `tone3000SessionProvider` derived from `namLibraryProvider` as it is now, since `tone3000_browse_sheet.dart` already depends on that shape, and instead just updating `loginToTone3000()` to perform the real OAuth by injecting the launch capability as a dependency rather than restructuring the providers.
+
+Settling on the cleanest path: adding a standalone `Tone3000AuthNotifier`/`tone3000AuthProvider`, making `tone3000SessionProvider` redirect to it, and having `NamLibraryNotifier.loginToTone3000()` simply delegate the sign-in call to that new provider by passing `Ref` into the notifier and mirroring its resulting auth state back into `NamLibraryState`.
+
+This is getting overly complex for what should be a simple delegation. Let me settle on the simplest viable path: create a standalone `Tone3000AuthNotifier`, have `tone3000SessionProvider` watch it directly, and keep `NamLibraryNotifier.loginToTone3000()` as a thin wrapper that calls into the auth provider.
+
+I'm sketching the concrete file-by-file changes needed — adding dependencies to pubspec, secure storage support in `tone3000_auth.dart`, the new notifier in `tone3000_session.dart`, client ID updates, main.dart wiring, and the delegation update in `nam_library_state.dart`. Starting to draft the new notifier class...
+
+Writing session restore and OAuth sign-in logic...
+
+Then I'm rewiring `tone3000SessionProvider` to watch the new auth provider, and updating `NamLibraryNotifier.loginToTone3000()` to pass `Ref` through and delegate to the auth notifier.
+
+Now I'm wondering whether `NamLibraryState` should still keep its own `tone3000Session` field given it's now redundant with the auth provider -- I need to check where that field is used before deciding whether to remove it along with the login/logout wrapper methods.
+
+Given the task scope points mainly to `tone3000_auth.dart` and `tone3000_session.dart`, I'll keep changes to `nam_library_state.dart` minimal and focus on making `tone3000SessionProvider` read from `tone3000AuthProvider` instead.
+
+I want to check whether `NamLibraryState.tone3000Session` is referenced elsewhere before deciding whether to retire it. Since the browse sheet only consumes `tone3000SessionProvider`, redirecting that provider to pull from `tone3000AuthProvider` would make the state field effectively dead code, which I can leave in place for now without breaking anything.
+
+My plan: keep `tone3000Session` in `NamLibraryState` untouched, but change `tone3000SessionProvider` to source from `tone3000AuthProvider`, and have `loginToTone3000()`/`logoutTone3000()` delegate to the auth notifier's `signIn()`/`signOut()` via an injected `Ref`. I also need to decide where `Tone3000AuthNotifier` and `tone3000AuthProvider` should live -- I'll place them in `tone3000_session.dart` alongside the existing session types since that's the UI-facing file.
+
+For `flutter_web_auth_2`, I'll import it in that same file and use a custom URL scheme like `'com.spacetones.app'` for the redirect, noting that platform-side registration is still needed separately. As for `Tone3000Session`, the UI only really needs `status` and `userName` -- the actual access/refresh tokens can stay managed internally by `Tone3000Client`, so the session model can leave `accessToken` null even while authenticated.
+
+Checking `tone3000_browse_sheet.dart` confirms it only reads `session.status.isAuthenticated`, so I don't need to expose tokens through `Tone3000Session` at all. For the refresh flow, `tone3000_client.dart`'s `_refresh()` method already persists the new session via `_persistSession()` after a successful token refresh, calling `sessionStore!.write(clientId, value)` -- so as long as I wire in a real `SecureSessionStore` backed by `flutter_secure_storage`, refreshed tokens will be persisted automatically without extra plumbing.
+
+Now I'm working out the implementation details for `FlutterWebAuth2.authenticate` with the callback URL scheme and ephemeral session options, plus a `SecureSessionStore` class that implements `ToneSessionStore` using `FlutterSecureStorage` for reading and writing session data keyed by client ID.
+
+With that settled, I'm confirming version constraints for `pubspec.yaml` — `flutter_web_auth_2: ^3.1.2` and `flutter_secure_storage: ^9.2.2` should both be compatible with the existing Dart and Flutter SDK constraints. Now I'm moving on to writing the actual A2-Lite `.nam` file converter.
+
+I'm defining the strict validation rules for the A2-Lite WaveNet capture format (correct architecture, version, sample rate, and exactly 1871 finite float32 weights) and setting up a sealed result type with success and error variants to represent the conversion outcome cleanly.
+
+Now I'm laying out the binary layout constants—weight count, slot size, header offset, magic bytes for 'MAP2'—and starting to inline the topology definition so the converter has no dependency on external research packages.
+
+Writing layer config JSON...
+
+Still writing config JSON...
+
+Now I need to define the actual conversion logic — validating the WaveNet architecture, version, sample rate, and topology before mapping the parsed data into the 8192-byte MAP2 slot format.
+
+I try decoding the JSON and catch parse failures, then check if the architecture is a SlimmableContainer wrapper that needs submodel selection before proceeding to validate and build the final model structure.
+
+For the SlimmableContainer case, I verify the version matches what's required, then pull out the submodels array from the config. For each submodel, I extract its model data, fill in a missing sample_rate from the outer config if needed, and run a quick check to collect only the ones that pass as valid candidates.
+
+I need exactly one match — if none pass, or if there's more than one ambiguous candidate, I return an error; otherwise I wrap the single match as a success result. There's also a fast pre-filter function checking version, architecture, and sample rate before moving into the full topology and weight validation, which starts by re-checking the version field on the model itself.
+
+Now I'm writing checks for architecture and sample rate matching, then validating the topology — extracting the config map, pulling out head_scale as a finite number, and comparing the remaining config structure against the expected lite topology using deep equality.
+
+Next I'm verifying the weights array: confirming it exists, has exactly the expected count, and that every value is a finite float32 within range. Once validated, I move on to building the MAP2 slot from these weights, starting to lay out its byte structure.
+
+Writing slot builder code...
+
+Defining submodel result types...
+
+Actually there's a conflict here: I want A2LiteError to belong to both the A2LiteResult hierarchy and the _SubmodelResult hierarchy, but Dart's sealed classes don't allow a class to participate in two separate sealed hierarchies that way. I need to find a different structural approach.
+
+Let me try having the internal selection function return a plain record or tuple instead, with an optional model map and an optional error string, so the outer convert method can decide how to wrap it into A2LiteError when needed.
+
+Actually, I think using an internal exception type is cleaner here—`convert()` can wrap the real work in a try/catch, catching a private `_ConversionError` and translating it into `A2LiteError`, keeping the happy path free of nullable tuples.
+
+I also need to double-check that `DeepCollectionEquality` compares nested structures correctly for the topology comparison after stripping `head_scale`, since both sides are maps with nested lists of ints—I want to make sure type consistency between JSON-parsed ints holds up.
+
+I recall that NAM Core actually derives output scale from the last weight rather than the JSON's head_scale field, so head_scale just needs to be a valid finite number but isn't otherwise used. Now I'm ready to clean up the topology comparison logic and write the final code.
+
+For the first file, I need to pull in imports for JSON decoding, typed data handling, deep collection equality, and the crc32 function, which I'll grab directly from tone3000_catalog.dart since it's defined there and re-exported through the client file.
+
+For Task 2, I'm mapping out the files to touch: pubspec.yaml for dependencies, tone3000_auth.dart for the client ID and secure session store, tone3000_session.dart for the auth notifier and provider, tone3000_client.dart to wire up the client ID, main.dart for dependency injection, and nam_library_state.dart to update the login/logout flows with a Ref. I'm now sketching out the Tone3000AuthNotifier class structure in tone3000_session.dart, starting with its constructor and initial logged-out state.
+
+The notifier auto-restores any persisted session on startup without flashing an authenticating state, silently checking if the client is already connected and marking the session authenticated if so. I'm then writing the signIn method, which guards against duplicate calls while authenticating or already authenticated, sets the authenticating state, and kicks off the OAuth flow using the redirect URI with FlutterWebAuth2 to handle the browser-based authentication callback.
+
+I'm defining the provider that wires the auth notifier to the client, then double-checking that `Tone3000Session`'s constructors support the status-only, loggedOut, and error cases I need—confirming they all work as expected.
+
+For `unawaited`, I need to import `dart:async` into the session file since it's used elsewhere without an explicit import; I also need to check how `mounted` behaves as a `StateNotifier` property in Riverpod.
+
+Now I'm updating `NamLibraryNotifier` to accept a `Ref` in its constructor, adjusting the provider definition to pass that ref along, and updating the login method to track session status through state copies.
+
+For login, I'm delegating to the auth notifier's `signIn()` for the actual PKCE flow, then syncing the resulting session back into `NamLibraryState`; logout similarly delegates to the auth notifier's sign-out. I'm realizing there's a circularity concern since both `namLibraryProvider` and `tone3000AuthProvider` depend on the same `tone3000ClientProvider` instance, so I need to think through how that dependency chain resolves.
+
+That should actually be fine since Riverpod keeps the provider graph consistent. More importantly, I want `tone3000SessionProvider` to read directly from `tone3000AuthProvider` rather than from `namLibraryProvider.tone3000Session`, so the browse sheet gets the real auth state. This makes the `tone3000Session` field in `NamLibraryState` unused by the UI but I'll keep it for backward compatibility, and I need to make sure `nam_library_state.dart` imports the file where `tone3000AuthProvider` is defined.
+
+I'm also considering whether to populate `userName` when restoring a session, but since `Tone3000Client` only stores tokens and not the user's name, I'll leave it null and let the UI fetch the profile separately if needed. Checking the browse sheet's usage confirms it only cares about the session's authentication status, not the tokens themselves, so this approach holds up — now I want to check if there's a sign-in button there that triggers the login flow.
+
+
+
+[L12 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/tone3000_browse_sheet.dart]
+
+[L13 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/tone3000_browse_sheet.dart]
+
+[L14 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/tone3000_browse_sheet.dart]
+
+[L15 ASSISTANT]
+Now I have everything I need. The `_buildNotConnected` just shows a "GO TO SETTINGS" button - the sign-in should happen from settings or somewhere else. Let me keep this minimal since the task says "so the NAM library screen can show a real 'Sign in to TONE3000' flow" - I'll add a "SIGN IN" button to `_buildNotConnected` that calls the auth notifier directly.
+
+Actually, re-reading the task: "Just get OAuth + secure token storage working end-to-end so the NAM library screen can show a real 'Sign in to TONE3000' flow."
+I'll wire a "SIGN IN TO TONE3000" button directly to the auth provider's sign-in method, avoiding the need to pass `Ref` into `NamLibraryNotifier`. For `loginToTone3000()`, I'm deciding whether to keep it delegating to the auth provider or remove it entirely since the UI can call sign-in directly.
+
+Actually, I'm reconsidering - without `Ref` in the notifier, `loginToTone3000()` can't call the auth provider, so adding `Ref` might be the cleanest path after all.
+
+I think the simplest approach is to have the UI in `tone3000_browse_sheet.dart` call `tone3000AuthProvider.notifier.signIn()` directly, bypassing `NamLibraryNotifier` entirely. Now I'm sketching the full set of files to change, starting with dependency additions and auth constants.
+
+Actually, I realize I don't need to add `Ref` to `NamLibraryNotifier` at all — if sign-in is triggered directly from the UI through the auth provider, then `loginToTone3000()` becomes dead code that I can leave unused or remove.
+
+This feels like the most targeted approach: keep the old session field for backward compat, but have the UI call the auth provider directly for sign-in. Now I'm starting to write out the actual converter file, describing the validation logic for WaveNet A2-Lite captures at the correct sample rate.
+
+Defining the result type...
+
+Defining the slot layout constants...
+
+Writing topology JSON...
+
+Still writing config JSON...
+
+I'm defining the conversion logic that validates .nam files strictly: checking file size, JSON structure, architecture type, version, sample rate, exact topology match, precise weight count of 1871, and that all weights are finite floats, returning either a success or detailed error result.
+
+Still writing extraction logic...
+
+I'm resolving the match result: erroring if no compatible submodel is found, returning the single match if exactly one qualifies, or flagging ambiguity if multiple submodels pass. I'm also defining a quick compatibility check against the required version, architecture, and sample rate, then moving on to building the validation and slot construction logic.
+
+Checking version, architecture, and sample rate against required values, then validating that the config object has the expected topology structure before extracting head scale...
+
+Then verifying the weights array matches the exact expected count for A2-Lite, and looping through each weight to confirm it's a finite numeric value...
+
+Writing MAP2 slot builder...
+
+Writing header fields and CRC...
+
+Now I'm writing a validation function that checks a restored MAP2 slot against the spec—verifying header words, CRC, weight finiteness, and padding bytes all match.
+
+I'm defining an internal validation error class and a private carrier class for a selected submodel. But I notice an issue: having `_ModelCarrier` extend `A2LiteResult` won't work cleanly since `A2LiteResult` is sealed.
+
+I'll restructure `_extractSlimmableModel` to throw `_ValidationError` on failure and simply return `Map<String, dynamic>` on success, avoiding the sealed class issue entirely.
+
+The outer `convert()` catches validation errors and unexpected exceptions separately, converting them into `A2LiteError` results, while `_convertInternal` handles the JSON parsing and dispatches to the SlimmableContainer extraction when needed before validating and building the final output.
+
+Now I need to handle the case where `flutter_web_auth_2` throws a cancellation exception when the user backs out of the auth flow, so I should catch that gracefully in the session restoration logic.
+
+I'm also weighing whether `_restoreOnStartup` should flip the state to `authenticating` while it checks a stored token - I think a silent background check that jumps straight to `authenticated` gives better UX than showing a loading state. But that raises a subtlety: if the restore succeeds, state goes directly from `loggedOut` to `authenticated` without passing through `authenticating`.
+
+This brief gap means the TONE3000 browse button could flash "not connected" before switching to "connected" on startup, but since reading from secure storage is fast, I'll accept that latency rather than add a startup loading state. I also need to import `flutter_web_auth_2` in the session file and `flutter_secure_storage` in the auth file, and I should check whether `flutter_web_auth_2` needs any platform-specific manifest configuration for the callback URL scheme to work on Android and iOS.
+
+After checking, I decide against actually modifying the AndroidManifest.xml and Info.plist files since this is meant to be a Stage 0 library feature focused on Dart code, and platform configuration changes need real device testing to verify. Instead, I'll leave a comment in the code flagging that platform-specific URL scheme setup is required before this works end-to-end, then move on to writing the rest of the implementation starting with the main.dart changes.
+
+Now I need to figure out the redirect URI scheme for the authorize flow, which takes a `Uri` and passes it as the `redirect_uri` query parameter. For mobile, this should be a custom scheme like `com.spacetones.app://oauth/callback`, which works with `flutter_web_auth_2` for handling the OAuth callback on Android.
+
+For simplicity I'll settle on a plain custom scheme `spacetones` and register it per-platform, since `flutter_web_auth_2` supports custom schemes, HTTPS App Links/Universal Links, or localhost for desktop. I'm working out that since `Uri.parse()` and the `Uri` constructor aren't `const` in Dart, I'll need to expose the redirect URI as a getter rather than a true constant.
+
+I should also verify compatible package versions for pubspec—checking that flutter_web_auth_2 and flutter_secure_storage versions align with the SDK constraints, settling on flutter_web_auth_2 around 3.1.2 as the recent stable release.
+
+Now I need to update the imports in tone3000_session.dart to bring in the auth constants, client, Riverpod, and the web auth package alongside the existing equatable import.
+
+Good, no circular import issue there. For `nam_library_state.dart`, since `tone3000_session.dart` is already imported, `tone3000AuthProvider` will be accessible without adding a new import.
+
+Now I need to handle the `flutter_web_auth_2` cancellation case using `PlatformException` from `package:flutter/services.dart` when a user cancels the OAuth flow.
+
+On cancellation, the error codes and messages differ by platform—iOS and Android throw different `PlatformException` variants, so I'll need broader error handling that catches these platform-specific cancellation signals rather than matching on a single exact code.
+
+Now I'm ready to write the actual files. For the browse sheet, I'll update the disconnected state to swap the "GO TO SETTINGS" button for a "SIGN IN TO TONE3000" button that triggers the OAuth flow directly, along with updated icon and messaging.
+
+Actually, I'm reconsidering that change since the sheet doesn't directly wire into the auth notifier, and the simpler path is to let the settings screen handle sign-in while the browse sheet reacts to the resulting state change.
+
+Actually, adding the sign-in button directly to the browse sheet would make the end-to-end flow work better, so I'll include it since the UI already reads from the session provider and just needs a trigger for sign-in. Let me check the rest of the imports in that file to see what's available.
+
+
+
+[L15 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/tone3000_browse_sheet.dart]
+
+[L16 ASSISTANT]
+Now I have all the context. Let me implement both tasks.
+
+Now I have enough context. Let me write the files.
+
+For `tone3000_browse_sheet.dart`, I need to:
+1. Add import for `tone3000_session.dart` (for `tone3000AuthProvider`)
+2. Update `_buildNotConnected` to have a "SIGN IN TO TONE3000" button
+
+Currently it imports `nam_library_state.dart` which re-exports `tone3000_session.dart`. Let me check what `nam_library_state.dart` exports.
+
+```dart
+// From nam_library_state.dart:
+export 'tone3000_session.dart';
+```
+
+Good, so `tone3000_browse_sheet.dart` already has access to `Tone3000Session`, `Tone3000SessionStatus`, etc. through that import, meaning once I add `tone3000AuthProvider` to `tone3000_session.dart`, the browse sheet can call `ref.read(tone3000AuthProvider.notifier).signIn()` directly without any extra imports. Now I'm ready to write all the code.
+
+For the constructor, I'll follow the pattern used elsewhere in `NamLibraryNotifier` and kick off the async restore method as a fire-and-forget call rather than awaiting it, so the constructor itself stays synchronous while the restoration happens in the background.
+
+Since `flutter_lints` flags unawaited futures, I'll wrap the call with `unawaited()` and import `dart:async` for it. Now let me actually write the code instead of continuing to plan it.
+
+
+
+[L16 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/a2lite_converter.dart]
+/// A2-Lite .nam → MAP2 slot converter.
+///
+/// Strictly validates that the input is a WaveNet A2-Lite capture at 48 kHz
+/// with exactly 1871 finite float32 weights matching the A2-Lite topology.
+/// Any deviation is rejected with a clear user-facing error message.
+///
+/// Reference: `docs/SPACE-PL
+
+[L17 ASSISTANT]
+Now let's implement Task 2. First update `pubspec.yaml` to add the new dependencies:
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/pubspec.yaml]
+OLD:   # Web view for TONE3000
+  webview_flutter: ^4.5.0
+NEW:   # Web view for TONE3000
+  webview_flutter: ^4.5.0
+
+  # OAuth PKCE — opens the system browser and captures the redirect URI.
+  # Platform note: register the 'spacetones' custom URL scheme in
+  #   Android: android/app/src/main/AndroidMan
+
+[L18 ASSISTANT]
+Now add `kTone3000ClientId`, redirect constants, and `SecureSessionStore` to `tone3000_auth.dart`:
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/tone3000_auth.dart]
+OLD: /// TONE3000 OAuth PKCE supporting types.
+///
+/// Imported by [Tone3000Client]. These types are separated so that UI code
+/// (WebView controller, auth state widgets) can depend only on this file
+/// without pulling in the full HTTP client.
+library;
+
+// ═════════════════════════════════════════
+
+[L19 ASSISTANT]
+Now add `SecureSessionStore` at the end of `tone3000_auth.dart`:
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/tone3000_auth.dart]
+OLD: /// Active OAuth session tokens. Not exported outside this library.
+class ToneSession {
+  final String access;
+  final String refresh;
+  final DateTime expires;
+  ToneSession(this.access, this.refresh, this.expires);
+}
+NEW: /// Active OAuth session tokens. Not exported outside this library.
+cla
+
+[L20 ASSISTANT]
+Update `tone3000_client.dart` to use `kTone3000ClientId` in the provider:
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/tone3000_client.dart]
+OLD: /// Override for tests or alternative environments.
+final tone3000ClientIdProvider = Provider<String>((_) => 't3k_pub_space_tones_v1');
+NEW: /// TONE3000 publishable client ID.
+/// Update [kTone3000ClientId] in tone3000_auth.dart — do not change this provider.
+final tone3000ClientIdProvider = P
+
+[L21 ASSISTANT]
+Now add `Tone3000AuthNotifier` and `tone3000AuthProvider` to `tone3000_session.dart`:
+
+[L21 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/tone3000_session.dart]
+OLD: /// UI-facing TONE3000 OAuth session state.
+///
+/// Distinct from [ToneSession] in tone3000_auth.dart, which holds raw tokens
+/// for the HTTP client. This class surfaces auth status to the UI layer.
+library;
+
+import 'package:equatable/equatable.dart';
+NEW: /// UI-facing TONE3000 OAuth session 
+
+[L22 ASSISTANT]
+Now append the notifier and provider at the end of `tone3000_session.dart`:
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/tone3000_session.dart]
+OLD:   @override
+  List<Object?> get props => [status, accessToken, userName];
+}
+NEW:   @override
+  List<Object?> get props => [status, accessToken, userName];
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Auth notifier
+// ═════════════════════════════════════
+
+[L23 ASSISTANT]
+Now update `nam_library_state.dart` to redirect `tone3000SessionProvider` to the auth notifier and wire `loginToTone3000()` / `logoutTone3000()` properly:
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+OLD: import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:equatable/equatable.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:path_provider/path_provider.dart';
+
+import '../models/nam_capture.dart';
+i
+
+[L24 ASSISTANT]
+Now update `NamLibraryNotifier` to accept `Ref`, and update `loginToTone3000` / `logoutTone3000` / `tone3000SessionProvider`:
+
+[L24 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+OLD: class NamLibraryNotifier extends StateNotifier<NamLibraryState> {
+  final Tone3000Client _client;
+
+  NamLibraryNotifier(this._client) : super(_loadInitialState()) {
+    // Schedule background cleanup of Hive entries whose on-disk files are gone.
+    Future.microtask(_cleanupStaleHiveEntries);
+ 
+
+[L25 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+OLD:   Future<void> loginToTone3000() async {
+    state = state.copyWith(
+      tone3000Session: state.tone3000Session
+          .copyWith(status: Tone3000SessionStatus.authenticating),
+    );
+    // TODO: launch WebView OAuth
+  }
+
+  void onTone3000Authenticated({
+    required String accessToken,
+  
+
+[L26 ASSISTANT]
+Now update `tone3000SessionProvider` to read from `tone3000AuthProvider` and update the `namLibraryProvider` to pass `Ref`:
+
+[L26 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+OLD: final namLibraryProvider =
+    StateNotifierProvider<NamLibraryNotifier, NamLibraryState>(
+  (ref) => NamLibraryNotifier(ref.watch(tone3000ClientProvider)),
+);
+
+final deviceCapturesProvider = Provider<List<NamCapture?>>(
+  (ref) => ref.watch(namLibraryProvider).deviceCaptures,
+);
+
+final localCa
+
+[L27 ASSISTANT]
+Now update `main.dart` to inject `SecureSessionStore`:
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/main.dart]
+OLD: import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'core/theme/boss_theme.dart';
+import 'core/router.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Hiv
+
+[L28 ASSISTANT]
+Now update the browse sheet's "not connected" state to have a real "SIGN IN" button:
+
+[L28 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/tone3000_browse_sheet.dart]
+OLD: /// TONE3000 browse bottom sheet — opened from NAM segment's BROWSE button.
+///
+/// Auth states:
+///   Not authenticated → "not connected" placeholder card + GO TO SETTINGS
+///   Authenticated      → search bar + filter chips + catalog results
+///
+/// Auth check uses [tone3000SessionProvider].s
+
+[L29 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/tone3000_browse_sheet.dart]
+OLD: import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/nam_capture.dart';
+import '../../core/state/nam_library_state.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/boss_action_button.dart';
+import '../
+
+[L30 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/tone3000_browse_sheet.dart]
+OLD:   Widget _buildNotConnected(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: BossModule(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: 
+
+[L31 ASSISTANT]
+Now let's verify all files look correct by reading the key ones:
+
+[L31 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/tone3000_auth.dart]
+
+[L31 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/tone3000_session.dart]
+
+[L32 ASSISTANT]
+Let me check if `onTone3000Authenticated` is referenced anywhere outside the notifier:
+
+The code looks good. Let me now check if there are any issues:
+
+1. `tone3000_session.dart` imports `tone3000_client.dart` - but `tone3000_client.dart` doesn't have `tone3000SessionStoreProvider` exported... actually `tone3000SessionStoreProvider` is in `tone3000_client.dart` at line 673. Let me check.
+
+```dart
+/// Supply a [ToneSessionStore] implementation (e.g. flutter_secure_storage).
+final tone3000SessionStoreProvider = Provider<ToneSessionStore?>((_) => null);
+```
+
+Confirming that's indeed where it's defined, and checking that `tone3000_client.dart` already imports `tone3000_auth.dart` so the dependency chain between the two session files and the auth constants is consistent.
+
+```
+
+The imports between the client and session files look fine with no circularity. Now I'm double-checking whether `onTone3000Authenticated` was removed cleanly from `NamLibraryNotifier` and whether anything still calls it elsewhere.
+
+
+
+[L32 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app]
+
+[L32 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app]
+
+[L33 ASSISTANT]
+Fix the `copyWith` null-clearing issue in `signIn()` — `copyWith` can't clear nullable fields:
+
+Good, `onTone3000Authenticated` is not referenced anywhere externally (I removed it from the notifier body). The `tone3000Session` field is still part of `NamLibraryState` and its `copyWith` method - that's backward compat.
+
+Now let me also check if there are any other potential issues:
+
+1. `tone3000_browse_sheet.dart` now imports `tone3000_session.dart` explicitly for `tone3000AuthProvider`. But it already imports `nam_library_state.dart` which exports `tone3000_session.dart`. The explicit import is a named show import - `import '../../core/state/tone3000_session.dart' show tone3000AuthProvider;`. 
+
+This should work fine. Checking `_buildNotConnected`, it watches `tone3000SessionProvider` again (already done via the main build method's watch) and uses `Tone3000SessionStatus.authenticating` - since `tone3000SessionProvider` is now backed by `tone3000AuthProvider`, the authenticating state from `Tone3000AuthNotifier.signIn()` should flow through correctly. Let me look closer at `_buildNotConnected` though, since there might be an issue with how it accesses something.
+
+Watching the same provider twice in one widget is safe in Riverpod, it just returns the cached value - and since `_buildNotConnected` is a regular method with access to `ref` through the outer `ConsumerStatefulWidget`, this should all work. Now I need to check what's happening with the `NamLibraryState.tone3000Session` field that's still present but not updated.
+
+The `tone3000SessionProvider` actually reads from `tone3000AuthProvider`, not from `namLibraryProvider.tone3000Session`, so once `signIn()` succeeds and updates `tone3000AuthProvider`, the UI correctly reflects authentication - meaning the stale `tone3000Session` field in `NamLibraryState` is harmless since nothing reads it for auth purposes anymore. I should also double-check `copyWith` in `NamLibraryState` still correctly includes `tone3000Session` as a parameter despite removing `onTone3000Authenticated`, and verify the `Tone3000Session.copyWith` method.
+
+Looking more closely, I spot a real bug: `copyWith` uses the `??` pattern for `errorMessage`, meaning passing `errorMessage: null` won't actually clear an existing error - it'll just fall back to `this.errorMessage`. This means my `signIn()` method, which tries to clear the error by passing null, will silently fail to do so.
+
+The fix is to bypass `copyWith` entirely and construct a fresh `Tone3000Session` directly with just the `authenticating` status, leaving every other field (including `errorMessage`) at its default null value. That's the correct way to reset state when starting a new auth attempt, and I need to apply this fix in `tone3000_session.dart`.
+
+I also want to double-check `_buildNotConnected` in `tone3000_browse_sheet.dart` handles the `authenticating` status correctly — it's called whenever `!isAuthenticated`, which includes `authenticating`, and it re-watches the session provider internally to show a spinner, so this should update properly since `ref` is a field on the ConsumerState and works fine inside helper methods.
+
+There's a redundant import issue though: `tone3000_browse_sheet.dart` explicitly imports `tone3000AuthProvider` from `tone3000_session.dart`, but that symbol is already re-exported through `nam_library_state.dart`, which this file also imports. This duplicate path could cause ambiguity, so I should remove the redundant import.
+
+Actually, Dart handles this gracefully since both paths point to the same underlying symbol - no error occurs. I also need to confirm `Tone3000SessionStatus`, used in `_buildNotConnected`, is properly exported through `nam_library_state.dart` via `tone3000_session.dart`, which it is. Now I want to check on fixing the `copyWith` issue.
+
+
+
+[L33 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/tone3000_session.dart]
+OLD:     state = state.copyWith(
+      status: Tone3000SessionStatus.authenticating,
+      errorMessage: null,
+    );
+
+    try {
+NEW:     // Build a fresh state (not copyWith) so the previous errorMessage is cleared.
+    state = const Tone3000Session(
+      status: Tone3000SessionStatus.authenticati
+
+[L34 ASSISTANT]
+Now let's do a final check — verify there are no stray references to removed methods and that the files are consistent:
+
+[L34 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app]
+
+[L34 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app]
+
+[L35 ASSISTANT]
+Everything looks good. Let me also verify that the `nam_library_state.dart` properly references `tone3000AuthProvider` - it needs to be imported. Currently `tone3000_session.dart` is imported via the `export` statement:
+
+```dart
+import 'tone3000_session.dart';
+export 'tone3000_session.dart';
+```
+
+And `tone3000AuthProvider` is now defined in `tone3000_session.dart`. So via the `import`, `tone3000AuthProvider` should be accessible in `nam_library_state.dart`.
+
+Let me verify this by checking the nam_library_state.dart imports section.
+
+[L35 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+
+[L35 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+
+[L36 ASSISTANT]
+Good. The `tone3000_session.dart` is imported in `nam_library_state.dart` and `tone3000AuthProvider` will be accessible.
+
+Now let me also verify the `pubspec.yaml` changes are correct.
+
+[L36 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/pubspec.yaml]
+
+[L36 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/main.dart]
+
+[L37 ASSISTANT]
+Everything looks good. Let me now do a final check to make sure the `a2lite_converter.dart` is also correct and that there are no issues.
+
+Also, let me do a final check on the `tone3000_browse_sheet.dart` to make sure the new `_buildNotConnected` method looks correct.
+
+One potential issue: in `_buildNotConnected`, I have:
+```dart
+Widget _buildNotConnected(BuildContext context) {
+    final session = ref.watch(tone3000SessionProvider);
+```
+
+But `tone3000SessionProvider` is defined in `nam_library_state.dart` and exported from there. The import in `tone3000_browse_sheet.dart` is `import '../../core/state/nam_library_state.dart'`. 
+
+Checking the re-export chain, `tone3000SessionProvider` and `Tone3000SessionStatus` are both accessible through this import, so the authenticating and error status references should resolve fine. Now I want to confirm that `BossColors.ledRed` actually exists as a defined color constant in BossTheme.
+
+
+
+[L37 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/theme/boss_theme.dart]
+
+[L37 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib]
+
+[L38 ASSISTANT]
+Replace the split topology string with the verbatim single-line version from the reference — avoids any subtle concatenation differences:
+
+Everything looks good. `ledRed` is a valid `BossColors` constant.
+
+Let me also verify that `a2lite_converter.dart` properly handles the topology check. In the reference implementation:
+```dart
+final config = Map<String, dynamic>.from(model['config']);
+final scale = config.remove('head_scale');
+if (scale is! num || !scale.isFinite || !const DeepCollectionEquality().equals(config, liteTopology())) {
+```
+
+In my implementation:
+```dart
+final config    = Map<String, dynamic>.from(rawConfig);
+final headScale = config.remove('head_scale');
+```
+
+My version throws a validation error if `headScale` isn't a finite number, then separately checks the remaining config against the lite topology using deep equality — equivalent logic to the reference, just split across two checks. The reference uses `scale.isFinite` directly while mine casts to `num` first, but since the type is already confirmed by the preceding check, both approaches are functionally the same.
+
+Dart's type promotion only applies to simple `if` checks, not combined `||` conditions, but my explicit cast makes the code safe either way. I also want to verify my topology function matches the reference implementation, confirming both parse the same JSON structure and return the expected map.
+
+The key thing I need to check is whether splitting the raw string literal across multiple lines in my converter introduces any extra whitespace that would break the equality comparison with the original single-line string.
+
+Still verifying the JSON split matches the original compact string...
+
+Still writing network config...
+
+Still writing config JSON...
+
+Still writing JSON config...
+
+Since manual splitting risks subtle mismatches, I decide it's safer to just copy the exact verbatim string from topology.dart directly into a2lite_converter.dart rather than reconstruct it piece by piece.
+
+
+
+[L38 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/a2lite_converter.dart]
+OLD: Map<String, dynamic> _liteTopology() => jsonDecode(
+  r'{"layers":[{"input_size":1,"condition_size":1,'
+  r'"head":{"out_channels":1,"kernel_size":16,"bias":true},'
+  r'"channels":3,'
+  r'"kernel_sizes":[6,6,6,6,6,6,6,6,6,6,6,6,6,6,15,15,6,6,6,6,6,6,6],'
+  r'"dilations":[1,3,7,17,41,101,239,1,3
+
+[L39 ASSISTANT]
+Now do a final lint/syntax check by scanning for obvious issues:
+
+[L39 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/a2lite_converter.dart]
+
+[L39 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/tone3000_session.dart]
+
+[L40 ASSISTANT]
+Everything looks correct. Let me now do a final summary of all files created/modified.
+
+Files created:
+1. `mighty-tone/app/lib/core/protocol/a2lite_converter.dart` - New file: A2-Lite validator + MAP2 slot converter
+
+Files modified:
+2. `mighty-tone/app/pubspec.yaml` - Added `flutter_web_auth_2: ^3.1.2` and `flutter_secure_storage: ^9.2.2`
+3. `mighty-tone/app/lib/core/protocol/tone3000_auth.dart` - Added `kTone3000ClientId`, `kTone3000RedirectScheme`, `kTone3000RedirectPath`, `SecureSessionStore`
+4. `tone3000_session.dart` now has `Tone3000AuthNotifier`/`tone3000AuthProvider` with the necessary imports, `tone3000_client.dart` uses the new client ID constant, `main.dart` wires `SecureSessionStore` into the provider scope, `nam_library_state.dart` delegates login/logout to the auth notifier, and the browse sheet gets a real sign-in button with loading and error states. Let me finalize the summary formatting.
+
+
+
+[L41 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/a2lite_converter.dart]
+
+[L41 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+
+[L42 ASSISTANT]
+All good. Let me also verify the `a2lite_converter.dart` completes cleanly with its build slot and validate methods:
+
+[L42 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/a2lite_converter.dart]
+
+[L43 ASSISTANT FINAL_SUMMARY]
+Both Stage 0 library tasks are done:
+
+**Task 1 — A2-Lite converter** (`lib/core/protocol/a2lite_converter.dart`, new file):
+- Ported from the reference `nam_link/lib/src/model.dart`, with the topology inlined verbatim (identical JSON string from `topology.dart`)
+- Sealed result type: `A2LiteOk(slotBytes)` / `A2LiteError(message)`
+- Strict validation in order: file size ≤ 4 MB → JSON parseable → architecture/version/sample_rate → topology match (DeepCollectionEquality, minus head_scale) → **weight count == 1871 exactly** → all weights finite float32 → builds MAP2 slot
+- SlimmableContainer handled: requires exactly one matching submodel
+- Error messages follow the requested format, e.g. `'Not A2-Lite: weight count is 2048, expected 1871'`
+- Also exposes `A2LiteConverter.validateSlot()` for restoring previously serialised slots
+
+**Task 2 — TONE3000 OAuth scaffold** (6 files modified):
+- **`pubspec.yaml`** — added `flutter_web_auth_2: ^3.1.2` and `flutter_secure_storage: ^9.2.2`
+- **`tone3000_auth.dart`** — added `kTone3000ClientId` (single named constant, update it here), `kTone3000RedirectScheme`/`kTone3000RedirectPath`, and `SecureSessionStore` (Keychain/EncryptedSharedPrefs backed `ToneSessionStore`)
+- **`tone3000_session.dart`** — added `Tone3000AuthNotifier` (PKCE sign-in/sign-out/auto-restore) and `tone3000AuthProvider`; refresh+persist is automatic via the existing epoch guard in `Tone3000Client._refresh()`
+- **`tone3000_client.dart`** — provider now uses `kTone3000ClientId` (no more hard-coded string)
+- **`main.dart`** — `ProviderScope` injects `SecureSessionStore()`; session auto-restores on first notifier creation
+- **`nam_library_state.dart`** — `tone3000SessionProvider` now reads from `tone3000AuthProvider` (single source of truth); `loginToTone3000`/`logoutTone3000` delegate to the notifier; `namLibraryProvider` passes `Ref`
+- **`tone3000_browse_sheet.dart`** — `_buildNotConnected` now shows a real "SIGN IN TO TONE3000" button with spinner-during-auth and error display
+
+⚠️ **Platform registration required** before OAuth actually works: add the `spacetones://` URL scheme as an `intent-filter` in `android/app/src/main/AndroidManifest.xml` and as `CFBundleURLSchemes` in `ios/Runner/Info.plist` (documented in `kTone3000RedirectScheme`).
+
+[L44 ASSISTANT]
+Both Stage 0 tasks are complete. Here's a summary of what was created/modified:
+
+---
+
+## Task 1 — A2-Lite Converter
+
+**Created:** `lib/core/protocol/a2lite_converter.dart`
+
+Ported from `.research/mighty-nam/…/nam_link/lib/src/model.dart` with the A2-Lite topology inlined verbatim.
+
+- **Sealed result type:** `A2LiteOk(slotBytes: Uint8List)` / `A2LiteError(message: String)`
+- **Validation sequence** (strict §4.1):
+  1. File ≤ 4 MB
+  2. Valid JSON
+  3. `architecture = "WaveNet"` (or `SlimmableContainer` with **exactly one** matching submodel)
+  4. `version = "0.7.0"`
+  5. `sample_rate = 48000` Hz
+  6. Config matches A2-Lite topology exactly (minus `head_scale`)
+  7. **Weight count == `1871` exactly** — not 1870, not 1872
+  8. All weights are finite float32 values
+- **MAP2 slot builder** writes the 8-header-word + 1871 × f32 + 0xFF pad layout from §4.1
+- **Error messages:** e.g. `'Not A2-Lite: weight count is 2048, expected 1871'`
+- Also exposes `A2LiteConverter.validateSlot()` for restoring previously serialised slots
+
+---
+
+## Task 2 — TONE3000 OAuth Scaffold
+
+| File | What changed |
+|---|---|
+| `pubspec.yaml` | Added `flutter_web_auth_2: ^3.1.2` and `flutter_secure_storage: ^9.2.2` |
+| `tone3000_auth.dart` | Added `kTone3000ClientId` (the one place to update the client ID), `kTone3000RedirectScheme`/`Path`, and `SecureSessionStore` (Keychain/EncryptedSharedPreferences) |
+| `tone3000_session.dart` | Added `Tone3000AuthNotifier` with PKCE `signIn()`, `signOut()`, auto-restore on creation; added `tone3000AuthProvider` |
+| `tone3000_client.dart` | `tone3000ClientIdProvider` now uses `kTone3000ClientId` constant |
+| `main.dart` | `ProviderScope` injects `SecureSessionStore()`; session restores silently at startup |
+| `nam_library_state.dart` | `tone3000SessionProvider` reads from `tone3000AuthProvider` (single truth); `loginToTone3000`/`logoutTone3000` delegate to the auth notifier; `namLibraryProvider` passes `Ref` |
+| `tone3000_browse_sheet.dart` | `_buildNotConnected` now shows a real **SIGN IN TO TONE3000** button, spinner while authenticating, and error message on failure |
+
+**Token refresh:** Already wired — `Tone3000Client._refresh()` calls `_persistSession()` → `ToneSessionStore.write()` → `SecureSessionStore` → Keychain. No additional wiring needed.
+
+⚠️ **One manual step required** before OAuth runs on device: register the `spacetones://` URL scheme in `android/app/src/main/AndroidManifest.xml` (intent-filter) and `ios/Runner/Info.plist` (CFBundleURLSchemes). The required XML snippets are documented in the `kTone3000RedirectScheme` constant.
+
+[L45 USER]
+<timestamp>Tuesday, Nov 24, 2026, 5:25 PM (UTC+5:30)</timestamp>
+
+<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>
+
+[L46 ASSISTANT]
+Both Stage 0 tasks finished successfully. The background search confirmed the reference file exists at `/Users/saket.gaikwad/Guitar/.research/mighty-nam/app/packages/nam_link/lib/src/model.dart` — it was already read and used during implementation.
+
+**What was delivered:**
+
+**Task 1 — `a2lite_converter.dart` (new file)**
+Strict port of the reference converter. `A2LiteConverter.convert(bytes)` returns `A2LiteOk(slotBytes)` or `A2LiteError("Not A2-Lite: weight count is 2048, expected 1871")`. All five checks enforced: arch=WaveNet, version=0.7.0, sample_rate=48000, topology match, weight count==1871 exactly.
+
+**Task 2 — TONE3000 OAuth scaffold (6 files modified)**
+- `kTone3000ClientId = 't3k_pub_space_tones_v1'` — single named constant in `tone3000_auth.dart`
+- `SecureSessionStore` — `flutter_secure_storage` backed `ToneSessionStore` (Keychain / EncryptedSharedPrefs)
+- `Tone3000AuthNotifier` — PKCE sign-in via `flutter_web_auth_2`, auto-restores stored session at startup, epoch-guarded refresh already wired through `Tone3000Client`
+- Browse sheet now shows a real **SIGN IN TO TONE3000** button with spinner and error state
+
+**One manual step remaining:** add the `spacetones://` custom URL scheme to `AndroidManifest.xml` and `Info.plist` before testing on device (the required XML is documented in the `kTone3000RedirectScheme` constant in `tone3000_auth.dart`).
+
+The user wants me to briefly inform them about the task result. The shell task that finished was searching for the `nam_link/lib/src/model.dart` reference file - it found it at `/Users/saket.gaikwad/Guitar/.research/mighty-nam/app/packages/nam_link/lib/src/model.dart`. This was already used in my implementation above, so no follow-up actions are needed.
+
+Let me give a brief summary of what was accomplished.

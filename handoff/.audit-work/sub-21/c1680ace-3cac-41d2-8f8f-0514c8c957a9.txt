@@ -1,0 +1,263 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: c1680ace-3cac-41d2-8f8f-0514c8c957a9.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/c1680ace-3cac-41d2-8f8f-0514c8c957a9.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 27, 2026, 6:33 PM (UTC+5:30)</timestamp>
+<user_query>
+You are doing a final fix pass on SPCNAM01 V5 r24 firmware before it can be flashed. Read these first:
+1. /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md
+2. /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md
+3. /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls_runtime.cpp
+4. /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls.cpp
+
+## Background
+
+r24 introduced a pure linear remap: `remap_eq(v) = v*24/100`. Flat bass/mid/treble is now stored as 50 in preset bytes (decodes to 12 = 0dB). The binary was built successfully BUT has a flash blocker:
+
+In `nam_controls_runtime.cpp`, the NV write path (recording=true) does this:
+```cpp
+if(recording){uint8_t controls[6];mpp::tone::decode((const uint8_t*)address,controls);for(unsigned i=0;i<6;++i)q[27+i]=controls[i];q[0x7F]=p[19];q[0x7D]=78;q[0x7E]=2;}
+```
+
+It decodes stored values (applying remap_eq: 50 -> 12) then writes those decoded 0-24 values BACK to p[27..32]. So:
+- Preset has p[28]=50 (flat)
+- NV write decodes: remap_eq(50)=12, writes p[28]=12
+- Next block: remap_eq(12)=2 (about -10dB cut, NOT flat)
+- Each subsequent NV write cuts further
+
+## The fix
+
+In `nam_controls_runtime.cpp`, change the NV (recording=true) branch to NOT re-encode the control bytes. The NV write's purpose is only to set the record level (p[0x7F]) and upgrade the marker to version 2. The control bytes are already correct in the preset and must be preserved as-is.
+
+Change:
+```cpp
+if(recording){uint8_t controls[6];mpp::tone::decode((const uint8_t*)address,controls);for(unsigned i=0;i<6;++i)q[27+i]=controls[i];q[0x7F]=p[19];q[0x7D]=78;q[0x7E]=2;}
+```
+To:
+```cpp
+if(recording){q[0x7F]=p[19];q[0x7D]=78;q[0x7E]=2;}
+```
+
+This preserves the existing control bytes in the preset exactly as stored and only updates the record level and marker version. All 4 live copies (the loop iterating over `addresses`) still get the record level and marker update.
+
+Make this change to:
+- /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls_runtime.cpp
+
+## Then rebuild
+
+```bash
+cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5
+bash build_elf.sh src build_r24 2>&1
+```
+
+Copy the new ELF to the packaging directory:
+```bash
+cp src/build_r24/nam-link-offline.elf out/r24-build/elf/
+```
+
+Run packaging:
+```bash
+python3 out/r24-build/make_r24_payload.py
+python3 out/r24-build/seed_r24.py
+cp out/r24-build/NGA30W_SPCNAM01_v5_seeded_r24.bin /Users/saket.gaikwad/Guitar/mighty-tone/firmware/
+shasum -a 256 /Users/saket.gaikwad/Guitar/mighty-tone/firmware/NGA30W_SPCNAM01_v5_seeded_r24.bin
+```
+
+Run both unit tests:
+```bash
+cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space/tests
+g++ -std=c++17 -I.. -o nam_controls_test nam_controls_test.cpp ../target/link/nam_controls.cpp && ./nam_controls_test
+```
+
+Verify binary is 15,009,675 bytes.
+
+## Then update docs
+
+After getting the final SHA-256, update these two files:
+
+**`/Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md`** - update:
+1. Line 5: target firmware SHA to the new r24 hash
+2. CC 24/25/26 range description (around line 378-380): replace with `V5 r24+: 0..100, 50 = 0 dB; linear remap to 0..24 internal; r23: 0..24 only (CC > 24 reverts all six)`
+3. The warning box (around line 429): replace the r23 revert warning with a note distinguishing r23 (revert on >24) vs r24+ (full 0-100, 50=flat, linear remap)
+4. Serialisation rule 5 (around line 557): update to describe r24+ as `remap_eq(v)=v*24/100; 50=flat; NV write preserves stored bytes`
+5. Gotchas row 2 (around line 964): scope to r23 only
+
+**`/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md`** - update:
+1. Header lines 4-6: r24 binary filename stays, update SHA to new hash
+
+Do NOT change NG write range documentation (NG writes still send 0-100 with 50=flat since valid() accepts it and decode() remaps correctly). Keep all Confidence ratings unchanged.
+
+## IMPORTANT
+- Do not flash anything
+- Do not send any MIDI/SysEx to any device  
+- No forbidden commands: CC 29/30/83, F0 43 58 40
+- Run build outside sandbox if needed (required_permissions: all)
+
+## Return
+1. Exact diff of nam_controls_runtime.cpp change
+2. New ELF SHA-256
+3. Final binary SHA-256 and size
+4. Unit test output
+5. List of doc lines changed
+</user_query>
+
+[L2 ASSISTANT]
+I'll read the required docs and source first, then make the fix.
+
+I'm going to start by reading the files, keeping the approach efficient.
+
+[L3 ASSISTANT]
+I'm noting that the gain should be clamped to 96 for p[0], with p[1] through p[3] defaulting to 12, which is fine since the defaults are already in decoded space. Next I'll read the runtime file in full.
+
+[L4 ASSISTANT]
+The docs still describe the older r24 non-linear remap, and they conflict with the instruction to keep the NG write range as 0-100 with 50 as flat, since another line mentions 0..24 with 12 as 0 dB. The user explicitly asks me to swap in new text for the CC 24/25/26 range, so I'll work from that request.
+
+I'm checking the lines around 550-565 and the FIRMWARE-HANDOFF header next. I also need to skim the required docs, though they're long, so I'll read just the relevant sections. The code edit comes first. There may be a similar bug in the mighty-nam-space runtime file, but I'll only report it and leave it unchanged, since the user only asked about the v5/src file.
+
+[L4 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls_runtime.cpp]
+OLD:     if(recording){uint8_t controls[6];mpp::tone::decode((const uint8_t*)address,controls);for(unsigned i=0;i<6;++i)q[27+i]=controls[i];q[0x7F]=p[19];q[0x7D]=78;q[0x7E]=2;}
+NEW:     if(recording){q[0x7F]=p[19];q[0x7D]=78;q[0x7E]=2;}
+
+[L5 ASSISTANT]
+The mighty-nam-space copies have the same bug, though with different offsets, which suggests an older layout. I'll flag that rather than change it. Next I'm checking whether build_elf.sh exists so I can build.
+
+The code change is done, and I'm building now. The identical NV re-encode line in the mighty-nam-space trees isn't part of the V5 r24 build, so I'm flagging it rather than touching it.
+
+[L7 ASSISTANT]
+I'll inspect the two packaging scripts first, then run them.
+
+I'm going to look over the scripts first, and then maybe run them in the sandbox.
+
+[L8 ASSISTANT]
+Both scripts only read reference inputs and write into `out/r24-build/`, with built-in asserts (bank equals r22 except p[28..30] 12→50, size 15,009,675). Running them step by step in the sandbox.
+
+I'm checking that the scripts only write into the output directory and only read their inputs, so it's safe to run them in the sandbox. Writing inside the workspace is fine there, and I'll run the commands separately.
+
+[L9 ASSISTANT]
+Exit 132 (illegal instruction) looks like a sandbox restriction on the Python toolchain; retrying the payload step outside the sandbox.
+
+[L11 ASSISTANT]
+Packaging passed all asserts (bank = r22 with only EQ bytes 12→50, size 15,009,675). Copying to the firmware folder, then running hashes, unit tests, and the forbidden-command check.
+
+I'm deciding whether to copy the seeded payload alongside the firmware. The payload at the repo root looks stale now, and the user didn't ask for it to be copied, so I'm leaning toward flagging it rather than touching it.
+
+I'm also going to grep for forbidden commands and run the tests.
+
+[L12 ASSISTANT]
+The single test binary covers both suites (base + r24 remap), both pass. Now checking the test tree's `nam_controls.cpp` matches V5, the git diff, and forbidden-command patterns.
+
+I'm checking whether there's a second unit test, since only one test file showed two PASS lines. I also want to confirm the controls file matches the v5 copy with a quick diff, and run a scan of the binary and source for the forbidden command byte patterns. Finally, I'll look at the git diff for the runtime file.
+
+[L13 ASSISTANT]
+I'm checking whether the mighty-nam-space nam_controls.cpp, which the test compiles, actually matches V5: the marker offsets differ (33/34 versus 0x7D/0x7E), but the diff shows only those marker lines changing, so the remap logic is the same. That means the test exercises the remap math rather than the V5 marker, which I'll note. I'm also starting to look at a behavioral subtlety of the fix around how a missing marker was handled before.
+
+I'm now checking an edge case in the fix: on a preset with no marker, the old code wrote defaults before setting the marker, but the new code would let stray stock amp bytes be read as NAM controls. The stored-domain defaults would be the right normalization there, and a marker version 1 to 2 change is fine since those bytes are already in stored form. How likely this case is in practice is still an open question.
+
+I'm weighing whether to patch the missing-marker case in the fix itself, since a preset with no marker could have stock amp bytes reinterpreted as NAM controls. The user gave exact code, though, so I'm leaning toward flagging it as a recommendation for the parent to decide rather than changing the spec.
+
+The diff is the requested one-liner, but a no-marker NV write now keeps the raw control bytes instead of resetting them to defaults, so I'll flag that in the summary. Next I'm grepping the source for the forbidden SysEx, then updating the docs.
+
+[L14 ASSISTANT]
+I'm editing the docs now: the line around 378 says "NG write 0..24 (12 = 0 dB)", and I'll swap it for the text the user gave, for the 24, 25 and 26 cases, keeping confidence high. I also need to note in the warning box that r23 reverts above 24 while r24 and up use the full 0–100 range with 50 as flat, and leave the NG write range documentation alone since it still reads 0–24.
+
+I need to flag a likely problem: the doc's statement that NG writes cover 0–24 no longer holds for r24 and up, where a value of 12 now decodes to about -10 dB rather than 0 dB. If the app still sends 12 for flat via NG, it will get the wrong gain, so I'm leaving that range text untouched for now and raising it before the docs go out.
+
+I'm going to check whether the NG write range text appears anywhere else in the docs, such as §1.6.6, before deciding how to handle the warning box. I'll keep the NG sentence in the box as it is and swap out the r23 and r24 behavior text, and I'll flag the contradiction prominently since it could mean wrong gain on r24 and up.
+
+[L15 ASSISTANT]
+Now updating `SPACE-PLATFORM-REFERENCE.md`.
+
+I'm checking whether the NG section defines its ranges somewhere else, but I'll just make the edits as specified. For the warning box, I'm planning to replace it with a note about r23 versus r24+, and keep the NG guidance sentence so I don't change the write-range documentation. The problem is that "NG range 0–24 unchanged in all revisions" sits right beside "50=flat," which contradicts it, so I've decided to drop that part from the box.
+
+I'm deciding to keep the NG sentence unchanged, since "don't change" means not reverting it to 0–24, and I'll flag the 0–24 versus 0–100 inconsistency to the parent rather than fix it myself.
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: sha256 `bc057a57e54903fa30c9384b02d7f50747b0d57f46645ed6c1025aba2976c895`
+NEW: sha256 `099dc240f256eef2f916172dcc963354b486582a83795bee60c5c4e5d855a467`
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | p[28] / 0x1C | V5 NG write 0..24 (12 = 0 dB); r24+: CC also accepts 0–100, values 25–100 remapped to 6–24; r23: CC > 24 reverts all six | H |
+| 25 | AMP P3 Bass · **V5: NAM mid** | p[29] / 0x1D | V5 NG write 0..24; r24+: CC also accepts 0–100, values 25–100 remapped to 6–24; r23: CC > 24 reverts all six | H |
+| 26 | AMP P4 Middle · **V5: NAM treble** | p[30] / 0x1E | V5 NG write 0..24; r24+: CC also accepts 0–100, values 25–100 remapped to 6–24; r23: CC > 24 reverts all six | H |
+NEW: | p[28] / 0x1C | V5 r24+: 0..100, 50 = 0 dB; linear remap to 0..24 internal; r23: 0..24 only (CC > 24 reverts all six) | H |
+| 25 | AMP P3 Bass · **V5: NAM mid** | p[29] / 0x1D | V5 r24+: 0..100, 50 = 0 dB; linear remap to 0..24 internal; r23: 0..24 only (CC > 24 reverts all six) | H |
+| 26 | AMP P4 Middle · **V5: NAM treble** | p[30] / 0x1E | V5 r24+: 0..100, 50 = 0 dB; linear remap to 0..24 internal; r23: 0..24 only (CC > 24 reverts all six) | H |
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: **r23 behavior:** sending any CC value > 24 on CC 24, 25, or 26 causes V5 to silently revert **all six NAM controls** to defaults (48/12/12/12/100/48). **r24+ behavior:** `decode()` applies `remap_eq()` — values 0–24 pass through unchanged; values 25–100 are remapped to 6–24. The silent-revert-all-six behavior no longer triggers from these CCs on the stock app. Use NG SysEx (`'G'` letter, §1.6.6) for bass/mid/treble adjustments from the custom app; raw CCs 24/25/26 are safe on r24+ but carry reduced resolution above 24.
+NEW: **r23:** stored range is 0–24 (12 = 0 dB); any CC value > 24 on CC 24, 25, or 26 makes `valid()` fail and V5 silently reverts **all six NAM controls** to defaults (48/12/12/12/100/48). **r24+:** stored range is the full 0–100 with **50 = flat (0 dB)**; `decode()` applies the linear `remap_eq(v) = v*24/100` to reach the 0–24 internal band index, so there is no revert and no discontinuity. A stored 12 on r24+ decodes to 2 (≈ −10 dB cut), not flat. NV (record-level) writes leave p[27..32] untouched. Use NG SysEx (`'G'` letter, §1.6.6) for bass/mid/treble adjustments from the custom app.
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: for ALL six. r24+ behavior: gain/out 97–100 are clamped to 96 by clamp96(); bass/mid/treble 25–100 are
+//    remapped to 6–24 by remap_eq(); silent-revert no longer triggers from stock-app CC writes.
+NEW: for ALL six. r24+ behavior: gain/out 97–100 are clamped to 96 by clamp96(); bass/mid/treble stored 0–100,
+//    remap_eq(v)=v*24/100; 50=flat; NV write preserves stored bytes (only p[127] + marker updated).
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | `valid()` fails, so all six NAM controls silently revert to defaults. **r24+ only:** gain/out 97–100 clamped to 96; bass/mid/treble 25–100 remapped to 6–24; revert no longer triggered | H |
+NEW: | **r23 only:** `valid()` fails, so all six NAM controls silently revert to defaults. Does not apply to r24+ (bass/mid/treble take 0–100 with 50 = flat; gain/out 97–100 clamped to 96) | H |
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md]
+OLD: **r24 SHA-256:** `bc057a57e54903fa30c9384b02d7f50747b0d57f46645ed6c1025aba2976c895`
+NEW: **r24 SHA-256:** `099dc240f256eef2f916172dcc963354b486582a83795bee60c5c4e5d855a467`
+
+[L16 ASSISTANT]
+I'm searching both docs for any remaining references to the old SHA.
+
+[L17 ASSISTANT FINAL_SUMMARY]
+The NV write no longer re-encodes the control bytes. r24 has been rebuilt: the binary is 15,009,675 bytes with SHA-256 `099dc240…a467`, packaging asserts and both unit-test suites pass, and both docs are updated. Two open issues need a decision before flashing: an NV write on a preset with no marker now treats its raw bytes as NAM controls, and the docs still list the NG write range as 0..24, which r24 decodes as a cut.
+
+[L18 ASSISTANT]
+The r24 flash blocker is fixed: an NV write no longer rewrites the control bytes, so flat EQ (50) stays at 50. The rebuilt binary passes its packaging checks and both unit-test suites, but two open issues below need a decision before you flash. Nothing was flashed and no MIDI or SysEx was sent.
+
+## 1. The change in `nam_controls_runtime.cpp`
+
+```diff
+@@ -31,7 +31,7 @@ extern "C" void mpp_nam_query(const uint8_t* p,unsigned n,unsigned channel){
+    const uintptr_t addresses[4]={(uintptr_t)preset,0x200068b4,0x20006934,0x20015d98};
+    for(uintptr_t address:addresses){
+     auto* q=(volatile uint8_t*)address;
+-    if(recording){uint8_t controls[6];mpp::tone::decode((const uint8_t*)address,controls);for(unsigned i=0;i<6;++i)q[27+i]=controls[i];q[0x7F]=p[19];q[0x7D]=78;q[0x7E]=2;}
++    if(recording){q[0x7F]=p[19];q[0x7D]=78;q[0x7E]=2;}
+     else{const bool keep=q[0x7D]==78&&q[0x7E]==2;for(unsigned i=0;i<6;++i)q[27+i]=p[19+i];q[0x7D]=78;q[0x7E]=keep?2:1;}
+```
+
+All 4 live copies still get the record level and the marker update.
+
+## 2. New ELF
+`1be02a3891727b73bf776d7c4b66865a356ec8c45ef0ca23ff02d87478d4c311` (the old one was `74b01339…`).
+
+## 3. Final binary
+- **SHA-256:** `099dc240f256eef2f916172dcc963354b486582a83795bee60c5c4e5d855a467`
+- **Size:** 15,009,675 bytes, as expected.
+- The copy in `firmware/` is byte-identical to the one in `out/r24-build/`.
+- The payload script passed both code audits, and the C runtime is identical to stock.
+- The seed script confirmed the preset bank equals r22 except for bass/mid/treble changing from 12 to 50. Preset bytes are unchanged apart from that intended change.
+- The `F0 43 58 40` sequence appears 0 times in the payload and nowhere in the V5 source.
+
+## 4. Unit tests
+```
+PASS NAM controls: neutral identity, gain, stereo dry mix, spectral bands, bounds and switching
+PASS NAM controls r24: linear 0-100 remap (50 flat, monotonic, no jump), clamp96
+```
+There is only one test file, and it contains both suites. It compiles the `mighty-nam-space` copy of `nam_controls.cpp`. That copy differs from V5 only in where the marker lives (bytes 33–35 instead of 0x7D–0x7F); the remap and validity logic are identical.
+
+## 5. Doc lines changed
+- **`SPACE-PLATFORM-REFERENCE.md`**
+  - Line 5: the SHA.
+  - Lines 378–380: the CC 24/25/26 range text, replaced with the wording you gave.
+  - Line 429: the warning box now contrasts r23 (revert on > 24) with r24+ (0–100, 50 = flat, linear remap). It also notes that a stored 12 decodes to about −10 dB and that NV writes leave the control bytes alone.
+  - Lines 559–560: serialisation rule 5, now `remap_eq(v)=v*24/100; 50=flat; NV write preserves stored bytes`.
+  - Line 964: gotchas row 2, now scoped to r23 only.
+  - All confidence ratings are unchanged.
+- **`FIRMWARE-HANDOFF-V3.md`**
+  - Line 6: the SHA.
+
+## Decisions needed before flashing
+- **Presets with no marker:** before this change, an NV write on such a preset reset the six controls to defaults. Now it keeps whatever is in bytes 27–32 and still sets marker version 2, so those raw bytes would be read as NAM controls (for example, leftover stock amp values). The seeded presets all have markers, so this only matters for presets that arrive without one. Writing the stored defaults (48/50/50/50/100/48) when the marker is missing would close this. I didn't do it because you specified the exact replacement line.
+- **NG write range in the docs:** line 557 and the first sentence of the warning box still say the NG write range for bass/mid/treble is 0..24. I left them because you said not to change NG write range documentation. But on r24, an app that sends 12 for flat gets about −10 dB. If NG writes really should send 0–100 with 50 = flat, those two places need updating.
+
+## Other cleanup
+- The `mighty-nam-space` and `mighty-nam-space-generated` folders contain the same NV re-encode line. They aren't part of the V5 build, so I didn't touch them.
+- `firmware/spcnam01-v5-payload-seeded_r24.bin` is now stale (`b6f847f8…`). The current payload is `out/r24-build/spcnam01-v5-payload-seeded_r24.bin` (`f6b2c884…`); you may want to replace or delete the old copy.
+- After any flash, still run `fw_check_usb.py` and do a strum test.

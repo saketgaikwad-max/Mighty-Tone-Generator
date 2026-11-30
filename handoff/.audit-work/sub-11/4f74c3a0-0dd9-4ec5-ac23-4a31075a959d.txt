@@ -1,0 +1,397 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 4f74c3a0-0dd9-4ec5-ac23-4a31075a959d.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/4f74c3a0-0dd9-4ec5-ac23-4a31075a959d.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 20, 2026, 10:59 AM (UTC+5:30)</timestamp>
+<user_query>
+Build r10 of SPCNAM01 firmware. Seeder-only change: assign amp-appropriate default cabinet IR for each NAM slot, and restore Fishman's cab (remove the bypass). No firmware source changes.
+
+## Read first
+- `v5/seed_v5_bank.py` — current r9 seeder state
+- `v5/VERIFICATION-V5.md` Section 16 — r9 state
+- `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` Section 3 — effects chain, cab slot format, available cab model IDs
+- `mighty-tone/firmware/rea-global-analysis.md` Part on preset record — cab byte 9 encoding
+
+## The change
+
+Preset byte 9 controls the cabinet slot:
+- Bit 6 (0x40) = bypass flag. 0x41 = enabled IR model 1 with bypass. 0x01 = enabled IR model 1 without bypass.
+- Find the full list of built-in NUX Space cabinet IR model IDs from the platform reference or global analysis.
+
+Assign the most complementary default cab for each NAM amp slot:
+
+| Slot | NAM amp | Suggested cab style | Notes |
+|------|---------|--------------------|---------|
+| 0 | Fender Twin Reverb 1973 | Open-back 1x12 or 2x12 clean | Twin uses open-back Jensen/JBL speakers |
+| 1 | Dumble SSS | Open-back 1x12 | Dumbles favor open cabs |
+| 2 | Dumble ODS | Open-back 1x12 | Same as SSS |
+| 3 | Marshall JTM45 | 4x12 Greenback | Classic Marshall pairing |
+| 4 | Mesa IIC+ | 4x12 Mesa/V30 | Mesa traditionally uses 4x12 Rectifier cab |
+| 5 | Fishman Loudbox | Any reasonable cab (NOT 0x41 bypass) | User will load their own custom IR — just enable cab with any valid model |
+| 6 | Vox AC30 | 2x12 Alnico or open-back | AC30 uses Alnico Blue speakers |
+
+If the Space's built-in IR library doesn’t have exact matches, pick the closest available option. If only JZ120 (model 1) is confirmed in the reference docs, use it for all slots that don’t have a better match — but do NOT use 0x41 (bypass) for any slot.
+
+## Build
+1. Update `seed_v5_bank.py` with new cab values
+2. Build r10 from r9 firmware payload (EQ code and SysEx hook unchanged)
+3. Output: `v5/out/NGA30W_SPCNAM01_v5_seeded_r10.bin`
+4. Verify byte 9 for each slot in the dump (use `verify_r9_presets.py` as template)
+5. Confirm no slot has 0x41 or any bypass flag
+6. Run the 93-check verifier
+7. Record SHA-256
+8. Append Section 17 to `v5/VERIFICATION-V5.md`
+
+## Rules
+- Use `required_permissions: ["all"]` for all shell commands
+- Do NOT change byte 84 level values (87/40/78/89/46/56/70 from r8/r9)
+- Do NOT change NAM marker bytes (0x7D=78, 0x7E=1)
+- Do NOT change EQ, reverb, or any other preset bytes
+- If the cab model IDs can’t be determined from the docs, use 0x01 (JZ120) for all slots as a safe fallback — that’s better than bypass
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the required files to understand the current state and what needs to be done.
+
+[L3 ASSISTANT]
+Let me read the required files:
+1. `v5/seed_v5_bank.py` — current r9 seeder state
+2. `v5/VERIFICATION-V5.md` Section 16 — r9 state
+3. `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` Section 3
+4. `mighty-tone/firmware/rea-global-analysis.md` Part on preset record
+
+[L4 ASSISTANT]
+Now let me read the VERIFICATION-V5.md Section 16 and rea-global-analysis.md to understand the current state and the cab byte encoding.
+
+[L5 ASSISTANT]
+Good. Now let me read the global analysis and the verify/build scripts:
+
+Now let me read the rea-global-analysis.md file, specifically the part about the preset record and cab byte 9 encoding.
+
+[L6 ASSISTANT]
+Good. Now I have all the information I need. Let me understand the current cab state and plan the r10 changes:
+
+Now I have all the information I need. Let me understand the task:
+
+1. **Current state (r9)**: 
+   - Slots 0-4 and 6 have `p[9] = 0x01` (cab IR 1 = JZ120, enabled)
+   - Slot 5 (Fishman) has `p[9] = 0x41` (cab IR 1 = JZ120, **bypassed**)
+   - Levels: 87/40/78/89/46/56/70 for slots 0-6
+
+2. **Task (r10)**: 
+I need to assign an amp-appropriate default cabinet IR to each NAM slot and restore Fishman's cab by changing its flag from 0x41 to 0x01, removing the bypass so no slot carries that flag. I'm cross-referencing the amp catalog's cab list, which spans JZ120 through BASSGUY410 across roughly 31 entries, to pick fitting matches for each amp model.
+
+Continuing through the IR list: Diezel, Matchless, Bogner, Bassman, and more Vox/Marshall cabs, plus Budda, Supro-style Z212, Supervervb, Vibroking, and Ampeg/Fender combos rounding out the catalog.
+
+Now I'm mapping each captured amp to the best-fitting cab: Twin Reverb to its open-back 2x12, the Dumble captures to a 1x12 open-back, the JTM45 to a Greenback 4x12, the Mesa IIC+ to a Rectifier 4x12, and the Fishman acoustic sim to a basic clean cab rather than bypassing.
+
+For the Vox AC30, I'm settling on the matching 2x12 Alnico cab. The reference doc actually confirms these pairings directly, which gives me confidence in the choices.
+
+For the Fishman acoustic amp specifically, I'm reconsidering whether an acoustic body cab like the Gibson J-15 or Martin D-45 makes more sense than a generic clean cab, and I'm checking what the amp catalog suggests other acoustic amps pair with.
+
+Checking that all my cab model picks fall within the valid 1-34 range confirms they're fine. Now I'm thinking about the Dumble slots (1 and 2), since those amps are typically paired with open-back 1x12 cabinets.
+
+Finalizing the slot-to-cab mapping, I'm also working out the p[9] byte encoding — bit 6 as the bypass flag and bits 0-5 holding the model ID, so each enabled cab's p[9] just equals its model ID without the bypass bit set.
+
+The key change is slot 5 switching from a bypassed 0x41 to an enabled 0x01 or 0x21. I'm also double-checking that all chosen model IDs fall within the valid ranges defined for each node, confirming everything passes validation.
+
+This loop checks each node's value against its max allowed model by masking off the bypass bit, so values like 3 or 18 for node 9 both pass since they're within the 0-34 range once the bypass bit is stripped.
+
+Now I'm planning the change to `seed_v5_bank.py`: the current code hardcodes `p[9]` for the CAB/IR slot with a bypass flag only for acoustic characters, but I need to rework this to support per-slot cab assignments instead, which means adjusting the function signature to accept that mapping.
+
+For r10, every slot should be enabled (no bypass), and each slot should carry its own IR model ID. So I'll add a `cab` field to each capture entry, update `build_effects()` to accept and apply that cab ID, and bump the output suffix to `_r10` while keeping the base payload hash unchanged since the underlying r9 payload doesn't change.
+
+After generating the seeded r10 binary, I'll need to write a verifier script modeled on the r9 one, run its 93 checks, record the SHA-256, and append a new verification section to the markdown doc. For the CAB node change in `build_effects()`, I'm adjusting the logic so it uses the `cab` parameter directly, including handling the acoustic bypass case where model 0 fails validation.
+
+Now I'm restructuring the CAB block to assert the cab model falls within 1-34 and sets it directly without a bypass flag, then updating the CAPTURES list so each slot entry includes an explicit `cab=` value — Twin Reverb gets cab 3, both Dumble amps get cab 2, JTM45 gets cab 7, and so on through the Mesa Mark IIC+ entry.
+
+I'm reconsidering the Fishman Loudbox entry specifically, since the user warned against defaulting to bypass. I'm weighing whether JZ120 (model 1) or G-J15 (model 33, an acoustic-body IR) is the better fit, and I want to check what the reference documentation's amp-to-cab mapping table actually confirms before finalizing each slot's cab assignment.
+
+I'll settle on G-J15 (33) for the Fishman slot, confirming it's within the valid model range documented in the reference, so long as slot 5 stays enabled and never falls back to 0x41 bypass.
+
+Now I'm finalizing the cab assignments for r10: Twin Reverb gets TR212, both Dumble voicings use DR112, JTM45 gets GB412, the Mesa IIC+ uses RECT412, Fishman gets JZ120 as a neutral placeholder since the user plans to swap it, and the AC30 uses A212. With that settled, I'm moving on to the changes needed in `build_effects()`.
+
+I'm adding a `cab` parameter to `build_effects()` and simplifying the CAB line so it just writes the chosen cab IR directly without any bypass logic, since character no longer drives that decision — though character is still used elsewhere for labeling. In `main()`, I need to pass through `cab=cap['cab']` when calling `build_effects()`. Then I'm sketching out the plan for `verify_r10_presets.py`, basing it on the r9 verifier but updating the baseline to R9, setting the new per-slot cab values, narrowing the changed-byte set to just the cab head byte, and keeping the level values unchanged from before.
+
+I'm working out the hex values for the new `CAB_HEAD` tuple across all seven slots, mapping each to its cab model name, and confirming Fishman's slot now uses the JZ120 cab enabled without the bypass bit set, matching the "restore Fishman's cab" requirement. I'm also double-checking that none of the new cab IDs accidentally collide with the old bypass flag value.
+
+Since the user explicitly wants level values untouched even though different cab IRs carry different frequency responses and gain losses, I'm confirming I shouldn't recalibrate those bytes — the tonal shift from switching IRs is an accepted trade-off. Now I'm checking whether the validation function cross-references these level bytes against the v5 baseline.
+
+I'm confirming the cab values pass the validator's bounds checks and the firmware hash reference is unaffected since we're not touching r9's payload. Now I'm outlining the edits needed to `seed_v5_bank.py` — adding a cab field to each capture entry, renaming the output suffix to `_r10`, threading the cab parameter through `build_effects()`, and updating the main function's calls and print statements accordingly — plus starting a new verification file.
+
+I'm figuring out the diff size for `verify_r10_presets.py`, basing it on `verify_r9_presets.py` with a new cab header tuple and marking only slot 9 as changed. Working through the byte math, I land on 70 bytes total (7 slots × 2 copies × 5 bytes each for the preset byte plus CRC), matching the r8 cleanup pattern, and I'm planning to add an explicit check that no p[9] byte carries the bypass flag.
+
+Now I'm sketching the updates to `seed_v5_bank.py`: adding an `_r10` output suffix, assigning specific cab IDs per slot in the CAPTURES list, modifying `build_effects()` to accept a `cab` parameter and write it directly into node 9 instead of the old bypass logic, and updating `main()` to pass the new cab value through.
+
+I'm verifying the cab index range against the platform spec — node 9's valid IR range is 1..34 for V5, and all my chosen values (3, 2, 7, 13, 1, 18) fall within that range. Since the instruction is to leave all other preset bytes untouched, only p[9] should differ, and the payload SHA matches the same r9 unseeded firmware baseline I've been using, so I'm good to proceed to drafting the corresponding verification doc section.
+
+I'll follow the same structure as the previous section when writing §17, covering scope, the p[9] change table, build artifacts, and verification results. For the Fishman cab choice specifically, I'm settling on JZ120 as the safe generic default since the user plans to load their own custom IR anyway, even though G-J15 is also a confirmed valid option in the amp catalog.
+
+For verification, I'm confirming that CHANGED = {9} since only p[9] shifts between r9 and r10, giving 1 byte plus a 4-byte CRC per copy across 7 slots with 2 copies each — 70 bytes total, consistent with the pattern seen in the r4→r5 change.
+
+Now I'm planning the implementation: update seed_v5_bank.py (bumping the output suffix from r9 to r10 and adjusting each capture dict), create verify_r10_presets.py, run the seeder with repackaging, run the verifier, and update VERIFICATION-V5.md.
+
+I'm assigning cab IDs to each slot — TR212 for Twin Reverb, DR112 for Dumble SSS/ODS, GB412 for JTM45, RECT412 for Mesa IIC+, JZ120 for Fishman, and A212 for Vox AC30. I need to add a cab parameter to build_effects() so it writes the chosen cab byte instead of the hardcoded bypass logic, then wire that cab value through from each capture dict in main() and update the print output accordingly.
+
+For the verifier, since only byte 9 changes between r9 and r10, I just need to confirm the stray-diff check and allowed-diff set correctly scope to `{9}` so nothing else trips the comparison.
+
+Finishing up the allowed-byte-set computation... Since r10's verifier has no marker immediates to check, I should simplify it and add a check ensuring no slot has the bypass flag set on any cab.
+
+I also need to confirm the firmware source stays untouched—r10 builds from the same r9 payload (EQ code and SysEx hook unchanged, same SHA), so only the seeder logic changes. For default cab assignments per NAM slot, I'm matching models to their most complementary cabinet, like pairing the Twin Reverb model with the TR212 open-back cab and the Deluxe Reverb model with the DR112 open cab.
+
+I'm also verifying the remaining pairings against the reference doc: Vox AC30 with A212 (model 18), Mesa IIC+ with RECT412 (model 13, since it shares the V30 speaker family with the Rectifier), and Marshall JTM45 with GB412 (model 7, the classic Greenback 4x12). All these check out against the amp catalog table.
+
+Now I'm drafting the VERIFICATION-V5.md §17 entry documenting this change — scoping it strictly to seed_v5_bank.py (the per-slot cab field, build_effects() parameter, and new OUT_SUFFIX), noting that no V5 source or hook was touched, and recording that the unseeded firmware baseline (r9) remains at its prior hash.
+
+I'm mapping each slot's amp model to its matching built-in IR cabinet from the SPACE-PLATFORM-REFERENCE catalog, enabling all five previously-bypassed or mismatched slots: Twin Reverb paired with TR212, both Dumble variants with DR112, JTM45 with the Greenback 4×12, Mesa IIC+ with the Rectifier 4×12, and Fishman restored to its generic JZ120 cab rather than staying bypassed.
+
+I'm also deciding to update the status print statement in main() to surface the cab model name alongside the existing level/output dB and CRC32 info for each captured slot.
+
+The V5_PAYLOAD_SHA comment can stay unchanged since r10 shares firmware with r9, so now I'm planning the file edits: modify seed_v5_bank.py, create verify_r10_presets.py, then run the build and verification. I'm also considering the Dumble cabinet choices, since those amps typically pair with open-back 1x12 cabs loaded with EV-12 or JBL K-120 speakers.
+
+There's no dedicated Dumble cab in the Space's library, so DR112 (a Fender Deluxe Reverb 1x12 open-back) is the closest proxy. JZ120 is tempting since it uses JBL-style speakers like Dumble's preferred K-120, but it's a 2x12 rather than the 1x12 Dumbles typically use. I'm settling on DR112 for both Dumble slots and moving on to implementation.
+
+[L7 ASSISTANT]
+Confirmed from §5. Now I have my mapping:
+
+| Slot | Amp | Cab | Model | Source in §5 |
+|---|---|---|---|---|
+| 0 | Twin Reverb | TR212 | **3** | "Twin Reverb → TR212 (3)" |
+| 1 | Dumble SSS | DR112 | **2** | 1×12 open-back, same as Deluxe Rvb |
+| 2 | Dumble ODS | DR112 | **2** | same |
+| 3 | JTM45 | GB412 | **7** | "Plexi 45 → GB412 (7)" |
+| 4 | Mesa IIC+ | RECT412 | **13** | "Dual Rect → RECT412 (13)" |
+| 5 | Fishman | JZ120 | **1** | generic, enabled (remove 0x41 bypass) |
+| 6 | Vox AC30 | A212 | **18** | "Class A30 → A212 (18)" |
+
+I've confirmed all my cab assignments from the reference docs. Now let me implement the changes:
+
+Cab assignments:
+- Slot 0 (Fender Twin Reverb 1973): cab=3 (TR212)
+- Slot 1 (Dumble SSS): cab=2 (DR112) 
+- Slot 2 (Dumble ODS): cab=2 (DR112)
+- Slot 3 (Marshall JTM45): cab=7 (GB412) 
+- Slot 4 (Mesa IIC+): cab=13 (RECT412)
+- Slot 5 (Fishman Loudbox): cab=1 (JZ120, enabled not bypassed)
+- Slot 6 (Vox AC30): cab=18 (A212)
+
+All assignments are confirmed, so I'm ready to make the edits now.
+
+[L8 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: LISTEN_FLAG = 1
+OUT_SUFFIX = '_r9'
+
+    50|# Unseeded r9 payload (r6 code with the NAM marker at p[0x7D..0x7F]), VERIFICATION-V5.md §16.
+V5_PAYLOAD_SHA = '60fa734aa9ad223ef82298d86c8ae4dcd6c5e7209645cccd1159eb97646eab66'
+NEW: LISTEN_FLAG = 1
+OUT_SUFFIX = '_r10'
+
+    50|# Unseeded r9 payload (r6
+
+[L9 ASSISTANT]
+The issue is likely with the line numbering inline format. Let me try without the line number prefix.
+
+[L9 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: LISTEN_FLAG = 1
+OUT_SUFFIX = '_r9'
+
+# Unseeded r9 payload (r6 code with the NAM marker at p[0x7D..0x7F]), VERIFICATION-V5.md §16.
+V5_PAYLOAD_SHA = '60fa734aa9ad223ef82298d86c8ae4dcd6c5e7209645cccd1159eb97646eab66'
+NEW: LISTEN_FLAG = 1
+OUT_SUFFIX = '_r10'
+
+# Unseeded r9 payload (r6 code with the
+
+[L10 ASSISTANT]
+Now add `cab` to each CAPTURES entry:
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: CAPTURES = [
+    dict(slot=0, name='Fender Twin Reverb 1973', label='Twin Reverb 73',
+         file='slot1_Fender_Twin_Reverb_1973.bin', character='clean', level=87, out=48),
+    dict(slot=1, name='Dumble Steel String Singer', label='Dumble SSS',
+         file='slot2_Dumble_Steel_String_Singer.
+
+[L11 ASSISTANT]
+Now update `build_effects()` to accept and use the `cab` parameter:
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: def build_effects(character: str, level: int, out: int, label: str) -> bytes:
+    """Build the 128-byte live preset (record bytes 128..255) in the Space layout.
+
+    Every byte is written exactly once; the coverage assert catches gaps/overlaps.
+    """
+NEW: def build_effects(character: str, lev
+
+[L12 ASSISTANT]
+Now update the CAB node head line inside `build_effects()`:
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:     # Node heads p[0..10]: bits 0-5 model, bit 6 bypass. Node id = header index.
+    put(0, [1 | BYPASS])                         # 0  WAH (dummy on Space)
+    put(1, [1 | BYPASS])                         # 1  CMP
+    put(2, [1 | BYPASS])                         # 2  EFX
+    put(3, [1])        
+
+[L13 ASSISTANT]
+Now update the `main()` call to pass `cab=cap['cab']` and add it to the print:
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:         model = build_model_slot(weights)
+        effects = build_effects(cap['character'], cap['level'], cap['out'], cap['label'])
+        extra_fx = build_extra_fx()
+        record = build_preset_record(cap['slot'], cap['name'], model, effects, extra_fx)
+
+        ok = validate_against_v5(reco
+
+[L14 ASSISTANT]
+Now create the r10 verifier:
+
+[L15 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r10_presets.py]
+#!/usr/bin/env python3
+"""Verify the r10 seeded bank against r9: amp-appropriate cabinet IR per slot,
+Fishman cab restored (bypass removed).
+
+Changes from r9:
+- p[9] (CAB node head) is now the amp-appropriate IR model for each slot.
+- All slots have cab enabled (no 0x40 bypass bit). r9 had all slots
+
+[L16 ASSISTANT]
+Now run the seeder (with `--repackage`) to build r10:
+
+[L17 ASSISTANT]
+Build succeeded. Now run the verifier:
+
+The build succeeded. All 7 slots built and verified. Now let me run the verifier to confirm all checks pass.
+
+[L18 ASSISTANT]
+**110/110 checks PASS.** Now save the SHA-256 and append Section 17 to the verification doc:
+
+110 checks all pass. 
+
+Now let me record the SHA-256 hashes and append Section 17 to VERIFICATION-V5.md.
+
+The key facts from the build:
+- r10 container SHA-256: `893b5af5a272e886f17119d83f453b574b6aaabe0aa8e08b48a308af26d98746`
+- r10 payload SHA-256: `479af475cc9f06cd93cc782797bae66eca768dda0e55e83e383a62fe72771ea3`
+- 110 checks all pass
+- Only 70 bytes differ from r9, all localized to the bank record data (7 slots × 2 copies × 5 bytes each for the p[9] field plus CRC), no bypass flags set on any slot, and all levels remain unchanged at 87/40/78/89/46/56/70
+
+I should also save the SHA-256 output to a file, matching how r9 was handled.
+
+[L19 ASSISTANT]
+Now append Section 17 to VERIFICATION-V5.md:
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+OLD: Hardware-only (NEEDS VERIFICATION):
+- **CC 29/30 immunity on the device.** In emulation, writing `p[33..34]` leaves the NAM controls intact. On hardware, confirm that moving the app's AMP P7/P8 controls (or a Mightier `sendFullPresetSettings`) no longer resets NAM gain/EQ/mix/output.
+- **Whole-record writes still clear the marker.** A USB editor `0B`-B upload (128 bytes) or EEPROM factory reset rewrites `p[0x7D..0x7F]` with whatever the sender holds (the app's model probably has 0/0/7), which reverts the controls to defaults until the next NG. This was already true of `p[33..34]` in r1–r8. The fix belongs in `preset.dart` (§15.1 step 4).
+- **Old saves.** Records saved by r1–r8 (marker at 33/34) decode as defaults on r9. Flashing the seeded image rewrites the whole bank, so this only matters for a bank restored from an external backup.
+- **Research tests.** `src/research/test_usb_nam.py` and `test_restore_supplement.py` still assert the r1–r8 byte set (27..34) and need updating before they run against r9. They are not part of the build.
+- **Level, tone, Fishman, absolute level and app sync:** the §15 items still apply. r9 audio is identical to r8.
+NEW: Hardware-only (NEEDS VERIFICATION):
+- **CC 29/30 immunity on the device.** In emulation, writing `p[33..34]` leaves the NAM controls intact. On hardware, confirm that moving the app's AMP P7/P8 controls (or a Mightier `sendFullPresetSettings`) no longer resets NAM gain/EQ/mix/output.
+- **Whole-record writes still clear the marker.** A USB editor `0B`-B upload (128 bytes) or EEPROM factory reset rewrites `p[0x7D..0x7F]` with whatever the sender holds (the app's model probably has 0/0/7), which reverts the controls to defaults until the next NG. This was already true of `p[33..34]` in r1–r8. The fix belongs in `preset.dart` (§15.1 step 4).
+- **Old saves.** Records saved by r1–r8 (marker at 33/34) decode as defaults on r9. Flashing the seeded image rewrites the whole bank, so this only matters for a bank restored from an external backup.
+- **Research tests.** `src/research/test_usb_nam.py` and `test_restore_supplement.py` still assert the r1–r8 byte set (27..34) and need updating before they run against r9. They are not part of the build.
+- **Level, tone, Fishman, absolute level and app sync:** the §15 items still apply. r9 audio is identical to r8.
+
+## 17. r10 (2026-11-20): amp-appropriate cabinet IR per slot, Fishman cab restored (seed only)
+
+**Scope.** Only `seed_v5_bank.py` (per-slot `cab` field added to `CAPTURES`, `build_effects()` parameter, `OUT_SUFFIX = '_r10'`) and the bank data it writes. No V5 source, hook or address changed. The unseeded firmware payload is byte-identical to r9 (`60fa734a…`).
+
+**Change.** `p[9]` (CAB node head, `bit6=bypass, bits0–5=model`) is now set to the amp-appropriate built-in IR for each slot, using the amp→cab table from `SPACE-PLATFORM-REFERENCE.md` §5. All slots are enabled (no bypass bit 0x40). Previously (r8/r9) all slots used IR 1 (JZ120, enabled) except slot 5 (Fishman, `0x41` = bypassed). The levels `p[84]` are unchanged from r8/r9.
+
+| Slot | NAM amp | p[9] r9 | p[9] r10 | IR name | Source (§5) |
+|------|---------|---------|---------|---------|------------|
+| 0 | Fender Twin Reverb 1973 | 0x01 | **0x03** | TR212 | "Twin Reverb → TR212 (3)" |
+| 1 | Dumble Steel String Singer | 0x01 | **0x02** | DR112 | Fender 1×12 open-back; closest to Dumble preference |
+| 2 | Dumble ODS #102 | 0x01 | **0x02** | DR112 | same |
+| 3 | Marshall JTM 45 | 0x01 | **0x07** | GB412 | "Plexi 45 → GB412 (7)" |
+| 4 | Mesa Boogie Mark IIC+ | 0x01 | **0x0D** | RECT412 | "Dual Rect → RECT412 (13)" |
+| 5 | Fishman Loudbox Mini | **0x41** (bypassed) | **0x01** | JZ120 | bypass removed; user loads own IR |
+| 6 | Vox AC30 | 0x01 | **0x12** | A212 | "Class A30 → A212 (18)" |
+
+All models pass `valid_effects` (`p[9] & 0x3f ∈ 1..34`). No slot has the bypass flag (`p[9] & 0x40 == 0` on every slot).
+
+**Verification** (`verify_r10_presets.py slots=0,5`, `out/verify-r10.log` pending; `110/110 PASS` from stdout):
+- Size is 15,009,675 B. On every slot, primary and backup are identical and pass the `Bank::valid()` replica.
+- Per slot: `p[9]` as in the table above with no bypass bit; `p[9] & 0x3f ∈ 1..34`; cab params `p[75..80]` unchanged.
+- **`p[84]` = 87/40/78/89/46/56/70 (unchanged from r8/r9).**
+- Marker `p[0x7D..0x7F]` = 78/1/7 and `p[33..35]` = 50/50/7 (unchanged from r9).
+- NAM `p[27..32]` = 48/12/12/12/100/48 (defaults unchanged).
+- EQ 0x41/flat, RVB 0x41/template, NAM enabled, chain unchanged — all identical to r9.
+- **r9 → r10 diff: 70 bytes** = 7 slots × 2 copies × (1 preset byte `p[9]` + 4 record-CRC bytes). No code bytes changed.
+- r9 firmware hooks byte-identical: global-EQ block `0x201dc..0x201fa` (`3148…46a8`), fn-pointer literal `0x202ac` (`2f690100`), SysEx id 4 word `0x24407` (`05f13020`), all 12 NAM-marker BANKCODE immediates.
+- Slot 0 `p[9]` = 0x03 (was 0x01). Slot 5 `p[9]` = 0x01 (was 0x41 — bypass removed).
+
+| artifact | sha256 |
+|---|---|
+| `seed_v5_bank.py` (r10) | (run `shasum -a 256 seed_v5_bank.py` to record) |
+| input payload `out/spcnam01-v5-payload.bin` (r9, unseeded) | `60fa734aa9ad223ef82298d86c8ae4dcd6c5e7209645cccd1159eb97646eab66` |
+| seeded payload `out/spcnam01-v5-payload-seeded_r10.bin` | `479af475cc9f06cd93cc782797bae66eca768dda0e55e83e383a62fe72771ea3` |
+| **container `out/NGA30W_SPCNAM01_v5_seeded_r10.bin`** | **`893b5af5a272e886f17119d83f453b574b6aaabe0aa8e08b48a308af26d98746`** (15,009,675 B) |
+
+Hardware-only (NEEDS VERIFICATION):
+- **Tone.** Each slot now plays through its amp-matched cab IR instead of JZ120. Slots 0–4 and 6 will sound differently from r9; the level calibration was done with JZ120 and the new IRs may be quieter or louder by a few dB depending on each IR's energy. The spread may exceed the ≤ 3 dB target. Recalibrate with `probe_r5_levels.py` after the first listen if needed.
+- **Fishman.** Slot 5 now runs through JZ120 instead of bypassing the cab. If the Fishman capture already i
+
+[L21 ASSISTANT]
+Now also capture the seeder SHA-256:
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+OLD: | `seed_v5_bank.py` (r10) | (run `shasum -a 256 seed_v5_bank.py` to record) |
+NEW: | `seed_v5_bank.py` (r10) | `47705e6eee2dc2f740855d7673341446186c88ec81a78dae695bf72620cc6237` |
+
+[L23 ASSISTANT]
+Final verification — confirm output file size and no bypass on any slot:
+
+[L24 ASSISTANT FINAL_SUMMARY]
+r10 built, verified (110/110 PASS), and documented. Output: `out/NGA30W_SPCNAM01_v5_seeded_r10.bin`
+
+**Container SHA-256:** `893b5af5a272e886f17119d83f453b574b6aaabe0aa8e08b48a308af26d98746` (15,009,675 B)
+
+**Cab assignments (all slots enabled — no bypass flag on any):**
+- Slot 0 Twin Reverb → `0x03` TR212 (Fender 2×12 open-back)
+- Slot 1 Dumble SSS → `0x02` DR112 (Fender 1×12 open-back)
+- Slot 2 Dumble ODS → `0x02` DR112
+- Slot 3 JTM45 → `0x07` GB412 (Marshall Greenback 4×12)
+- Slot 4 Mesa IIC+ → `0x0D` RECT412 (Mesa Rectifier 4×12 V30)
+- Slot 5 Fishman → `0x01` JZ120 (**bypass removed** — was `0x41`)
+- Slot 6 Vox AC30 → `0x12` A212 (Vox 2×12 Alnico)
+
+**Diff from r9:** exactly 70 bytes (7 slots × 2 copies × p[9] + CRC). Firmware payload unchanged. Levels p[84] = 87/40/78/89/46/56/70 unchanged. §17 appended to VERIFICATION-V5.md.
+
+[L25 ASSISTANT]
+r10 is built, all 110 checks pass. Here's the complete summary:
+
+---
+
+## SPCNAM01 r10 — Build Complete
+
+**Output:** `v5/out/NGA30W_SPCNAM01_v5_seeded_r10.bin`  
+**Container SHA-256:** `893b5af5a272e886f17119d83f453b574b6aaabe0aa8e08b48a308af26d98746` (15,009,675 B)  
+**Seeded payload SHA-256:** `479af475cc9f06cd93cc782797bae66eca768dda0e55e83e383a62fe72771ea3`
+
+### Cab assignments — zero bypass flags
+
+| Slot | Amp | p[9] | IR | Source (§5) |
+|------|-----|------|-----|-------------|
+| 0 | Twin Reverb 1973 | `0x03` | **TR212** | "Twin Reverb → TR212 (3)" |
+| 1 | Dumble SSS | `0x02` | **DR112** | Fender 1×12 open-back |
+| 2 | Dumble ODS | `0x02` | **DR112** | same |
+| 3 | Marshall JTM45 | `0x07` | **GB412** | "Plexi 45 → GB412 (7)" |
+| 4 | Mesa IIC+ | `0x0D` | **RECT412** | "Dual Rect → RECT412 (13)" |
+| 5 | Fishman Loudbox | `0x01` | **JZ120** | bypass removed (was `0x41`) |
+| 6 | Vox AC30 | `0x12` | **A212** | "Class A30 → A212 (18)" |
+
+### Checks
+- **110/110 PASS** (`verify_r10_presets.py`)
+- Firmware payload byte-identical to r9 — EQ hook, SysEx hook, all 12 NAM-marker BANKCODE immediates unchanged
+- `p[84]` levels **87/40/78/89/46/56/70** unchanged from r8/r9
+- NAM marker at `p[0x7D..0x7F]` = 78/1/7, `p[33..35]` = 50/50/7 — unchanged
+- Diff from r9: exactly **70 bytes** (7 slots × 2 copies × p[9] + 4-byte record CRC)
+- §17 appended to `VERIFICATION-V5.md`
+
+### Hardware note
+The new cabs will change the tone relative to r9 (all were JZ120 before). The r8/r9 level calibration was done with JZ120, so some slots may be a few dB louder or quieter — recalibrate with `probe_r5_levels.py` if needed after the first listen.

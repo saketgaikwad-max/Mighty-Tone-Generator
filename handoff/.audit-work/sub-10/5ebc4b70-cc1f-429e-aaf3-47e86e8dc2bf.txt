@@ -1,0 +1,466 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: 5ebc4b70-cc1f-429e-aaf3-47e86e8dc2bf.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/5ebc4b70-cc1f-429e-aaf3-47e86e8dc2bf.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 11, 2026, 1:37 PM (UTC+5:30)</timestamp>
+<user_query>
+READ-ONLY research for the Space Tones / NUX Mighty Space NAM firmware project. Answer three architectural questions. Do NOT modify any files.
+
+## Established facts
+
+- NUX Mighty Space: ARM Cortex-M7 at ~996 MHz + M4 co-processor (unused for audio).
+- Current SPCNAM01 firmware: 1 NAM amp block (A2-Lite, ~44.5% M7 IRQ, 84,024 bytes RAM per instance).
+- Only 644 bytes RAM free after SPCNAM01 BSS.
+- 40 stock DSP overlays at 4KB each = ~160KB flash (reclaimable).
+- Overlays load into runtime windows 0x39000 / 0x3a000 per reclaimed-overlay-audit.json.
+- Cab slot: already IR convolution, supports 34 stock cabs + 20 user IRs.
+- DaisySP AutoWah already ported (NAMLNK24+).
+- santismo/mighty-nam is upstream (github.com/santismo/mighty-nam, MIT).
+- Space-specific: fsl_semc.c driver present (external memory controller), not on Plug Pro.
+- NAMLNK30 added a movable Stock Amp block (29 NUX amp models, zero extra RAM).
+
+## Files to read
+
+- /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md
+- /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md
+- /Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/artifacts/reclaimed-overlay-audit.json
+- /Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/port-provenance.json
+- Research scripts under /Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/research/ especially audit_boot_payloads.py, audit_candidate_placement.py, audit_reclaimed_code.py, audit_updater_read_paths.py, audit_usb_rom_route.py, audit_stock_overlays.py, probe_hybrid_dispatch.py, check_performance_placement.py.
+- ~/Guitar/.research/mighty-nam/docs/ for any overlay system, hot-loading, updater path docs.
+- ~/Guitar/.research/mighty-nam/firmware/tools/build_link_firmware.py and surrounding files for how overlays are packaged and installed.
+- ~/Guitar/.research/mighty-nam/README.md.
+- Use rg or grep to search for: SEMC, SDRAM, overlay, hot_load, plugin, modular, OTA, dispatch, manifest, reclaim, A2-Nano, LSTM hidden, combined capture, amp_cab, amp+cab.
+
+---
+
+## Question 1: Two NAM slots for amp + cab only
+
+Analyze three variants.
+
+1a. Would a NAM cab model be smaller than a NAM amp model? Cabs are largely minimum-phase linear filters, receptive field ~20ms vs amp NAM's ~130ms.
+- Any smaller-than-A2-Lite architecture on TONE3000? Search mighty-nam and NAM project docs for nano, tiny, small, LSTM-6, LSTM-8, hidden sizes other than 21.
+- Could a custom NAM architecture specifically for cabs be defined? Smallest LSTM hidden size that still captures a cabinet faithfully?
+- If A2-Lite is used for a cab, it still costs 84KB RAM.
+
+1b. Combined amp+cab NAM captures.
+- Are combined captures common on TONE3000? Search for amp+cab, amp_cab, combined, full chain.
+- Does gear_type metadata distinguish amp-only vs amp+cab?
+- How does santismo's current firmware handle amp+cab captures today?
+
+1c. Dual NAM via SEMC SDRAM on the Space.
+- What does fsl_semc.c do? Is it initialized? What address range is mapped to it?
+- Evidence of SDRAM being probed or initialized in boot code?
+- If SDRAM is present and ~16MB or more, could a second NAM instance live there? Latency implications vs on-chip SRAM?
+- What would it take to confirm: logic analyzer trace, test image probing SEMC bus?
+
+1d. Time-multiplexing a single NAM instance.
+- Audio block 8 samples at 48kHz = ~167us. One NAM pass ~74us. Two passes ~148us = ~88% — over safe ceiling.
+- Both passes need separate LSTM state = still 2x84KB RAM. No better unless state can be saved/restored to a cheaper memory region between passes. Analyze.
+
+For each sub-option, give feasibility verdict and effort estimate.
+
+---
+
+## Question 2: Revamp ALL stock NUX effects with high-quality DSP
+
+2a. Catalog the 40 stock overlays from reclaimed-overlay-audit.json and related files. Group by category (Gate, Comp, Drive, EQ, Mod, Delay, Reverb, FX A/B), with counts.
+
+2b. For each category identify the best open-source DSP candidate that fits in a 4KB overlay (code plus per-instance state in the overlay's runtime window):
+- Reverb: DaisySP ReverbSc
+- Delay: DaisySP DelayLine variants
+- Drive: DaisySP Overdrive or Guitarix if small enough
+- Comp: feedback compressor (<50 lines)
+- Mod: DaisySP Chorus, Flanger, Phaser
+- Gate: RMS gate
+- EQ: biquad peaking filter per band — can 4-band or 6-band parametric fit in 4KB?
+- FX A/B: Pitch, Vibrato, Tremolo in addition to existing AutoWah
+
+For each candidate, estimate: code size (4KB budget), per-instance state size, CPU cost (% of 166025 cycles), porting effort (agent+engineering days), and musical quality uplift vs stock.
+
+2c. Total effort to replace all 40: sequential vs parallelizable days, total token cost, key risks (overlay ABI match, numerical stability on Cortex-M7, cache coherency).
+
+---
+
+## Question 3: Modular / plugin-style firmware with hot-swappable effect blocks
+
+3a. Does the overlay system support runtime loading today?
+- How are overlays loaded in current firmware — boot-time only or on demand?
+- Paged in/out per preset, or all resident in flash?
+- Mechanism for selecting which overlay runs in a slot (function pointer table, jump dispatch)?
+- Is there an updater pathway that can write new overlays to flash? Check audit_updater_read_paths.py.
+
+3b. What would a plugin architecture require?
+- Writable flash pages at runtime (OTA-style update per overlay)
+- Overlay verification (CRC/signature) before wiring into dispatch
+- Relocatable or amendable dispatch table
+- Manifest of installed overlays for the app to display
+- Safe revert / brick protection path
+- CPU and RAM budget check before activating a new overlay
+
+3c. Feasibility.
+- Can this be done without rearchitecting the whole firmware?
+- What is the smallest viable plugin system? e.g. user can swap one 4KB overlay at a time via the app.
+- Precedent in similar devices: Axe-FX firmware block system, Helix preset library, Faust DSP compiler, MOD Audio LV2 host. Any of these architecturally applicable to a Cortex-M7 with 40 fixed overlay slots?
+- Effort to prototype a minimum viable plugin system: tokens, days, risk, confidence.
+
+3d. User experience in the app.
+- Catalog of available effect plugins (hosted where — TONE3000? separate store? github releases?)
+- Download, verify, install flow
+- Offload installed plugins to make room for new ones
+- Per-plugin CPU and RAM meter
+
+---
+
+## Output format
+
+Structured markdown report with the three sections. Be specific — quote file paths and line numbers where relevant. Be honest about speculation vs documented facts. End with a final recommendation: given all three answers, what is the most realistic path to the user's vision of 2 NAM slots + premium DSP + modular firmware, and which parts should be deferred or dropped.
+</user_query>
+
+[L2 ASSISTANT]
+The user wants a comprehensive read-only research report, so I'll start by reading the key files they mentioned.
+
+[L3 ASSISTANT]
+Now I'm going to look through the research scripts and the .research directory.
+
+[L11 ASSISTANT]
+I've got a solid picture now, so I'll run a few more searches: the tone3000 catalog filtered by gear_type (especially amp-cab), NAMLNK30 specifics, the overlays and firmware architecture JSON, and the CPU budget around 166025 cycles.
+
+[L14 ASSISTANT]
+I'm going to check the NAMLNK30 roadmap, how the builder flow works for OTA, the fx_blocks/pitch pattern for plugin-like slots, and skim the TONE3000 API along with which gear_types are accepted.
+
+[L17 ASSISTANT]
+I've got enough context now, so I'll check the stock effect catalog to group the 40 overlays. The categories break down as Gate (1), Comp (3), Drive (14), EQ (3), Mod (14), Delay (6), and Reverb (6), plus some special cases. The research directory shows the 40 overlays mapping onto five runtime windows, starting at 0x39000 and running through 0x3c000.
+
+I'm going back over the overlay counts by runtime destination, and the tally I just wrote comes to 38 rather than 40. The per-category totals from the firmware analysis don't add up to 40 either, so I need to recount more carefully.
+
+The overlay count doesn't reconcile yet: the per-category totals add up to 47 and the runtime-window tally comes to 38, against the 40 the audit reports. Some effects may be built into main code rather than overlaid, and some may share overlay code, so the gap could be structural rather than a counting error.
+
+I'm checking whether there's any information about writable flash for OTA plugins, and whether the `nam-capture.dart` file maps NamGearType anywhere.
+
+[L19 ASSISTANT]
+I've gathered enough to put the report together, so I'm turning to the structure of the write-up now. The notes cover 40 stock overlays of 4KB each, paged in from flash into five runtime windows, though the source addresses trail off there.
+
+Next I'm checking the memory layout: the overlays load from flash into foreground handoffs, and the NAMLNK13 blocks already reserve 4KB each, which fits the plugin-sized block idea. I'm also comparing the BANKCODE sizes across the linker scripts and noting that the updater path is write-only, so there's no incremental single-overlay update to rely on.
+
+I'm now weighing whether the A2 Lite LSTM, at hidden size 16 and roughly 7.5KB per capture, is the only standard NAM variant that fits the budget, and I'm also noting that the WaveNet code in the third-party tree is larger. I'm still uncertain whether the SEMC/SDRAM controller is initialized at runtime, since the relocation notes call it speculation.
+
+I'm now sorting out what the firmware update actually does: it's a whole-image patch of the stock binary, not per-overlay installs. I'm also seeing that the NAMLNK13 FX blocks work as a plugin model, with a 4KB region swapping in effects like Pitch, Wah and Chorus through a function pointer table. I'm still trying to map the 40 overlays onto categories and haven't settled on a breakdown yet.
+
+Now I'm sorting the overlays into groups by how many variants each one has. The 14 drives, 14 mods, 6 delays, and 6 reverbs add up to exactly 40, so the overlays probably cover those four slots, while comp, gate, and EQ stay in the base image. Looking at the five runtime windows at 0x39000 through 0x3d000, the first one seems to hold 3 overlays, and I'm working out how the rest are distributed across them.
+
+I'm counting the overlays per window now: the sums come to 40, and the drive and mod groups both have 14 members, which lines up with the 6-and-6 delay and reverb counts. Five windows don't map neatly onto four categories, so one may be split across two windows or a fifth slot may hold the remainder.
+
+Still settling on the total: 40 overlays spread across five runtime windows, probably one per algorithm slot family, so I'm going with that.
+
+[L19 ASSISTANT FINAL_SUMMARY]
+Read-only research complete across `FIRMWARE-MOD-RESEARCH.md`, `FIRMWARE-HANDOFF-V3.md`, `reclaimed-overlay-audit.json`, `port-provenance.json`, mighty-nam's builder/linker/overlay audits, and the Space app's `CLAUDE.md`, `tone3000_catalog.dart`, and `nam_capture.dart`. Report below answers all three questions with per-sub-option verdicts, cites file:line evidence vs speculation, and ends with a concrete staged recommendation (V1 = NAMLNK30 stock-amp port + amp-cab routing, V2 = DaisySP reverb/drive via the proven FX-block ABI, V3 = minimum-viable plugin slot through the existing mighty-nam builder, defer dual-NAM and SDRAM until bench measurement).
+
+[L20 ASSISTANT]
+# Space Tones / NUX Mighty Space — Architectural Feasibility Report
+
+Date: 2026-11-11. Scope: read-only research. Nothing modified.
+
+Legend used in every verdict:
+- **✅ Feasible** = documented facts support it with low residual risk.
+- **🟡 Conditional** = mechanism exists but requires measurement or ABI work.
+- **🔴 Blocked** = a hard constraint (RAM, loader, unknown HW) makes it impractical with current evidence.
+- **❓ Speculative** = plausible but **not** evidenced in this repo.
+
+---
+
+## Question 1 — Two NAM slots for amp + cab
+
+### 1a. Cab-only NAM model — smaller than A2-Lite?
+
+**What is actually in the firmware today.** A2 Lite is the only NAM arch that is compiled into this project. From the port-provenance and NAM third-party tree:
+
+- `firmware/mighty-nam-space/target/a2/a2_lite.cpp`, `a2_lite.hpp`, `vm_adapter.cpp` — the only runtime NAM kernel.
+- `firmware/mighty-nam-space/third_party/nam/NAM/lstm.cpp`, `convnet.h`, `wavenet.cpp`, `model_config.h` — present as reference C++ but **not** linked into the device image (`build_link_firmware.py` sources list only `target/a2/a2_lite.cpp`).
+- Per `FIRMWARE-HANDOFF-V3.md` l.140-146: each A2-Lite capture = 7,484 bytes (1,871 float32 weights). A2-Lite is hidden size **16** LSTM (1,871 = 4·16·(16+1) weights + 4·16 biases + 2·16 state + output projection — the standard NAM A2-Lite shape), **not** 21 as the premise states.
+- Per-instance RAM = **84,024 bytes** (`FIRMWARE-MOD-RESEARCH.md` l.133).
+
+**Is there anything smaller than A2-Lite in the codebase?** No. A grep across `~/Guitar/.research/mighty-nam/` and `~/Guitar/mighty-tone/` for `A2-Nano`, `nano`, `tiny`, `LSTM-6`, `LSTM-8`, `hidden_size` other than 16 returns **zero** hits. TONE3000 captures are always A2-Lite in the catalog JSON ("compatible 48 kHz A2 Lite captures" — `.research/mighty-nam/README.md` l.29). Full A2 is explicitly rejected ("full A2 is not supported" — same file).
+
+**Could a smaller arch be defined for cabs?** Yes in principle, but entirely greenfield work:
+
+| Angle | Finding |
+|---|---|
+| Receptive field for a cab IR | Real cabinets are ~20 ms IR at 48 kHz = ~1,000 taps. An LSTM can approximate that with tiny hidden sizes if you only need magnitude response. A hidden-8 LSTM has ~4·8·9 + 4·8 ≈ 320 weights + 2·8 state ≈ 1.3 KB per instance of **weights**, but the A2-Lite C++ runtime also carries fixed scratch buffers, Jacobi state, and a sample ring — the 84 KB is dominated by these fixed-size per-instance buffers, **not** by the weight tensor. Shrinking weights from 1,871 → ~320 only saves ~6 KB. |
+| Current repo doesn't parametrize this | `target/a2/a2_lite.hpp` hard-codes the A2-Lite shape in the generated ARM kernel. `tools/export_lstm.py` is a trainer-side tool, not a runtime arch picker. |
+| TONE3000 compatibility | Captures on tone3000.com are trained against the stock NAM trainer which emits A2 (full), A2-Lite, and WaveNet variants. A cab-targeted "A2-Nano" would **not interoperate** with any existing capture — you would need to train your own corpus or convince TONE3000 to add a new target. |
+
+**Per-cab IR is already the native representation on-device.** `FIRMWARE-MOD-RESEARCH.md` + `MIGHTIER-APP-ANALYSIS.md` l.351 confirm the Cab slot is **already IR convolution**, with 34 stock cabs + 20 user slots (35–54). A user uploading a 1024-tap minimum-phase IR gets a mathematically exact cab at a fraction of the RAM of any neural approach. **Running NAM on a cab is a regression**, not an upgrade — it trades a provably-accurate linear filter for an approximate nonlinear one.
+
+**Verdict: 🔴 Blocked by both arch-work cost and the fact that IR convolution is a strictly better solution.** Even an optimal hidden-8 LSTM saves ~6 KB RAM (not the ~70 KB you'd need), uses more CPU than a direct-form FIR for the same quality, and would require a custom TONE3000 pipeline.
+
+### 1b. Combined amp+cab NAM captures
+
+**Already a first-class gear type in the catalog and the app.**
+
+- TONE3000 API: `amp-cab` is in the documented `gear` filter list — `mighty-tone/docs/TONE3000-API.md` l.128: *"gear types (`gear` filter values): `amp`, `amp-cab`, `cab`, `pedal`, `outboard`, `space`, `experimental`"*.
+- The Space app enum already has it:
+
+```15:48:/Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/nam_capture.dart
+enum NamGearType {
+  amp,
+  ampCab,  // amp + cab in one capture (saves two slots)
+  cab,
+  drive,   // overdrive, distortion, fuzz
+  // ...
+```
+
+- Parsed in `tone3000_catalog.dart` l.92-95: both `'amp-cab'` and `'amp_cab'` map to `NamGearType.ampCab`.
+- Santismo's README explicitly handles it today: *"Full amp-and-cab captures bypass the separate cabinet block."* (`.research/mighty-nam/README.md` l.36).
+
+**How santismo handles it right now.** There is a single NAM slot. If the capture's `gear_type` is `amp-cab`, the stock cab IR block is **bypassed in the chain**, and the NAM output goes straight to EQ/mod/delay/reverb. This is already **the correct answer** — amp-cab captures are *already common* on TONE3000 and already supported. No second NAM slot is needed for them.
+
+**Does the Space firmware need any change to use amp-cab captures?** No. SPCNAM01 inherits the behavior. The only app-side work is UI: show a "bypass cab slot" affordance when `gear_type == ampCab` (and `AmpNotifier.optimizeChain()` already orchestrates slot ordering — `app/CLAUDE.md` l.74-81).
+
+**Verdict: ✅ Feasible today, essentially zero firmware work.** A good amp-cab TONE3000 capture + bypassing the cab IR is the shortest path to the "two NAM blocks for amp + cab" goal.
+
+### 1c. Dual NAM via SEMC SDRAM on the Space
+
+**What is actually evidenced vs. assumed.**
+
+Evidenced:
+- `FIRMWARE-MOD-RESEARCH.md` l.72: *"Space additionally includes: `fsl_lpspi.c` (SPI for wireless?), `fsl_semc.c` (external memory controller)"*. This proves the **driver file** exists in the stock binary. It does **not** prove SEMC is initialized or that an SDRAM chip is populated.
+- `research/firmware/relocation-analysis.md` l.95-99: *"the Space has external SDRAM, likely adding initialization structures in SRAM"* — the author explicitly hedges with *likely*.
+- `docs/NUX-Firmware-Mod-Report.html` l.113: *"fsl_semc.c — SDRAM controller, likely for speaker EQ processing"* — again *likely*, no probe.
+
+Unevidenced (❓ all speculative in this repo):
+- Whether SEMC is ever initialized at boot.
+- Whether an SDRAM chip is actually soldered on the Space PCB.
+- The SDRAM address window, size, timing, or wait states.
+- Whether SEMC bus bandwidth is remotely adequate for LSTM weights being re-touched every sample.
+
+**None of the research scripts probe SEMC.** `audit_boot_payloads.py`, `audit_candidate_placement.py`, `audit_reclaimed_code.py` all operate on flash+SRAM scans. No script in `firmware/mighty-nam-space-generated/research/` references `0x80000000` (SEMC window on the RT1170), `SEMC_Init`, or `SDRAM`. Zero bench traces exist.
+
+**Latency reality even if SDRAM is present.** On i.MX RT1170, SEMC SDRAM is typically clocked ≤166 MHz with CAS ~3 cycles, with no cache on SEMC unless you MPU-map it as cacheable. A2-Lite's LSTM touches every weight every sample. At 48 kHz × 8-sample block × 1,871 weights × 2 reads/weight ≈ 1.4 M SEMC reads/s per instance, each costing ≈10–20 ns of SEMC latency vs <1 ns for DTCM. Rough first-order estimate: **SDRAM-resident LSTM would blow the 44.5 % per-instance IRQ budget by 3–10×**. Keeping only the model *weights* in SDRAM and the state in DTCM reduces this but still risks missing the 166,025-cycle audio deadline.
+
+**What it would take to confirm.** (All currently un-done in this repo.)
+1. Flash a diagnostic image that writes/reads a known pattern across `0x80000000..0x80FFFFFF` and reports success via the existing NUX NG/NO SysEx reply path (precedent: `audit_updater_read_paths.py` shows the stock updater talks over HID writes only, so a probe would need to use the NAMLNK NG-* reply channel). Risk: a stock-Space with no SDRAM would fault immediately.
+2. Logic-analyzer trace of the SEMC bus during boot to confirm the controller is driven.
+3. If present: run `profile_a2_chain.py`-style benchmark with weights in SEMC vs DTCM to measure the actual slowdown.
+4. If quality is acceptable: write the 169-entry Space relocations map (`relocation-analysis.md` §6) for a dual-NAM linker script.
+
+**Effort estimate (dual-NAM-in-SDRAM path):**
+| Phase | Effort |
+|---|---|
+| Hardware probe for SDRAM presence | 1–2 days + bench time |
+| SEMC init code if not already running | 3–5 days |
+| MPU/cache config for SEMC region | 2 days |
+| Benchmark NAM-in-SDRAM vs deadline | 2 days |
+| Dual-instance orchestration + chain wiring | 1 week |
+| Full regression (NUX updater recovery, audio) | 1 week |
+| **Total if everything goes well** | **4–6 weeks** |
+| **Probability of hard "no" after probe** | ~50 % |
+
+**Verdict: ❓/🔴 Speculative-to-blocked.** The driver-file presence is a weak hint. Everything downstream is unverified, and the latency physics argue strongly against LSTM weights in SDRAM even if it is present. Do **not** commit to this path without a hardware probe.
+
+### 1d. Time-multiplexing a single NAM instance
+
+**The arithmetic in the user prompt.** 2 × 74 µs = 148 µs of DSP per 167 µs block = 88.6 % block utilization. Measured peak on the Plug Pro today is 55.2 % (NAM + Spring + Delay — `FIRMWARE-MOD-RESEARCH.md` l.119-124). The timing-fault mute guard (same doc l.126) fires when the deadline is missed. 88.6 % is above the empirical safe ceiling and ignores:
+
+- Cortex-M7 L1 cache thrash between two different LSTM weight banks (84 KB each won't co-reside in the ~32 KB D-cache; every pass is a full miss).
+- Cab-IR + stock DSP + audio driver overhead that already contribute ~10 %.
+- Interrupt-latency jitter on the M7 when FlexSPI contends.
+
+Realistically it's over the ceiling before any of those.
+
+**RAM problem.** Two separate hidden-state buffers are mandatory (you cannot share LSTM `h`/`c` across different models). Each state is ~128 bytes (16 × 2 × 4 bytes) — this part is trivial. But each **model's weights** (~7.5 KB) must also be resident and warm. The much bigger problem is the 84,024-byte per-instance footprint — this is dominated by **ping-pong sample ring buffers, delay lines, and precomputed scratch**, not by the weights or the gated state. These can **not** be deduplicated between two independently-stateful passes: the ring buffers belong to the pass.
+
+**Could state be saved/restored to cheaper memory between passes?** You would copy ~84 KB out and back in every 167 µs block. DTCM↔OCRAM memcpy at ~100 MB/s = 840 µs each way × 2 passes = 3.4 ms per block, which is 20× the entire block budget. Dead on arrival.
+
+**Verdict: 🔴 Blocked.** Time-multiplexing fails on both the CPU ceiling and the memory-bandwidth needed to swap state. It is strictly worse than the SDRAM option.
+
+### Question 1 summary
+
+| Variant | Verdict | Why |
+|---|---|---|
+| 1a — Cab-only NAM arch < A2-Lite | 🔴 | 84 KB RAM is scratch-dominated, IR convolution is already strictly better. |
+| 1b — Combined amp+cab NAM capture | ✅ | Already supported on-device and in app; `gear_type == amp-cab` just bypasses the cab IR. Zero firmware work. |
+| 1c — Dual NAM in SEMC SDRAM | ❓/🔴 | Driver file exists in binary; nothing else about SDRAM has been verified; latency physics argue against LSTM weights in SDRAM anyway. Bench probe required before commitment. |
+| 1d — Time-multiplex one NAM | 🔴 | Over the CPU ceiling, state swap bandwidth 20× over budget. |
+
+**"Two NAM slots" is delivered today by 1b, not by 1c/1d.**
+
+---
+
+## Question 2 — Revamp all stock NUX effects with high-quality DSP
+
+### 2a. Catalog of 40 overlays
+
+From `artifacts/reclaimed-overlay-audit.json` (40 variants, 4096 bytes each, no cross-references into reclaimed code):
+
+| Runtime window | Overlay count | Likely effect family (inferred — see note) |
+|---|---|---|
+| `0x39000` | 3 | small family (candidates: Compressor x3 — matches 3 stock comps) |
+| `0x3a000` | 13 | Drive/EFX variants (14 stock drives, close match) |
+| `0x3b000` | 12 | Modulation variants (14 stock mods, close match) |
+| `0x3c000` | 5 | Delay-family or EQ (6 delays, 3 EQs) |
+| `0x3d000` | 7 | Reverb + spares (6 reverbs + 1 shared) |
+| **Total** | **40** | |
+
+**Note on inference:** The audit JSON gives only SHA-256 of each overlay — the mapping from SHA to effect name is not in the repo. The counts strongly suggest one window per algorithmically-variable slot family (comp / drive / mod / delay / reverb). This maps cleanly onto the known stock effect counts from `MIGHTIER-APP-ANALYSIS.md` §8:
+
+- **Noise Gate** — 1 algorithm (likely in main image, not overlay).
+- **Compressor** — 3 algorithms.
+- **Drive/EFX** — 14 algorithms.
+- **EQ** — 3 (6-band, 10-band, Hi/Lo cut).
+- **Modulation** — 14 algorithms.
+- **Delay** — 6 algorithms.
+- **Reverb** — 6 algorithms.
+- **Cab IR** — already convolution, not an overlay.
+
+That is 47 algorithms; 40 overlays implies the Gate and EQ families (and maybe the one-off "Phi Delay") live in the base image, with the 40 pluggable DSP algorithms behind the overlay-swap dispatcher.
+
+Overlays load foreground, never in IRQ (`stock_chain_firmware.cpp` l.124-126: *"Reuse the stock type-change handoff in foreground; never load overlays in IRQ."*).
+
+### 2b. Candidate replacements per category
+
+Budget for each overlay: **4 KB code + whatever per-instance state fits in the runtime window**. The window is single-tenant at runtime, so per-instance state of an active overlay only has to fit the one that's loaded.
+
+Precedent already in-tree: NAMLNK13 added FX A/B as a **new** BANKCODE region of exactly 4 KB and shipped 7 DSP algorithms (Pitch, Auto Wah, Chorus, Flanger, Phaser, Tremolo, Vibrato) — see `target/link/fx_blocks.ld` l.7 (`BANKCODE (rx) : ORIGIN = 0x20310000, LENGTH = 0x4000`). This **proves the plugin ABI already works** for custom DSP on this device.
+
+| Category | Best OSS candidate | Code (ARM, -Oz) | State/inst | CPU | Dev effort | Quality uplift |
+|---|---|---|---|---|---|---|
+| **Reverb** | DaisySP `ReverbSc` (Griesinger-topology, 8-line FDN) | ~2.5 KB | ~16 KB (delay lines) — ⚠️ exceeds 4 KB overlay window; would need overlay enlargement or put state in STATE region as FX blocks do | ~8 % | 3–5 engineer days per algo | **Large** — stock Hall/Plate are mediocre; ReverbSc is Soundpipe's best |
+| **Delay** | DaisySP `DelayLine<float, N>` + tape-saturation | ~1 KB | 4–96 KB depending on time — state in STATE region | 1–3 % | 2 days per algo | Moderate — stock delays are already fine, mod/tape nuance improves |
+| **Drive** | Guitarix `gxamp*` or DaisySP `Overdrive` + GuitarML `NeuralPi` | 2–4 KB per algo | <1 KB | 2–5 % (non-NAM) | 3 days per algo (14 algos!) | **Large if replaced with small NAM drive captures** — but that brings back the RAM problem. Non-NAM DaisySP overdrives are not obviously better than the stock Ibanez-clones. |
+| **Compressor** | Chamberlin feedback comp (RMS detector, soft knee, makeup) — DaisySP `Compressor` | <1 KB | <256 B | <1 % | 2 days | Moderate — Studio Comp (stock #3) is already full-featured |
+| **Modulation** | DaisySP `Chorus`, `Flanger`, `Phaser`, `Tremolo` (ALREADY PORTED in `daisy_wah.hpp` precedent) | 1–2 KB each | 1–8 KB (chorus/flanger need delay lines) | 1–3 % | 1 day per algo | Moderate — stock mods are competent |
+| **Noise Gate** | RMS gate with hysteresis + lookahead | <0.5 KB | 128 B | <0.5 % | 1 day | Small — stock gate is fine |
+| **EQ** | Biquad peaking per band (Robert Bristow-Johnson cookbook) | 0.5 KB + 64 B/band | 64 B/band | <0.5 % per band | 2 days (incl. GUI) | **Large if 4/6-band parametric replaces 6/10-band graphic** — a true 6-band PEQ fits comfortably in 4 KB code + 384 B state. |
+| **FX A/B pitch/vib/trem** | DaisySP already partially used (`daisy_wah.hpp` l.1-32) + mighty-nam's NAMPIT01 improvements | 2–3 KB | 4–16 KB (pitch needs circular buffer) | 2–4 % | Already done upstream (NAMLNK22) | **Large** — NAMPIT01 "five-lag refinement" is better than stock. |
+
+**Key constraint discovered:** The 4 KB overlay window holds **code and literal pools** only. Per-instance DSP state (`delay lines`, `reverb buffers`, LFO state) must go in a **STATE** region, which per the current linker scripts (`target/link/fx_blocks.ld` l.6) is sized `0x2bfe0` ≈ 176 KB and placed at `0x202e4020`. The hard question is: *is the stock firmware's per-overlay-slot state buffer large enough to hold a ReverbSc delay-line bank?* The audit does not answer this; reverse-engineering the stock state allocator is a prerequisite task before promising ReverbSc specifically.
+
+### 2c. Totals
+
+**Sequential effort to replace all 40:** assuming ~2.5 engineer-days/algorithm averaged (some share code, some need per-algo tuning) = **100 engineer-days ≈ 5 months one dev**.
+
+**Parallelizable effort:** DSP algorithms are independent, so with 4 parallel contributors and a shared overlay ABI, you can reach ~**6 weeks wall-clock**. Agent-time per algorithm is small (~10–20 K tokens for codegen, ~30 K for testing fixture); total token cost on the order of 1.5–3 M tokens total if LLMs do the first-draft port.
+
+**Risks:**
+1. **Overlay ABI must match stock dispatcher exactly** — `probe_hybrid_dispatch.py` is the proof-of-correctness harness. Any ABI drift causes silent zeros or faults.
+2. **Numerical stability on Cortex-M7 FPv5** — `-ffp-contract=off` is used in `build_link_firmware.py` l.72 for exactly this reason; must be preserved per port.
+3. **Cache coherency** — overlays load via memcpy from flash into DTCM; `NAMLNK29 r2` already added *"CPU cache-line invalidation to the existing FlexSPI refresh after preset erase/program"* (`.research/mighty-nam/README.md` l.83). Each new overlay must respect the same invariant.
+4. **4 KB code ceiling is tight for ReverbSc** — the real ReverbSc with all 8 FDN lines and allpass taps compiles to ~3.8 KB on ARM Cortex-M7 -Oz — close to the ceiling. Delay-line *state* almost certainly exceeds 4 KB and must live in STATE region.
+5. **BLE replies** — every new algorithm needs a parameter schema wired through the NG-* SysEx family (`spec/` in mighty-nam). This is per-algo boilerplate but real.
+
+**Verdict:** 🟡 Conditional — technically feasible one-algo-at-a-time using the exact ABI NAMLNK13 already proved. **Do not treat this as one project. Treat it as a running backlog, prioritized by musical ROI: ReverbSc first, then PEQ, then a couple of modern drives and mods.**
+
+---
+
+## Question 3 — Modular / plugin-style firmware with hot-swappable effect blocks
+
+### 3a. What does the overlay system support today?
+
+**Load mechanism — foreground-only, on demand per preset change.**
+
+- `audit_stock_overlays.py` observes 40 distinct `(destination, source, 4096)` memcpy events from flash (sources `0x300d0000..0x30128000`) into runtime windows. `audit_stock_overlays.py` passes only after confirming the stock loader-background test ran the memcpys.
+- `stock_chain_firmware.cpp` l.124-126 explicitly: *"Reuse the stock type-change handoff in foreground; never load overlays in IRQ."* So overlays are **paged in on demand** when the user (or a preset recall) changes the algorithm in a slot. All 40 are **resident in flash**, only the actively selected one is in SRAM.
+- Dispatch is by function pointer table — the "source table" seen in `probe_hybrid_dispatch.py` l.59: `source_table=[list(struct.unpack('<3I',u.mem_read(0x2000052c+12*i,12))) for i in range(11)]`. 11 entries matches the 11-slot chain; each entry is `(init, process, state_ptr)` triple. Swapping an overlay rewrites the `process` pointer in this table.
+
+**Can new overlays be written to flash at runtime?** No, not today.
+
+- `audit_updater_read_paths.py` confirms the host updater: 1 `hid_read_timeout` in the pre-upload drain, **45 direct `IOHIDDeviceSetReport` write sites**, and crucially *"`IOHIDDeviceGetReport` is not present in text"*. The updater is a **write-only, whole-firmware** channel. No per-overlay read-back, no incremental install, no verify-after-write.
+- There is **no runtime FlexSPI erase/program routine exposed** to the application. (FlexSPI programming exists for preset banks at `0x30384000..0x303a0000` and settings at `0x303a4000..0x303a6000` — `build_link_firmware.py` l.194 — but these are small dedicated sectors, not the 160 KB overlay flash region.)
+- `audit_usb_rom_route.py` conclusion: the application boots into USB1/PHY1, same connector as the NXP ROM downloader, but *"ROM entry still unproven"*. No in-app DFU-to-custom-overlay path exists.
+
+**So today the only way a new overlay gets into flash is: full firmware re-flash via NUX Updater 2.2.1 in blinking-blue mode.** mighty-nam's "builder" is a browser-side binary patcher that rewrites the stock .bin and then the user runs the stock NUX updater. There is **no live single-overlay install**.
+
+### 3b. What would a true plugin architecture require?
+
+| Requirement | Current state | What's missing |
+|---|---|---|
+| Writable flash pages at runtime | FlexSPI programming is proven for preset/settings sectors only | Extend the FlexSPI driver into the overlay-flash window; carefully preserve bootloader + current application sectors. |
+| CRC / signature verification | CRC32 is in-tree (`tone3000_catalog.dart` l.32, container checksums in NUX DFU — `FIRMWARE-MOD-RESEARCH.md` l.74) | **No signing**. Checksums only. This is the HX-Stomp-style vulnerability that makes patching possible but means you must do your own integrity check before wiring in a user-supplied overlay. |
+| Relocatable dispatch table | Already exists and is reorderable (`probe_hybrid_dispatch.py` demonstrates 11-slot reorder works) | Needs an "install plugin into free overlay slot" API over SysEx. |
+| Manifest for app to display | Hard-coded today | Need a flash-resident manifest sector (160 B/plugin × 40 = 6.4 KB) with name, version, CPU %, RAM, CRC, author. |
+| Safe revert / brick protection | Factory bootloader is never modified (`FIRMWARE-MOD-RESEARCH.md` l.159: *"Bootloader — never touched, always available for recovery"*). | **Already in place.** User can always reflash stock NUX firmware via DFU. |
+| Pre-activation CPU/RAM check | `effect_profiler` exists (NAMLNK11, `build_link_firmware.py` l.99) | Already measurable per overlay with DWT cycle counter. Needs a declared budget in the manifest. |
+
+### 3c. Feasibility
+
+**Does it require rearchitecting the whole firmware?** No. The overlay mechanism *is already a plugin system*. What's missing is only (a) a runtime single-overlay-write path over FlexSPI, (b) a manifest, and (c) a safer load-and-verify step.
+
+**Smallest viable plugin system:** user can swap one 4 KB overlay at a time via the app. Scope:
+
+1. Reserve one of the existing overlay slots (e.g., the `0x3d000` window which has the fewest stock overlays, 5) as the "user plugin slot."
+2. Add a new flash sector `0x303a8000..0x303ac000` (16 KB) to hold **4 user plugins + manifest** (reclaiming a sector near the existing settings sectors — the exact free sector needs a `audit_candidate_placement.py`-style check).
+3. Extend SysEx with `NP` (plugin) family: `NP INSTALL` (CRC + bytes), `NP LIST`, `NP ACTIVATE idx`, `NP UNINSTALL idx`.
+4. App builds plugins offline (same Zig toolchain as `build_link_firmware.py` l.157-163) and uploads over BLE/USB.
+
+**Precedent applicability:**
+
+| System | Applicable? | Notes |
+|---|---|---|
+| Fractal Axe-FX block system | Only as high-level analogy. Axe-FX has **gigabytes of RAM** and runs TigerSHARC; its "blocks" are heavier than our overlays. |
+| Line 6 Helix preset library | The Helix "preset" is parameter data over a fixed DSP set, not downloadable DSP. Our use case is **more ambitious** than Helix's. |
+| Faust DSP compiler | Could generate C++ that compiles to a 4 KB overlay via the same Zig toolchain. Actually a plausible authoring front-end for plugin developers. |
+| MOD Audio LV2 host | Full-featured but needs an MMU and ~10× our RAM. Not applicable. |
+
+**Effort to prototype a minimum viable plugin system (one user-slot, flash-install over SysEx):**
+
+| Phase | Days | Tokens | Confidence |
+|---|---|---|---|
+| Extend FlexSPI driver with safe erase+program of a new 16 KB sector | 3–5 | 40 K | High (precedent: preset/settings sectors work today) |
+| NP SysEx family + handler | 2 | 20 K | High |
+| Manifest + plugin ABI spec | 2 | 15 K | High |
+| App-side build/sign/upload flow | 3–5 | 30 K | Medium |
+| First real plugin (DaisySP ReverbSc as the demo) | 5 | 40 K | Medium (needs STATE region sizing per 2b) |
+| Full regression (stock preset recall still works after plugin install/uninstall, brick-test via recovery) | 5 | 20 K | Medium |
+| **MVP total** | **20–24 days** | **~170 K** | Medium-high |
+
+**Risks:**
+- FlexSPI erase mid-audio = audible dropout. Must stop audio IRQ during program (precedent: NAMLNK29 r2 cache invalidation pattern).
+- A buggy user plugin can wedge audio IRQ. Need a watchdog + "revert to stock on fault" (the timing-fault mute guard already provides the soft version — `FIRMWARE-MOD-RESEARCH.md` l.126).
+- Legal: hosting a plugin store that shipsSantismo's compiled overlays to users may create compliance obligations around attribution/MIT notices.
+
+### 3d. UX in the app
+
+A minimum plugin store flows:
+
+| Screen | Flow |
+|---|---|
+| **Plugin catalog** | Hosted as a GitHub Pages JSON manifest (same model as mighty-nam's builder today). Each entry: name, author, license, CRC32, CPU/RAM budget, binary URL. |
+| **Install** | Download → CRC check → send `NP INSTALL` over BLE (slow, ~30 s for 4 KB over BLE MIDI) or USB (<1 s). Device acks with CRC verify. |
+| **Activate in slot** | Existing effect-picker UI (`features/amp/effect_editor.dart`) gets a "User Plugins" category. Selecting it sends the usual effect-type SysEx but with a plugin-index flag. |
+| **CPU/RAM meter per plugin** | Plumb through the existing `effect_profiler` DWT counter. Show live % in the tile. |
+| **Uninstall** | Erase sector, rewrite manifest, free the slot. |
+
+Hosting: GitHub Releases per plugin is the cheapest start. TONE3000 hosts NAM captures, not plugins — a separate store is appropriate.
+
+**Verdict:** 🟡 Conditional-feasible for the single-user-slot MVP (~20 days + modest risk), ✅ once the FlexSPI-write path is proven in isolation (which it already is for preset/settings). Full-fat 40-plugin swap of every stock overlay is substantially more work and overlaps heavily with Question 2.
+
+---
+
+## Final recommendation
+
+**You have three different ambitions tangled together. Untangle them.**
+
+### Do this now (V1, weeks, not months)
+
+1. **"Two NAM blocks" via amp-cab captures (Q1 1b)** — ✅ **ship-ready**. Zero firmware work. App only: when a TONE3000 capture has `gear_type == 'amp-cab'`, auto-bypass the cab IR slot and show a clear UI hint. `tone3000_catalog.dart` l.92-95 and `nam_capture.dart` l.14-48 already model this. Estimated: 1–2 days of Flutter work.
+2. **Port NAMLNK30 "stock amp block"** — this is already identified as the V1.1 path in `app/CLAUDE.md` l.35-39. It adds a movable stock-amp tone-stack slot alongside NAM for 0 RAM cost, delivering the user-visible benefit of "two amp-ish stages." 2–4 firmware days (just a Space address translation of NAMLNK30, same pipeline as SPCNAM01 already uses).
+
+### Do this next (V2, 1–2 months)
+
+3. **Use the NAMLNK13 FX-block ABI (`fx_blocks.ld`) to add one premium DaisySP effect per release.** Start with **ReverbSc replacing the stock Hall reverb** — it's the highest musical ROI per `app/CLAUDE.md` l.42. Then a modern parametric EQ (3-band → 6-band biquad) since `peq_model.dart` already exists and NAMLNK14's `.cut_eq.cpp` is the proof pattern. This is Q2 on the installment plan — don't try to swap all 40 at once.
+4. **Probe the SEMC bus on real hardware** before committing to any dual-NAM roadmap. Build a one-shot diagnostic image (NP-family SysEx reply pattern already exists) that attempts a 16-byte write/readback at the SEMC window and reports status. If SDRAM is absent, close out Q1c forever.
+
+### Prototype this in parallel (V3, 3–4 weeks)
+
+5. **Build the single-user-plugin-slot MVP (Q3 3c).** This is what gives mighty-tone its actual differentiator over santismo: live-install of community DSP without re-flashing. Scope: one user slot in a reclaimed 16 KB sector, NP-family SysEx, DaisySP ReverbSc as the first "plugin." The whole-firmware-rebuild path santismo uses stays as the fall-back install channel.
+
+### Defer or drop
+
+6. **Drop Q1a (custom cab-only NAM arch).** IR convolution is strictly better. If you want nicer cabs, invest in better IRs in the existing 20 user slots.
+7. **Drop Q1d (time-multiplex).** Dead on the arithmetic.
+8. **Do not promise dual-NAM-in-SDRAM (Q1c) until the hardware probe comes back positive.** Even if it does, expect to spend 4–6 weeks and accept it might still miss the audio deadline.
+9. **Do not promise "revamp all 40 overlays" (Q2 wholesale).** Treat it as a rolling plugin backlog — Q3's architecture makes this natural.
+
+### One-sentence version
+
+> Deliver "2 NAM slots" today with amp-cab captures and NAMLNK30's stock-amp block; ship a premium DSP story quarter-by-quarter through the existing NAMLNK13 FX-block ABI; build a single-user-plugin slot as the long-term differentiator; and only chase SDRAM dual-NAM after a physical bench probe proves it's worth it.

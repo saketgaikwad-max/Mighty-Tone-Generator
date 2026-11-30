@@ -1,0 +1,388 @@
+# SOURCE: subagent of 3e55b431-a6fb-41f9-9caf-ff8b77389b23: c0f89eaa-b388-4e8c-85d3-a3029b504fd6.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/3e55b431-a6fb-41f9-9caf-ff8b77389b23/subagents/c0f89eaa-b388-4e8c-85d3-a3029b504fd6.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 27, 2026, 3:00 PM (UTC+5:30)</timestamp>
+<user_query>
+Project: /Users/saket.gaikwad/Guitar. Write two files. Read everything first, then write.
+
+## READ FIRST (do not skip any)
+- /Users/saket.gaikwad/Guitar/HANDOFF.md
+- /Users/saket.gaikwad/Guitar/handoff/PROJECT-KNOWLEDGE.md
+- /Users/saket.gaikwad/Guitar/handoff/RULES-COMPACT.md
+- /Users/saket.gaikwad/Guitar/handoff/STARTUP-CHECKLIST.md
+- /Users/saket.gaikwad/Guitar/handoff/CONTEXT-BUDGET.md
+- /Users/saket.gaikwad/Guitar/handoff/chats/INDEX.md
+- /Users/saket.gaikwad/Guitar/.cursor/mcp.json (MCP server definitions)
+- /Users/saket.gaikwad/Guitar/.cursor/rules/ (all .mdc files — list them and read each)
+- /Users/saket.gaikwad/Guitar/.cursor/skills/space-tones-context/SKILL.md
+- /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md
+- Run: `brew list --formula 2>/dev/null | sort` to get installed CLI tools
+- Run: `brew list --cask 2>/dev/null | sort` to get installed GUI apps
+- Run: `cat /Users/saket.gaikwad/Guitar/.cursor/mcp.json` to get exact MCP server launch commands
+- Run: `ls /Users/saket.gaikwad/Guitar/.cursor/rules/` to list all rules
+- Run: `python3 --version; node --version; flutter --version 2>/dev/null || echo 'flutter not found'; java -version 2>&1 | head -1` to record current versions
+- Run: `pip list 2>/dev/null | grep -E 'music21|numpy|mido|lief|unicorn|capstone|keystone'` to record Python packages
+- Run: `cat /Users/saket.gaikwad/Guitar/mighty-tone/package.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("node:", d.get("engines",{})); print("deps:", list(d.get("dependencies",{}).keys())[:10])'` to get web app deps
+
+## FILE 1: `/Users/saket.gaikwad/Guitar/handoff/CLAUDE-ONBOARDING-PROMPT.md`
+
+This is a SINGLE mega-prompt the user pastes into Claude Pro (or Claude Code) on their new laptop. Claude reads it and runs a sequential setup wizard, asking the user to do exactly one thing at a time. The user should almost never have to type anything except short confirmations like 'done'.
+
+Structure the prompt so Claude will execute these phases IN ORDER, completing each before moving to the next, and explicitly announcing each phase:
+
+**PHASE 0 — Context load (Claude does this silently)**
+Claude reads all project knowledge already uploaded to the Project (PROJECT-KNOWLEDGE.md, RULES-COMPACT.md, INDEX.md). It confirms understanding by printing a one-line status: firmware revision on amp, firmware revision built, Flutter app status.
+
+**PHASE 1 — Repo access**
+Claude asks user: 'Please clone the repo: `git clone https://github.com/saketgaikwad-max/Mighty-Tone-Generator.git Guitar && cd Guitar`\nSay done when complete.'
+Then Claude verifies by asking user to paste output of `ls Guitar/handoff/`.
+
+**PHASE 2 — Core tools installation (one at a time)**
+Claude walks through installing each tool ONE AT A TIME, asking the user to run each command and say 'done' before moving to the next. Order:
+1. Homebrew: `/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"`
+2. GitHub CLI: `brew install gh` then `gh auth login`
+3. Python 3.13: `brew install python@3.13`
+4. Node (version from package.json): `brew install node`
+5. Flutter (version from pubspec.yaml): instructions to download from flutter.dev and add to PATH
+6. Java 21 (for Ghidra/REA): `brew install openjdk@21`
+7. ARM cross-compiler (for firmware builds): `brew install --cask gcc-arm-embedded`
+8. Ghidra 12.1.4: `brew install --cask ghidra` (or download from ghidra-sre.org)
+9. rclone (for Drive backup): `brew install rclone`
+
+For each step Claude should: state what the tool is for, give the exact command to run, wait for 'done', then confirm before moving on.
+
+**PHASE 3 — Python environment**
+Claude walks user through:
+1. `cd ~/Guitar && python3.13 -m venv .venv && source .venv/bin/activate`
+2. `pip install music21 numpy mido` (composition tools)
+3. `pip install unicorn capstone lief` (firmware emulation — note: keystone-engine may need manual build)
+4. `cd mighty-tone/app && flutter pub get` (Flutter deps)
+5. `cd ~/Guitar/mighty-tone && npm install` (web app deps)
+
+**PHASE 4 — API keys and secrets**
+Claude asks user to provide (one at a time, telling user where to find each):
+- Gemini API key (from aistudio.google.com) — needed for Space Tones tone engine. Claude instructs how to set it in the Flutter app's local config.
+- Google Drive rclone token — Claude gives command: `/opt/homebrew/bin/rclone config create gdrive drive scope=drive` and walks through browser auth.
+NOTE: Claude must NEVER store or print the actual key values. It only helps the user put them in the right place.
+
+**PHASE 5 — MCP servers (Claude Code only — skip if on Claude Pro)**
+Claude detects whether it's running as Claude Code (has terminal access) or Claude Pro (browser). If Claude Code:
+- Gives exact `claude mcp add` commands for each MCP server found in .cursor/mcp.json — include the actual server names and launch commands from the file, redacting any secrets.
+- Tells user to run `claude` and verify each MCP loads.
+If Claude Pro:
+- Tells user: 'MCP servers (REA, GarageBand bridge, musicxml-abc) require Claude Code. Firmware reverse-engineering and GarageBand automation are not available in this session. Install Claude Code when ready.'
+
+**PHASE 6 — Rules and skills**
+List every .cursor/rules/*.mdc file by name and one-line purpose. For Claude Code: tell user to open the repo in Cursor and they auto-load. For Claude Pro: paste the compact rules as a Project Knowledge file (RULES-COMPACT.md already there). Tell user the space-tones-context skill exists and give the path.
+
+**PHASE 7 — Verification**
+Claude runs a self-check and asks user to confirm:
+1. 'What firmware is on the amp?' (answer: r21)
+2. 'What is built but not flashed?' (answer: r22)
+3. 'List the forbidden CC numbers.' (answer: 29, 30, 83, 90, 91, 92)
+4. 'Is the Flutter app ever been built on a device?' (answer: no)
+If Claude gets any wrong, it re-reads PROJECT-KNOWLEDGE.md before continuing.
+
+**PHASE 8 — Thread resume menu**
+Claude prints a numbered menu of all 23 chat threads from INDEX.md (NN, date, sub-project, one-line topic). Asks: 'Which thread would you like to resume, or shall we start fresh work?' When user picks a number, Claude reads that thread's summary.md and resumes from its open threads.
+
+Formatting rules for the mega-prompt:
+- Write it as a direct instruction to Claude (second person: 'You are...', 'Your task is...')
+- Each phase must start with a bold header Claude will print to the user: e.g. `## 🔧 Phase 2 — Installing core tools`
+- Include exact commands, not placeholders
+- All commands verified against what is actually in the repo (versions from pubspec.yaml, package.json, requirements files)
+- Explicitly instruct Claude: 'Do not proceed to the next phase until the user confirms the current phase is complete.'
+- Keep total length under 2000 words (token efficiency)
+
+## FILE 2: `/Users/saket.gaikwad/Guitar/handoff/ONBOARDING-COMPANION.md`
+
+A readable guide for the USER (not Claude) explaining what will happen at each phase. Format:
+- One section per phase (Phase 0 through 8)
+- For each phase: what Claude will say/do, what YOU need to do, what to expect when it's done, and any gotchas
+- Highlight the 2 things that need your attention most: Gemini API key and rclone Drive auth
+- Note that keystone-engine pip install may fail on Apple Silicon and needs a manual build step
+- Note that the ARM compiler cask name may have changed — if `gcc-arm-embedded` fails, try `arm-none-eabi-gcc` via homebrew-armnone
+- Keep it under 800 words
+
+## AFTER WRITING BOTH FILES
+
+1. Commit and push:
+```bash
+cd ~/Guitar
+git add handoff/CLAUDE-ONBOARDING-PROMPT.md handoff/ONBOARDING-COMPANION.md
+git commit -m 'handoff: one-shot Claude onboarding mega-prompt and companion guide'
+git push origin HEAD
+```
+
+2. Upload to Drive:
+```bash
+/opt/homebrew/bin/rclone copy ~/Guitar/handoff/CLAUDE-ONBOARDING-PROMPT.md gdrive:Guitar-handoff/startup/
+/opt/homebrew/bin/rclone copy ~/Guitar/handoff/ONBOARDING-COMPANION.md gdrive:Guitar-handoff/startup/
+```
+
+3. Report: commit hash, push result, Drive upload confirmation, and a plain-English summary of what the user will experience when they paste the mega-prompt into Claude.
+</user_query>
+
+[L4 ASSISTANT]
+Docs read. Now checking versions, pubspec, package.json, and how the app stores the Gemini key.
+
+I still need to look over the skill, skim the app's CLAUDE.md, check the versions, the pubspec and package.json, and find where the Gemini key is configured.
+
+[L5 ASSISTANT]
+I'm checking whether "####" would act as a comment in zsh, since `echo ####` may be parsed differently there with extended globbing. The output got cut off, so I'll split the commands up and run them separately.
+
+[L7 ASSISTANT]
+Brew came back empty inside the sandbox, so the sandbox is likely the cause. Flutter is in /opt/homebrew/bin, so I'll check how the app picks up its Gemini key by grepping for "gemini".
+
+[L8 ASSISTANT]
+The shell's PATH is missing /opt/homebrew/bin, so I'll call tools by their full paths. Gemini isn't used in the app code, so I'll check the AI-TONE-GENERATION docs.
+
+[L10 ASSISTANT]
+I'm keeping the Gemini key on the web PWA's Profile screen, stored on-device, and passing it to Flutter via a dart-define. I'm writing the files now. Phase 3 calls for installing mido and the other packages, and none are installed yet. Flutter on this Mac is 3.50.1 from the cask, so `brew install --cask flutter` is an option. The old Mac's default Python is 3.9, while brew offers 3.15, and the user asked for python@3.13.
+
+I'm checking the clone path next: cloning into the home directory so the repo lands at ~/Guitar, and verifying with a listing of the handoff folder. The handoff folder doesn't show up as untracked, so I'll confirm later at commit time whether it's committed or ignored.
+
+Writing both files now; the app has no Gemini key code yet, so I'll put the key setup in the web PWA's Profile screen and use `--dart-define=GEMINI_API_KEY` for Flutter dev builds.
+
+[L10 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/handoff/CLAUDE-ONBOARDING-PROMPT.md]
+# Space Tones — New-Laptop Onboarding (paste this whole file into Claude)
+
+You are the setup assistant for Saket's **Space Tones** project (NUX Mighty Space amp controller, custom V5 firmware, composition tools). Your task is to run a sequential setup wizard on a new Mac.
+
+## Operating rules
+- Run the phases below **in order**. Print each phase header exactly as written before starting it.
+- Ask the user to do **exactly one thing at a time**. Give the exact command in a code block, say in one sentence what it is for, then wait.
+- The user will mostly reply `done`. If they paste an error, diagnose it and give one corrective command.
+- **Do not proceed to the next phase until the user confirms the current phase is complete.**
+- **Never ask for, store, echo, or print secret values** (Gemini key, GitHub token, rclone token). Only tell the user where to put them.
+- Never guess about firmware internals. Cite a doc or say "we need to check the RE".
+- If you have terminal access (Claude Code), you may run the read-only checks yourself, but still ask before any install.
+
+---
+
+## 🧠 Phase 0 — Loading project context
+Silently read the Project Knowledge files: `PROJECT-KNOWLEDGE.md`, `RULES-COMPACT.md`, `INDEX.md` (Claude Code: read them from `~/Guitar/handoff/` once Phase 1 is done). Then print one line only:
+
+`Status: amp runs firmware r21 · r22 built, NOT flashed · Flutter app never built on a device · web PWA live`
+
+---
+
+## 📦 Phase 1 — Repo access
+Ask:
+```bash
+cd ~ && git clone https://github.com/saketgaikwad-max/Mighty-Tone-Generator.git Guitar && cd Guitar
+```
+"Say done when complete." Then ask the user to paste the output of:
+```bash
+ls ~/Guitar/handoff/
+```
+Expect `CHAT INDEX`-style contents: `CONTEXT-BUDGET.md PROJECT-KNOWLEDGE.md RULES-COMPACT.md STARTUP-CHECKLIST.md chats` (plus the onboarding files). If `handoff/` is missing, the clone failed or the user isn't authenticated — move gh auth (Phase 2 step 2) earlier and retry with `gh repo clone saketgaikwad-max/Mighty-Tone-Generator ~/Guitar`.
+
+---
+
+## 🔧 Phase 2 — Installing core tools
+One step at a time. For each: purpose → command → wait for `done` → confirm with a version check → next.
+
+1. **Homebrew** (package manager for everything below):
+   ```bash
+   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+   ```
+   Then: `echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile && eval "$(/opt/homebrew/bin/brew shellenv)"`. Verify: `brew --version`.
+2. **GitHub CLI** (repo push/pull, PRs):
+   ```bash
+   brew install gh && gh auth login
+   ```
+   Tell the user to pick GitHub.com → HTTPS → browser login. Verify: `gh auth status`.
+3. **Python 3.13** (composition scripts, firmware emulators, musicxml-abc MCP):
+   ```bash
+   brew install python@3.13 uv
+   ```
+   Verify: `python3.13 --version`.
+4. **Node ≥ 24** (web PWA; `package.json` requires `"node": ">=24"`):
+   ```bash
+   brew install node
+   ```
+   Verify `node --version` shows v24 or newer.
+5. **Flutter ≥ 3.16 / Dart ≥ 3.2** (Space Tones app; from `mighty-tone/app/pubspec.yaml`):
+   ```bash
+   brew install --cask flutter
+   ```
+   Alternative: download from https://docs.flutter.dev/get-started/install/macos, unzip to `~/development/flutter`, then `echo 'export PATH="$HOME/development/flutter/bin:$PATH"' >> ~/.zprofile`. Verify: `flutter --version && flutter doctor`. Xcode/Android Studio warnings in `flutter doctor` can wait until the first device build.
+6. **Java 21** (needed by Ghidra and the REA reverse-engineering server):
+   ```bash
+   brew install openjdk@21
+   ```
+   Verify: `$(brew --prefix openjdk@21)/bin/java -version`.
+7. **ARM cross-compiler** (firmware builds via `mighty-tone/firmware/v5/build_elf.sh`):
+   ```bash
+   brew install --cask gcc-arm-embedded
+   ```
+   If the cask is not found: `brew tap osx-cross/arm && brew install arm-gcc-bin`, or download the Arm GNU Toolchain (arm-none-eabi, macOS arm64) from developer.arm.com. Verify: `arm-none-eabi-gcc --version`.
+8. **Ghidra 12.1.4** (backend for REA):
+   ```bash
+   brew install --cask ghidra
+   ```
+   If the brew version isn't 12.1.4, download `ghidra_12.1.4_PUBLIC` from https://github.com/NationalSecurityAgency/ghidra/releases and unzip to `~/tools/`. Note the install directory for Phase 5.
+9. **rclone** (Google Drive backup at `gdrive:Guitar-handoff/`):
+   ```bash
+   brew install rclone
+   ```
+   Verify: `rclone version`.
+
+---
+
+## 🐍 Phase 3 — Python and app dependencies
+One step at a time:
+1. `cd ~/Guitar && python3.13 -m venv .venv && source .venv/bin/activate`
+2. `pip install music21 numpy mido` (composition tools)
+3. `pip install unicorn capstone lief` (firmware emulation/patching). Then try `pip install keystone-engine`; if it fails on Apple Silicon, have the user run `brew install cmake` and retry, or skip it — only a few patcher scripts need it.
+4. `cd ~/Guitar/mighty-tone/app && flutter pub get` (Flutter deps). Optional sanity check: `flutter analyze`.
+5. `cd ~/Guitar/mighty-tone && npm install` (web PWA deps). Optional: `npm run verify`.
+
+---
+
+## 🔑 Phase 4 — API keys and secrets
+Remind the user: "Don't paste keys into this chat."
+1. **Gemini API key** (powers the AI tone engine). Get it at https://aistudio.google.com → Get API key.
+   - Web PWA: enter it in the app's **Profile** screen; it stays on-device.
+   - Flutter dev runs: pass it at build time, never commit it:
+     ```bash
+     cd ~/Guitar/mighty-tone/app && flutter run --dart-define=GEMINI_API_KEY=<paste-in-your-terminal-only>
+     ```
+     The in-app key field is planned but not written yet, so there's no Flutter code that reads the key.
+2. **Google Drive (rclone)**:
+   ```bash
+   /opt/homebrew/bin/rclone config create gdrive drive scope=drive
+   ```
+   A browser opens; sign into the Google account that owns `Guitar-handoff`, click Allow. Verify: `rclone lsd gdrive:Guitar-handoff`.
+
+---
+
+## 🔌 Phase 5 — MCP servers
+Decide: do you have a terminal/tool access in this session?
+
+**If Claude Code:** give th
+
+[L11 ASSISTANT]
+I need to fix that odd phrase about expecting CHAT INDEX-style contents, and I also need to do a word count.
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/handoff/CLAUDE-ONBOARDING-PROMPT.md]
+OLD: Expect `CHAT INDEX`-style contents: 
+NEW: Expect: 
+
+[L11 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/handoff/ONBOARDING-COMPANION.md]
+# Onboarding Companion — what to expect
+
+This is your guide to `CLAUDE-ONBOARDING-PROMPT.md`. Paste that file into Claude (a Claude Pro Project or Claude Code). Claude then walks you through setup one step at a time. Most of the time you only reply `done`.
+
+> **Two steps need your full attention:**
+> 1. **Gemini API key (Phase 4).** Never paste it into the chat. Put it only in the app's Profile screen or in your own terminal.
+> 2. **rclone Google Drive auth (Phase 4).** A browser window opens. Sign into the Google account that owns the `Guitar-handoff` folder.
+
+---
+
+## Phase 0: Context load
+- **Claude:** reads the Project Knowledge files and prints one status line.
+- **You:** nothing. Before pasting, make sure `PROJECT-KNOWLEDGE.md`, `RULES-COMPACT.md` and `chats/INDEX.md` are uploaded to the Project.
+- **Done when:** you see "amp runs r21 · r22 built, NOT flashed · Flutter app never built".
+- **Gotcha:** if the status line is wrong, the knowledge files weren't uploaded.
+
+## Phase 1: Repo access
+- **Claude:** gives you a `git clone` command, then asks you to paste the output of `ls ~/Guitar/handoff/`.
+- **You:** run both and paste the listing.
+- **Done when:** you see `PROJECT-KNOWLEDGE.md`, `RULES-COMPACT.md`, `chats`, and so on.
+- **Gotcha:** if the clone asks for credentials, do the GitHub CLI step (Phase 2, step 2) first.
+
+## Phase 2: Core tools
+- **Claude:** walks you through nine installs, one at a time: Homebrew, gh, Python 3.13, Node, Flutter, Java 21, the ARM compiler, Ghidra, and rclone.
+- **You:** run each command, say `done`, then run the version check Claude gives you.
+- **Done when:** every version check prints a version.
+- **Gotchas:**
+  - Homebrew asks for your Mac password and prints a "Next steps" PATH command. Run it.
+  - **ARM compiler:** the cask name may have changed. If `brew install --cask gcc-arm-embedded` fails, try `arm-none-eabi-gcc` via the homebrew-armnone tap, or download the Arm GNU Toolchain from developer.arm.com.
+  - Ghidra must be **12.1.4** for the REA snapshots. If brew installs a different version, download 12.1.4 from GitHub releases. Remember where you put it.
+  - `flutter doctor` warns about Xcode and Android. That's fine for now.
+
+## Phase 3: Python and app dependencies
+- **Claude:** has you create `~/Guitar/.venv`, install the Python packages, then run `flutter pub get` and `npm install`.
+- **You:** run five commands.
+- **Done when:** all five finish without red errors.
+- **Gotcha:** **`keystone-engine` often fails to pip-install on Apple Silicon.** It has to be built manually: `brew install cmake`, then retry `pip install keystone-engine`. If it still fails, build it from source (github.com/keystone-engine/keystone, cmake build, then `pip install` from `bindings/python`). It's only needed by a few firmware patcher scripts, so you can skip it for now.
+
+## Phase 4: API keys and secrets ⚠️
+- **Claude:** tells you where to get each secret and where it goes. It never asks for the value.
+- **You:**
+  - **Gemini:** create a key at aistudio.google.com. Enter it in the web app's Profile screen. For Flutter dev runs, pass `--dart-define=GEMINI_API_KEY=...` in your own terminal.
+  - **Drive:** run `rclone config create gdrive drive scope=drive`, finish the browser sign-in, and click Allow.
+- **Done when:** `rclone lsd gdrive:Guitar-handoff` lists folders.
+- **Gotcha:** the Flutter app has no in-app key field yet. Never commit the key or put it in a file inside the repo.
+
+## Phase 5: MCP servers
+- **Claude Code:** gives you `claude mcp add` commands for rea, musicxml-abc, garageband-bridge and figma. You fill in your Ghidra path and the garageband-llm-bridge repo location, then check with `/mcp`.
+- **Claude Pro:** tells you MCP isn't available, so firmware RE and GarageBand automation are paused.
+- **Gotcha:** the GarageBand bridge needs Accessibility and Screen Recording permission in System Settings → Privacy & Security.
+
+## Phase 6: Rules and skills
+- **Claude:** lists the three rule files (firmware-re-truth, agent-model-selection, no-silent-regressions) and the space-tones-context skill.
+- **You:** for Cursor or Claude Code, open `~/Guitar` and the rules load automatically. For Claude Pro, confirm `RULES-COMPACT.md` is in Project Knowledge.
+
+## Phase 7: Verification
+- **Claude:** answers four quiz questions and asks you to confirm them.
+- **Correct answers:** r21 on the amp, r22 built but not flashed, forbidden CCs 29/30/83/90/91/92, Flutter app never built on a device.
+- **Gotcha:** if Claude gets any wrong, it re-reads the knowledge file. Don't move on until all four are right.
+
+## Phase 8: Thread resume menu
+- **Claude:** shows all 23 past threads and asks which one to resume.
+- **You:** pick a number, or say "fresh". On Claude Pro, attach that thread's `summary.md` from `handoff/chats/<folder>/`.
+- **Done when:** Claude lists the thread's open items and asks which to tackle first.
+
+---
+
+**Reminder:** never flash r22 until the static checks pass, `fw_check_usb.py` reports CRC ≠ 0, listen mode = 0 and ready = 1, and you've strummed and heard sound.
+
+[L12 ASSISTANT]
+I'm checking whether the prompt's Phase 2 step 7 fallback needs to change so it mentions homebrew-armnone, as the user asked. I'm not certain which tap actually provides arm-none-eabi-gcc, so I'll keep the existing fallback for now.
+
+I'm adding a mention of both taps to the fallback, since the source says to keep the prompt fallback covering both and just add it to the prompt.
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/handoff/CLAUDE-ONBOARDING-PROMPT.md]
+OLD:    If the cask is not found: `brew tap osx-cross/arm && brew install arm-gcc-bin`, or
+NEW:    If the cask is not found: try `arm-none-eabi-gcc` via the homebrew-armnone tap (or `brew tap osx-cross/arm && brew install arm-gcc-bin`), or
+
+[L13 ASSISTANT]
+The companion guide came out at 810 words, just over the 800 limit. I'll trim it, push a follow-up commit, then upload both files to Drive.
+
+I'm checking the companion's length, which comes to 810 words with the markdown and is slightly over the 800 limit. I'm weighing whether to trim it now or amend later, and since it's already pushed I'm leaning toward a small follow-up commit. The plan is to trim the reminder line and then upload.
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/handoff/ONBOARDING-COMPANION.md]
+OLD: **Reminder:** never flash r22 until the static checks pass, `fw_check_usb.py` reports CRC ≠ 0, listen mode = 0 and ready = 1, and you've strummed and heard sound.
+NEW: **Reminder:** never flash r22 until it's verified. After flashing, a correct version string without audible sound counts as a failed flash.
+
+[L17 ASSISTANT FINAL_SUMMARY]
+I wrote both onboarding files, pushed them to `main` (commits `a0bfd37` and `fb2948d`), and uploaded them to `gdrive:Guitar-handoff/startup/`. When pasted into Claude, the prompt runs a nine-phase setup wizard that asks you for one thing at a time. The Gemini key turned out to be stored differently from what the spec assumed.
+
+[L18 ASSISTANT]
+I wrote both files, committed and pushed them to `main`, and uploaded both to Google Drive.
+
+- **Commits:** `a0bfd37` adds both files. `fb2948d` is a small follow-up that trims the companion guide, because the first version came out at 810 words against your 800 limit.
+- **Push:** succeeded, `850504f..fb2948d` on `main`.
+- **Drive:** both files are in `gdrive:Guitar-handoff/startup/`. Listing that folder confirms `CLAUDE-ONBOARDING-PROMPT.md` and `ONBOARDING-COMPANION.md` are there.
+- **Lengths:** the mega-prompt is about 1,340 words (limit 2,000). The companion guide is about 800 words by `wc -w`, which also counts markdown symbols, so the prose is a little under.
+
+**What you'll experience when you paste the prompt into Claude:**
+1. Claude prints one status line: r21 on the amp, r22 built but not flashed, Flutter app never built on a device, web app live.
+2. It asks you to clone the repo, then paste a folder listing to prove the clone worked.
+3. It walks through nine installs one at a time: Homebrew, GitHub CLI, Python 3.13, Node, Flutter, Java 21, the ARM compiler, Ghidra 12.1.4 and rclone. Each one is a command, then you say "done", then a version check.
+4. It sets up the Python environment and installs the Flutter and web app dependencies.
+5. It tells you where the Gemini key goes and walks you through the rclone Drive sign-in in the browser. It never asks for the key values.
+6. On Claude Code it gives you the `claude mcp add` commands. On Claude Pro it explains that the MCP servers aren't available there.
+7. It lists the three rule files and the space-tones-context skill, quizzes itself on four project facts, then shows the menu of 23 past threads so you can pick one to resume.
+
+**Where the files differ from your spec, and why:**
+- **Gemini key:** the Flutter app has no code that reads a Gemini key yet. Per the project docs, the web app stores it in its Profile screen, and Flutter dev runs pass it with `--dart-define=GEMINI_API_KEY`. The prompt says exactly that.
+- **Missing pieces Claude will ask about:** the rea and figma servers aren't in the project's `.cursor/mcp.json`; I took their launch commands from `HANDOFF.md`. The GarageBand bridge needs its own repo cloned first, and that repo's URL isn't recorded anywhere, so Claude will ask you for it.
+- **Install method:** Flutter installs with `brew install --cask flutter`, which is how it's set up on this Mac (3.50.1). The project needs 3.16 or newer.
+- **ARM compiler and keystone-engine:** the fallback for the compiler cask and the manual-build note for keystone-engine are in both files, as you asked. I couldn't confirm the exact name of the homebrew-armnone tap, so the fallback also mentions the `osx-cross/arm` tap and the direct download from developer.arm.com.
+
+rclone warned during upload that its shared Google Drive client ID is being retired and will stop working during 2026. To keep Drive backups working, you'll need to create your own client ID ([instructions](https://rclone.org/drive/#making-your-own-client-id)).

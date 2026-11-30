@@ -1,0 +1,505 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 6a10ca4d-1571-4aea-8107-b1f0876d8b44.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/6a10ca4d-1571-4aea-8107-b1f0876d8b44.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 18, 2026, 6:38 PM (UTC+5:30)</timestamp>
+<user_query>
+URGENT: NUX Mighty Space with V5 r3 firmware flashed. Symptoms:
+- No guitar signal through amp (ADC input not working)
+- Hiss present on high-gain NAM models (Dumble, crunch) = audio chain IS running, DAC output works
+- No hiss on clean models = floating ADC input, not guitar signal
+- Master volume and preset level have no effect on this (same as before)
+- Switching between presets makes no difference
+
+This is a codec ADC initialization failure. The hiss pattern proves the output path works. The guitar signal never reaches the DSP.
+
+## Project location
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/`
+
+## Stock firmware
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/spcnam01-payload.bin` - stock Space V3.0.4 payload (14MB flat binary, flash base 0x30000000)
+
+## V5 source
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/`
+
+## Background from previous investigation
+A previous agent verified:
+- Hook at 0x5672 (amp_init): stock amp_init has no codec setup, replacing it doesn't affect ADC
+- rec_gain at 0x11139: verified correct (USB playback gain, not speaker path)
+- rec_buf at 0x20019758: verified correct (USB host buffer)
+- Codec register table at 0x20000274: verified correct against stock disassembly loop at 0xa10a
+
+BUT the ADC still doesn't work. Something else is wrong.
+
+## Your investigation
+
+### 1. What does codec_startup.cpp actually do?
+Read `v5/src/target/link/codec_startup.cpp` carefully. What registers does it write? What is the full initialization sequence? Does it enable the ADC specifically (there is typically an ADC power enable bit in codec power management register)?
+
+### 2. Where does codec initialization happen in stock Space firmware?
+Disassemble the stock payload around address 0x3000a10a (the codec write loop). Find:
+- The full codec initialization sequence
+- ALL codec registers written during boot (not just the table)
+- Specifically look for: ADC power enable, analog audio path control (input mux, mic/line boost), digital audio interface format
+- Is there a SEPARATE codec init call that happens AFTER the register table write? (e.g. a second function that enables ADC specifically)
+
+### 3. Find where the ADC is enabled in stock
+In typical guitar amp codecs (WM8731, WM8978, CS4272, etc.):
+- Power Management register has ADC enable bit
+- Analog Audio Path Control selects the input (LINE IN vs MIC)
+- These MUST be written correctly for the ADC to capture signal
+
+Search the stock firmware for codec register writes:
+- Look for I2C or SPI write patterns to the codec address
+- Find the ADC enable sequence
+- Verify V5's codec_startup.cpp covers ALL of these writes
+
+### 4. Check the codec register table content
+The codec register table is at 0x20000274 in SRAM (populated at boot). Read what values are in this table in the stock firmware:
+- Load `spcnam01-payload.bin` and find data section that becomes 0x20000274
+- OR trace the code that populates 0x20000274 at runtime
+- Compare against what V5's codec_startup.cpp writes
+
+### 5. Is there a second ADC enable call?
+After the initial codec register table write, does stock firmware make any additional codec writes? For example:
+- A separate function that enables the ADC after all other init is done
+- A delay-then-enable sequence
+- A BLE/app-triggered ADC enable
+
+### 6. REA tooling available
+REA is configured: `/Users/saket.gaikwad/.nvm/versions/node/v24.15.0/bin/rea-agents`
+Ghidra: `JAVA_HOME=/Users/saket.gaikwad/tools/jdk-21.0.5+11/Contents/Home GHIDRA_INSTALL_DIR=/Users/saket.gaikwad/tools/ghidra_12.1.4_PUBLIC`
+Snapshot may exist at: `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-spcnam01-stock.snapshot`
+Also use Capstone/Unicorn (Python) for disassembly if REA is slow.
+
+### 7. Fix
+Once you identify what codec init step is missing or wrong in V5:
+- Fix `v5/src/target/link/codec_startup.cpp` or wherever the init lives
+- Rebuild: use `v5/space_image_builder_v5.py` or `v5/build_elf.sh`
+- Reseed: `python3 v5/seed_v5_bank.py --repackage`
+- Name output: `v5/out/NGA30W_SPCNAM01_v5_seeded_r4.bin`
+- Run emulation to verify ADC path
+- SHA-256 the output
+
+## Return
+- Exact root cause (which codec register/sequence is wrong or missing)
+- Fix applied
+- SHA-256 of r4
+- Confidence rating
+- If you cannot identify the root cause definitively, say so clearly rather than guessing
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the V5 codec startup code and the surrounding project layout.
+
+I'm going to look through the files first, keeping it efficient without skipping anything important.
+
+[L4 ASSISTANT]
+I'm checking whether the codec_startup hook's change to reg10 (0x22, the ADC short delay) holds up, and I need to confirm the codec's I2C address first. Next I'll look at the stock disassembly near 0xa10a and the codec write routine at 0x9e6d, and work out where the readback buffer sits relative to the table.
+
+I'm working through the readback offsets: if the table sits at 0x274 and the readback at table+0x2a, then the readback entries for reg10 and reg20 land at 0x2a8 and 0x2b2, which would mean the hook is writing 0xff into those slots at reg0. That looks off for a verify step, so I want to check the stock disassembly to see what's actually expected there. I also want to see whether the first codec write triggering bank init could add enough delay to matter for timing.
+
+The V5 hook forces codec register 10 to 0x22 on every write and fakes two readback bytes. I'm disassembling the stock codec init near 0xa10a next to see what those registers do.
+
+[L7 ASSISTANT]
+The file labelled as stock already has `bl 0x20590` at 0xa114, which is the V5 hook target. I'm checking whether that payload has been overwritten.
+
+I'm checking whether spcnam01-payload.bin is really the stock file, since it already shows a branch to the V5 hook at 0xa114, which shouldn't be in a clean copy. I'll compare its sha256 against 29f0fa18 and check the stock bytes in NGA30W_SPCNAM01.bin. I also need to confirm that the readback buffer is being compared correctly, because it currently reads as 0.
+
+I'm checking the readback indexing: the readback entries sit at 0x29e plus the register offset, so reg10 maps to 0x2a8 and reg20 to 0x2b2. The hook's 0xff writes there get overwritten by the readback anyway. Next I'll look at how the reg10 override and the mismatch threshold behave, and find the stock table's initial values.
+
+[L8 ASSISTANT]
+`spcnam01-payload.bin` hashes to `5ba57f…`, but the verification report pins stock at `29f0fa18…`. I'm finding which file the builder actually treats as stock.
+
+The payload's sha doesn't match the 29f0fa18 in the verification report, so I need to find where the correct stock copy lives. I'll check the builder for the stock path.
+
+[L12 ASSISTANT]
+I'm reading this as a bit-banged I2C link: start, write byte, and ack sequences. The codec sits at 8-bit address 0x20, which is 7-bit 0x10, with 21 registers from 0x00 to 0x14. I'm trying to match that to a known part. Cirrus CS4270 is one candidate, but AKM AK4558 also has I2C address 0x10, so I'm leaning toward the AK4558.
+
+I'm working through the AK4619 register map now. It seems to match the 0x00–0x14 range, and I'm going through the early registers: power management, audio interface format, clock setting, and the mic amp and ADC volume settings, trying to recall what each one controls.
+
+I'm checking the AK4619 register list against the rest of the map: the ADC filter's short-delay bit, the analog input mux for each ADC, and then the DAC volume, input select, de-emphasis, and mute registers up through 0x14.
+
+I'm checking the AK4619 reset behavior now. The concern is that the datasheet wants RSTN held low while the settings are written and released last, but the stock code writes registers 0 through 20 in order, so I need to find whether the reset bit gets handled elsewhere.
+
+I'm checking whether the stock code writes reg 0 again anywhere else, and searching for other calls into that routine. The V5 hook's setup work before the first codec write shouldn't touch the codec itself, unless the bank init routines do. Next I want to see what the change of reg 0x0A to 0x22 actually sets in the AK4619 filter register.
+
+I'm wondering whether the V5 change to reg 0x0A, which matches the 0x22 condition, was already in the Plug Pro table. Either way, a filter shape change shouldn't kill the signal. The bigger question is whether the V5 bank init or a later write touches the codec, or whether the ADC gets enabled somewhere else, like in the DMA SAI RX path. The V5 callback replaces the stock one at 0x11444, and I need to check where the probe reads its input from.
+
+I'm weighing whether the hiss could come from a wrong receive buffer in the V5 probe rather than from the codec. If it read the wrong input, the model would see zeros or junk instead of the guitar. I want to check both the codec init and where the probe's input actually comes from.
+
+I'm going to check whether the input jack gating in the V5 probe affects what the model receives, and then dump the stock table values from the C-runtime init image to compare.
+
+Stock's bit-banged I2C writes to device 0x20 match an AKM AK4619VN codec, where 0x0A sets the ADC digital filter. I'm dumping the stock initial table values and searching for other callers of the codec write next.
+
+[L13 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+sp=open('out/crt_SP.bin','rb').read();pp=open('out/crt_PP.bin','rb').read()
+print('SP',' ]
+
+[L14 ASSISTANT]
+I'm checking the AK4619 register values against the power table: reg0 is 0x37, so RSTN and the ADC power bits are all on, which matches. reg11 differs between Space (0x06) and PP (0x55), but that looks like hardware routing, and V5 only touches reg10, so I'll leave it alone.
+
+Since V5 only changes reg10, the codec table still enables the ADC, so it isn't a kill switch. I'm also checking whether writing the table while RSTN is high works, which matches stock behavior. The main difference is that V5 runs the bank and init functions before the reg0 write, so I still need to confirm whether any of them touch the 0x20000274 table or the I2C GPIOs.
+
+I'm checking whether the mismatch flag at [cfg+0x32] changes the codec path, though my guess is it marks a codec error. Since the V5 hook writes to the table entry itself, reg10 reads back as 0x22 and the comparison passes. The more likely cause sits outside the codec, so I want to look at the audio callback replacement and the RX buffer path, and whether the byte-5 jack-detect input gating mutes the signal.
+
+I'm going to check whether the V5 init functions or the replaced audio callback, especially how it reads byte 5 of the input data, could be what's muting the signal.
+
+The codec table alone can't explain the dead ADC, since it already powers both ADCs and V5 only changes the filter register. I'm checking for other codec writers, then the V5 input-capture path.
+
+[L14 tool Shell: cd /tmp && cat > /tmp/blscan.py <<'EOF'
+import sys,capstone
+d=open(sys.argv[1],'rb').read()[:0x40000]
+targets={int(x,16) for x in sys.argv[2:]}
+md=capstone.Cs(c]
+
+[L15 ASSISTANT]
+The codec write is only the boot loop at 0xa114, since 0x9eaa looks like a 16-bit register write to a different device. I want to check 0xf2a2 and the I2C-using functions around 0x9fc2 and 0x9fea, plus their callers.
+
+[L16 ASSISTANT]
+The address 0xa0 is the EEPROM, a 24Cxx part, so the only codec write in the stock firmware is the boot loop at 0xa0e8, reached through 0x5c6a. Function-pointer calls could also reach it, so I'll search for the literal 0x9e6d and for 0xa0e9 in the stock image.
+
+Device 0xA0 is an EEPROM, so the only direct codec writer is the boot routine at 0xa0e8, called once from 0x5c6a. I'm now checking for indirect references through function pointers.
+
+[L16 tool Shell: S=/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin; python3 -c "
+import struct
+d=open('$S','rb').read()
+for v in (0x9e6d,0xa0e9]
+
+[L17 ASSISTANT]
+The codec only gets written once, through the boot table, and that table is referenced from just one place, 0xa190. So there's no second runtime enable for the ADC to worry about. Next I'll look at the boot sequence around 0x5c50 to 0x5cb0 and check how it lines up with the SAI init.
+
+Stock makes just one codec write, the boot table, with no ADC-enable call or runtime writes, which weakens the codec theory. Next I'll compare how V5 reads the ADC input against the stock audio callback.
+
+[L18 ASSISTANT]
+I'm checking how the stock callback hands RX and TX pointers through, starting with what 0x11938 does to the RX frames. Next I'll look at the channel split in 0x118c8 and then move on to V5's mpp_probe_audio.
+
+The codec's ADC input register is set differently on Space (0x06) than on PP (0x55), so the guitar may arrive on a different ADC channel. If V5 carried over the PP slot mapping, it could be reading an unused channel, which would explain the hiss on high-gain models and the missing guitar. Let me check that.
+
+The stock callback's RX and TX DMA pointers are unpacked at 0x11938 and split into channels at 0x118c8. Space's ADC input select is 0x06 while Plug Pro's is 0x55, so I'm comparing slot mappings to see whether the guitar lands on a different ADC slot.
+
+[L19 ASSISTANT]
+I'm mapping the four slots, each eight frames, into their offsets in the struct. Then I'm noting that the filter at 0x118c8 takes slots 3 and 2 and writes to the output offsets, which looks like a DC-blocking high-pass on the guitar channels.
+
+Next I'm checking how the second filter at 0x16718 handles slots 0 and 1, which might be an aux or mic path. The chain then reads the filtered slots 3 and 2, so I'll compare that against the PP callback and V5's input mapping. Let me grep the V5 source.
+
+Stock Space routes RX TDM slots 3 and 2 through a DC-blocking filter into the amp chain, with slot 3 being the guitar, and slots 0 and 1 go elsewhere. Next I'm checking which slot V5 reads.
+
+[L21 ASSISTANT]
+I'm checking whether the guitar signal actually goes through slot 3, since that's where the stock path routes it.
+
+I'm following the guitar signal on from slot 3 into r5 (+0x178), which runs through a gain stage and then into 0x11b60, where slot 3 and slot 2 are combined. If guitar is on slot 2 for Space, reading only slot 3 could pick up a floating ADC input, so I'll look at 0x11b60 and how PP handles the same routing.
+
+Slot 3 feeds stock through the DC blocker, but stock then merges slots 3 and 2 via 0x11b60, so I'm checking that merge to see whether the guitar is actually on slot 2.
+
+[L22 ASSISTANT]
+I'm reading the routine at 0x11b60, which calls 0x11a9c with the slot 3 filter, the coefficient table and the state, then calls 0x11b14 with slot 3 and slot 2 plus the state and an output pointer. It could be a two-input mixer or a stereo-to-mono selector, so I'll check 0x11a9c and 0x11b14 to tell which.
+
+[L22 tool Shell: S=/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin; python3 /tmp/tdis.py $S 0x11a9c 0xc4; python3 -c "
+import struct;d=open('$S]
+
+[L23 ASSISTANT]
+I'm working out how the 0x11b60 routine crossfades slot2 and slot3, with the blend weight g coming from an envelope follower on slot3 that uses a 0.02 coefficient. I'm also checking how the per-sample logic at 0x11a9c sets that weight.
+
+I'm checking whether the gate at 0x11a9c compares the sample against the state value, which would make it a strange gate. The pattern looks like a dual-gain ADC setup, with slot 3 as the high-gain channel and slot 2 as the low-gain one, blended by g and switching to slot 2 when the signal is large. I'm also confirming that the word indices map correctly, since slot 3 at +0xd8 matches what V5 reads.
+
+I'm looking at how the gate at 0x11a9c updates the state, which seems to set the blend weight. Its per-sample branch either decays the gain with the 0.99996 coefficient or pulls it toward 1 using the 0.0204 coefficient, depending on whether the input is below the threshold.
+
+The gate is comparing the raw signed sample against the threshold state, not its absolute value, and the two hysteresis thresholds look unusual. Next I want to pull the initial state values from 0xb43c and the constants at 0x11c54 and 0x11c58.
+
+Stock 0x11b60 is a dynamic crossfade between slots 2 and 3, which looks like dual-gain capture of the guitar; I'm reading its constants and initial state to see which slot usually dominates.
+
+[L23 tool Shell: S=/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin; python3 -c "
+import struct;d=open('$S','rb').read()
+print('11c54',struct.un]
+
+[L24 ASSISTANT]
+I'm working through the offsets here: at aec8+0x44 the gain is -1.0, so slot 3 gets inverted, and at +0x48 the value is 0.1, which scales slot 2 down by about -20 dB. That makes me wonder whether slot 2 is the high-gain channel, so I'll check how the output mixes the two slots.
+
+So the next step is to check whether the output really leans on slot 2 at quiet levels, since scaling it by 0.1 would put it about 20 dB under slot 3 there. If that holds, slot 2 is acting as a higher-gain channel and slot 3 takes over once the signal crosses the threshold.
+
+Guitar on slot 3 should still be audible at about 20 dB lower, which a high-gain amp would handle easily. The user's report of no guitar at all with only hiss doesn't fit that, so maybe slot 3 isn't carrying the guitar on the hardware side, or I'm misreading the sign.
+
+Now I'm checking which word each gain and the threshold actually apply to. The stock path takes the word3 filtered output for the threshold and envelope, and word2 as the base that word3 blends against. So I need to confirm that the -1.0 gain at +0x44 really sits on that word3 path before I trust the inversion story.
+
+Now I'm checking whether the 0.1 scaling on slot 2 and the -1.0 inversion on slot 3 are actually constants or whether something else overwrites them at runtime, so I'll look at what writes those offsets. I also want to compare against the PP callback, which reads both slots the same way, to see whether the V5 port pulling only word 3 is the reason the guitar disappears.
+
+Now I'm checking how the PP callback picks its input slots, since its codec routing (0x55) differs from the Space setting (0x06). I want to see whether PP reads word 3 for the guitar, which would show whether the V5 port is dropping the signal.
+
+So the codec's slot order puts the guitar's channels on words 2 and 3, and I'm now checking whether ADC1 at words 0 and 1 might carry the guitar instead, since the stock config is not something I've changed.
+
+I'm wondering whether the Space's guitar might come in through its wireless receiver rather than the analog input I've been tracing, since that would route the signal through an entirely different path.
+
+I'm tracing the remaining branch at 0x11540, where two separately smoothed gains, one on the cable-guitar path and one on the word 0/1 path after 0x16718, get mixed in. I want to see which of these the jack-detect flags at r4+0x28 and r4+0x30 select before I decide whether the guitar could be arriving on the wireless receiver side rather than the analog input.
+
+I'm checking how the gain at +0x28 and the startup mute at +0x38 shape the guitar path, including whether the 2-second boot mute zeroes both inputs.
+
+Now I'm checking whether the byte5 and byte9 flags gate the cable-guitar gain, since they'd mute that path whenever neither is set, while the words 0 and 1 path stays at full gain.
+
+I'm going to look at where the callback hands its output to the chain, so I'll search for the call to 0x6f98 and see how the guitar and the words 0/1 path get combined before that point.
+
+Stock scales slot 3 by −1.0 and slot 2 by 0.1 with a 0.066 threshold, making it a dual-gain front end, and it also gates the cable-guitar signal and runs slots 0 and 1 as an always-on stereo source. I'm tracing how these reach the amp chain next.
+
+[L25 ASSISTANT]
+Since the guitar signal is the crossfade of the DC-blocked word 3 and a scaled DC-blocked word 2, I'm checking which word actually carries the guitar in the normal path. V5 feeds word 3 straight in with no inversion and no DC-block, so the open question is whether that is the right word for the guitar.
+
+I'm checking whether the guitar really sits on word 2 in normal play: at quiet levels the gain is near zero, so the output is mostly 0.1×word2, with word 3 used only for peaks. Since 0.1×word2 and word 3 come out at about the same nominal level, V5 using word 3 should still be audible, just with 20 dB worse SNR. The threshold comparison is signed, so negative peaks never trigger the switch, which looks odd but may be intentional.
+
+The word 3 path is the low-gain branch, since the 0.1 and the -1 point that way, and it should still carry the guitar at normal level. The input selection looks right on paper, so the missing guitar is probably coming from somewhere other than the slot choice. The input gate is ruled out because V5 skips it.
+
+Hiss only shows up on the high-gain NAM models, which suggests V5 is reading a real noise floor from word 3 and amplifying it. But if the guitar were on word 3 at nominal level, it should come through as well, so the missing guitar points at something after the input selection, such as the NAM input gain or normalization.
+
+Since the hiss only appears on the high-gain NAM models, the noise is clearly getting through the ADC, so the converter is running. That points at the channel V5 reads being wrong, or its analog front end not being enabled. Either way, the next thing to rule out is how the input mux or enable is set.
+
+I'm now wondering whether the Mighty Space's built-in wireless receiver changes where the guitar arrives, since the cable-guitar gate bits might just be signalling jack-inserted versus wireless mode. If wireless input lands on words 0 and 1 instead, it would be mixed in after the main chain and would explain why V5 sees noise but no guitar.
+
+I'm going to check whether the PP firmware's callback feeds word 3 directly as the guitar, since if it does, V5's choice of input was simply carried over from there and probably isn't the cause of the missing signal.
+
+I'm going to look at the PP callback next, since its entry point is probably near 0xe1a0 and it calls 0xde24 at 0xe1b6. Checking that call pattern should show whether PP reads the guitar from the same word, which would mean V5 simply inherited that choice.
+
+The stock signal is a dynamic blend of slot 3 (inverted, low-gain) and slot 2 (×0.1, high-gain), gated by input-present flags, while V5 uses only raw slot 3. I'm checking the Plug Pro callback to see where the `rx[i*4+3]` choice came from.
+
+[L26 ASSISTANT]
+I'm working through the Space front-end next: word 3 is dual-gain there, unlike the PP's single-ended setup, so I'm checking whether word 3 even carries guitar on that side.
+
+I'm checking whether word 3 really carries guitar at nominal level, since stock code would use the low-gain path when loud. By my level math word 3 should sit about 20 dB under word 2 and match the stock quiet output, so it should be audible, which makes the "no guitar" report puzzling. I'm wondering if a runtime change to the gain values at [+0x44] and [+0x48] could explain it.
+
+I'm checking the emulation harness next: it injects guitar at word 3, so it can't catch a slot mismatch on hardware. Stock Space carries guitar on both words 2 and 3, so reading word 3 should work unless the SAI RX layout or buffer setup differs, and I still need to confirm the caller passes the same buffers.
+
+I'm wondering whether master volume is doing anything at all, since the user says it has no effect on the hiss. If that's true, the hiss may come from somewhere after the V5 output stage, or the callback may not be shaping the output the way I assumed, and the sound they hear could even be the stock path.
+
+I'm wondering if the hiss is coming from somewhere after the master volume stage, since changing it has no effect. If the callback is faulting out and zeroing the output, the hiss would have to come from another source, but the model dependence points back to the DSP path.
+
+I'm reconsidering the master volume clue: the user still reports it has no effect on the hiss, which suggests either the r3 volume read hits the wrong address or the hiss enters after that stage. I'm also wondering whether a model with zero input could produce a constant offset that passes through regardless of the volume setting.
+
+I'm thinking about whether the master volume knob is really an analog control, since stock code might apply it through codec DAC volume registers instead of a digital byte. If so, the software stage I added would never touch the hiss, which would explain why the volume has no effect.
+
+I'm checking the AK4619 datasheet for what register 0x0A controls, since the init sequence changes it from 0x00 to 0x22 in V5 and I want to confirm that's an ADC digital filter setting.
+
+Next I'm wondering whether the AK4619's register 0x0A filter setting matters here, since V5 changes it to 0x22 and the PP table leaves it at 0x00. The short-delay filter should only change latency, not mute anything. My uncertainty is whether the datasheet wants filter registers written only while RSTN is low; stock also writes reg 0 with RSTN set, so it may not be an issue.
+
+Both codec ordering options lead to the same result, so that doesn't separate them. I'm checking whether 0x22 in register 0x0A could be a reserved value that leaves the ADC silent. The readback check should still pass because the hook rewrites the table entry, but I want the datasheet's register 0Ah fields to confirm what 0x22 actually selects.
+
+I'm checking the AK4619 filter register again, since the hook changes 0x0A to 0x22, and I'm weighing whether the short-delay and slow roll-off bit combinations could be the culprit. Stepping back, V5's codec writes match stock byte for byte except that one filter setting, so the codec init doesn't look like the root cause.
+
+I'm looking at whether the stock jack-detect flags at offsets +0x5 and +0x9 could force the guitar gain to zero when both read as 0, which would mute the guitar regardless of the slot layout.
+
+I'm thinking about whether the stock front-end could be reused directly, since its DC-block, gain, and crossfade routines would reproduce whichever word carries the guitar exactly as stock does.
+
+I'm weighing whether word 3 could be the high-gain channel instead of the low one, since that would flip which slot the guitar lands in on hardware. If word 3 were carrying the guitar, V5 should already be working, so the "no guitar" report points toward the slot assignment rather than the codec.
+
+I'm checking the stock crossfade logic to see which word is the loud channel: it uses word 3 when it's above the threshold and falls back to 0.1 times word 2 when it's quiet. That makes word 2 the high-gain path and word 3 the low-gain path, so word 3 carries guitar at nominal level and should be audible in V5, which means the slot assignment alone doesn't explain the silence.
+
+Checking the input gate next: I want to see whether the byte flags it reads decide which word the guitar comes through on. I'm also looking at the stock callees I'd be calling from V5 to see how they behave.
+
+Next I'm checking whether the clock-check reads could be the silent failure: if they bail out, the output would be fully silent, but the hiss the user hears means the chain is clearly running. So I'll focus on the master volume contradiction, wondering whether the hiss gets added after the volume scaling.
+
+I'm considering whether the hiss could come from a floating word 3 input, since the master volume knob not changing it suggests the knob isn't what's being applied. I'm also checking whether stock configures the analog front-end through a GPIO, such as enabling the input op-amp or switching between wireless and jack, which V5 might be skipping when it replaces the amp init and background service routines.
+
+I'm going to check what the stock 0x568a routine actually does, since the label calls it a retired AMP background task. If it's really input or jack-detect polling, then V5 replacing it would explain the missing guitar, so I'm disassembling 0x5672 through 0x5698 and tracing who calls it.
+
+Plug Pro feeds raw slot 3 into its chain, which V5's `rx[i*4+3]` mirrors, while Space's front end differs. I'm now checking the two stock functions V5 replaces at boot for input or analog-path side effects.
+
+[L27 ASSISTANT]
+I'm checking whether the routine at 0x568a, which is called from the main loop at 0x5cc8, is the one that runs each pass, and I want to see what the two other callers at 0x55ce and 0x52c0 do. I also need to know whether V5's mpp_stock_amp_init originally calls the 0x5726, 0x51e8, and 0x5220 routines, so I'll check the source for mpp_stock_amp_init and mpp_bank_service.
+
+[L28 ASSISTANT]
+I'm noting that stock 0x568a calls 0x55ce and 0x52c0 in its main loop, and that V5 swaps in mpp_bank_service, so I need to check whether that service still calls those two functions. They claim the "retired AMP background" is AMP-only, so I'll look at what 0x55ce and 0x52c0 actually do.
+
+[L29 ASSISTANT]
+Checking whether word 3 really carries the guitar signal: if word 2 were the high-
+
+I'm weighing whether word 3 really carries the guitar. If word 2 is the high-gain copy at +20 dB, the two paths come out about equal, so the gain setting decides it. Word 3 has to be the guitar's low-gain path for the dual-gain switch to make sense. That would mean the guitar is present on word 3 at a proper level, yet the user hears no guitar, only hiss on high-gain models. That contradiction is what I need to resolve.
+
+I'm wondering whether the NAM block is reading its input from the wrong buffer, so it processes something other than the guitar, maybe the hiss. The emulation seemed to show the guitar reaching the output, though, so the routing should be correct. The puzzle is that the master volume doesn't change the hiss at all, which shouldn't be the case if the output stage scales everything afterward.
+
+Still weighing the master knob: the stock code reads it from the same config byte, so it should scale the output. That makes it odd that the hiss would ignore it, which points me toward checking whether the hiss bypasses the DSP path entirely.
+
+I'm checking whether the codec startup sequence, with its bank copy and init writes, could explain why the guitar is missing, since the stock code toggles a reset pin before the first codec write.
+
+Now I'm checking the codec power-up order: the GPIO reset pin gets pulled low, given a delay, then raised again before any register writes, so the timing itself looks fine.
+
+Checking the codec startup next: the reset-pin sequence and the register writes after it, comparing the hooked payload against the stock code to see if the only difference is the register 10 value.
+
+I'm checking whether the codec's register 10 value, 0x22, actually matters, and what it controls on the AK4619. I'll try to pin that down from the datasheet or driver code rather than guess.
+
+Now I'm recalling how the AK4619 driver defines its ADC digital filter field: register 0x0A holds the filter select bits that I want to check against reg10 = 0x22.
+
+Checking the AK4619 filter bits against reg10 = 0x22 shows both ADCs set to the same short-delay sharp roll-off filter, which is harmless, so the codec register is ruled out as the cause. That leaves the V5 path's divergence from stock elsewhere, which I need to track down.
+
+I'm second-guessing whether the V5 output is built from the right input at all, and I'd been about to check whether the stock dispatcher's first stage, the one that reads word 3 through a biquad-style filter, is really where the guitar enters.
+
+Checking the biquad on word 3: its coefficients give a first-order filter with a fixed DC gain, so it's not a DC blocker and I need to work out what that does to the guitar signal.
+
+Now I'm checking the DC gain of that word-3 biquad. It works out to roughly -1 at DC, which with the -1 on word 3 nets to +1, matching stock. Word 2 comes through at about -0.1, so the two paths look crossfaded with opposite polarity.
+
+Ruling out the codec register as the cause, I'm now checking whether the V5 input actually matches stock: word 3 runs through a near-unity first-order filter, so the guitar should come through at about the same level. If that holds, the missing guitar has to come from somewhere other than the input selection.
+
+Now I'm checking whether the NAM node's input really comes from the dispatcher's word 3 output, or from some other buffer that would explain hiss without guitar.
+
+I'm now wondering whether the NAM input actually comes from the guitar at all. The `mpp_nam_input` helper might be routing the USB playback buffer, which would explain hiss with no guitar, so I'll check what it selects.
+
+The two main-loop services V5 replaces only handle the stock amp models and leave the input path alone. I'm checking whether V5's NAM block picks something other than the guitar via `mpp_nam_input`.
+
+[L31 ASSISTANT]
+I'm checking whether the seeded presets could be feeding the NAM model a muted or gated input. The engine reads its controls from preset bytes 27 through 32, such as input gain. If those bytes decode to zero gain or a fully closed gate, the model would get no signal. I'm also noting that these seeded records are marked as NAM controls by bytes 33 and 34.
+
+I'm checking whether the stock bytes at 27 through 32 might be decoded as amp parameters, and I'll look at how mpp::tone::decode and Engine::prepare read them in nam_controls.hpp.
+
+The V5's own NAM engine gets its parameters from preset bytes 27–32, so a closed gate or zero gain there could mute the guitar while leaving the noise floor. I'm reading the decoder now.
+
+[L33 ASSISTANT]
+The input gain floor is 1/16 (-24 dB), so it can't fully mute, and mix p[4] runs 0 to 100 with a default of 100. At p[4]=0 the output is just the dry guitar signal, so the NAM engine isn't what silences it. I still need to check what seed_v5_bank.py writes at indices 27 to 35, since that's where the seeded values come from.
+
+I'm weighing whether a concrete check could still settle this. I'd look at which slot the stock tuner reads and whether the USB record path carries dry guitar, plus what sets the input-present byte. I've already spent a lot of effort without finding a codec root cause, so the real question is whether to make one change: aligning V5's input front end with stock Space.
+
+Next I'm checking whether the hiss could come from V5 using the low-gain ADC path, since stock switches to the high-gain path at quiet levels and that would be about 20 dB noisier on my side.
+
+I'm checking the PP register settings against Space: PP's ADC2L runs at gain 8 while ADC2R runs at gain 2, so word3 is the quieter channel there, and Space's two channels are both at gain 2 but fed from different inputs. That means the level difference comes from the analog front end, not from the codec settings alone, and I think word3 still carries the guitar in Space.
+
+I'm checking whether the probe injects input only into word 3, since that would leave the emulation blind to errors in the other slots. I'm also weighing whether to build a speculative r4 with the stock-faithful front end, even though I haven't actually found a codec root cause.
+
+Now I'm going to rebuild the input front end to match stock Space: the dual-gain crossfade on words 3 and 2, so that if word 3 is too weak or noisy at quiet levels, word 2 takes over and the guitar still comes through. Since the stock path uses the higher-gain channel when the signal is quiet, this should also cut the hiss by about 20 dB. I'll make that change in the audio probe.
+
+Next I'm setting up the input front end to blend two codec channels, using the stock crossfade routine on the two samples per frame, then running the gain stage on the result. I still need to confirm the build uses hard-float calling, since the gain value is passed in a float register.
+
+Still writing the input front-end change in C...
+
+I'm checking whether the code still fits in the spare bytes of the audio function, since the text section ends close to its limit and adding a second loop plus two calls leaves very little room.
+
+Still writing the gain-and-crossfade version of the input loop...
+
+Next I'm checking the build flow and the seed script's input hash pin, since the code change has to match what the toolchain expects.
+
+Next I'm checking the seed script for the input hash pin and the r3 suffix, since both need updating to r4 once the new payload is built.
+
+The NAM engine can't mute the input, since its minimum input gain of −24 dB still lets the dry signal through, and Stock Space's dual-gain input path differs from V5's single-slot read. Next I'll check how the build and reseed scripts are pinned before changing the input stage.
+
+[L34 ASSISTANT]
+Before editing, I'll confirm the current source still reproduces the r3 ELF hash (`3c4a13aa…`), so the r4 diff contains only my change.
+
+I'm going to back up the existing r3 build-v5 directory first, since out/build-v5-r3 is already there. Before making any edits, I want to confirm the current build reproduces the r3 ELF hash (3c4a13aa...), so I'll run build_elf.sh into a temp directory and check for determinism.
+
+[L35 ASSISTANT]
+The link step failed, probably because the sandbox blocked zig's cache. I'm re-running with the build directory inside the workspace and full output.
+
+Probably a zig cache problem caused by the sandbox. I'm thinking about running it inside the workspace with outputs kept there, or giving it full permissions, and surfacing more of the error.
+
+[L36 ASSISTANT]
+I'm checking why the hash differs from the r3 build (3c4a13aa). The build directory path might be embedded in debug info, so I want to see the current sha of the out/build-v5 binary and whether the source changed after r3. I'm also planning to back up out/build-v5 before rebuilding, so nothing gets overwritten.
+
+I'm checking whether the out/build-v5-r3 hashes match the current build.
+
+[L37 ASSISTANT]
+The current source no longer reproduces r3, and `out/build-v5` was rebuilt at 18:45 today, so something else has modified the tree. I'm finding what changed.
+
+I'm noticing build-v5 was modified at 18:45 today, which suggests something else may have rebuilt it since my earlier pass, possibly another agent working in the same tree. I want to check what's changed in the source and look for recently modified files under src.
+
+[L38 ASSISTANT]
+A new `out/r3-base` directory just appeared, which suggests another agent is working in this tree right now. I'm checking for source edits before touching anything.
+
+Another agent seems to have just created out/r3-base, so someone else is working in this tree at the same time. That could cause conflicts, so I'll check the src directory for recent source changes.
+
+[L39 ASSISTANT]
+I'm checking whether two firmware files, stock_chain_firmware.cpp and build_link_firmware.py, were modified after r3, possibly by another agent around 18:45. There's no git history for the v5 path, so I'll look at the file modification times and check whether the v5 path is untracked.
+
+[L40 ASSISTANT]
+`stock_chain_firmware.cpp` was modified at 18:44:54, during my investigation, by something other than me. I'm re-reading the input section to see what changed.
+
+I noticed stock_chain_firmware.cpp changed at 18:44:54, after my session began at 18:38, so another agent is probably editing it too. I can't tell whether I read lines 480-570 before or after that change. With no diff base to compare against, I'll re-read the region around the x[] line to see what's there now.
+
+[L41 ASSISTANT]
+I'm seeing that another agent has already built the same dual-ADC front end I was planning, which supports the diagnosis. Since I'm a subagent and shouldn't clobber their files, I'll check their implementation for correctness and report back rather than building a competing r4.
+
+I'm checking whether the other agent's r4 is in out/ yet, and verifying their code against the stock firmware: the callback setup, the scaling calls, and the argument passing all line up with what I'd planned. One thing still to settle is whether anything else uses the stock RAM region they write into.
+
+I'm noting that the stock firmware applies a 1.8076 gain to the combined input, which is about 5 dB, and the earlier version left that out, so this build's input would run hotter than r3 unless it's matched. The callers and hard-float argument passing still need checking, and the build output has to fit in .text, which the other agent should handle. Since another agent is already working on this same fix, I'll check whether they've produced r4 before touching the build outputs, to avoid racing on the shared files.
+
+I'm going to check whether the other agent's r4 has landed in out/, and look at their build's ELF to confirm the calls are in place and the linker accepted the layout. Since they already built successfully, I'll wait about a minute before deciding whether to report back instead of producing a competing image.
+
+Next I'll check what processes are running, to see whether the other agent's build is still going.
+
+Another agent already landed the same fix in stock_chain_firmware.cpp, which I verified against the stock disassembly. I'm checking whether that agent is producing r4 before building anything myself.
+
+[L43 ASSISTANT]
+The other agent rebuilt the V5 payload at 18:46 and is likely about to reseed. I'll remove my scratch build and wait for its r4, then verify that independently rather than write competing outputs.
+
+The other agent just rebuilt the payload at 18:46, so they're probably moving on to seed r4. I won't race them. I'll clean up my tmpchk directory, wait for their r4 result, and then verify it independently by disassembling the ELF input stage and maybe running the probe. I'll give it about two minutes before checking.
+
+[L46 ASSISTANT]
+The other agent has already produced r4, including probe tests on slot2, slot3, and dual. I'll check it myself: verify the SHA, disassemble the mpp_probe_audio input calls in r4's payload, diff r4 against r3 for code changes only, and review the probe results summary.
+
+The other agent's r4 is finished, including probes for slots 2 and 3; I'm now verifying the binary, the compiled input stage, the r3→r4 diff, and the probe results myself.
+
+[L47 ASSISTANT]
+The startup write at 0x20591 lines up with the stock BL at 0xa114, so that branch checks out. Codec startup at 0x20591 hasn't moved even though the text grew, which suggests it lives in its own fixed section, and the builder asserts the BL targets anyway. The r4 log's container hash points to an unseeded container, so I'll need the seeded one.
+
+Now I'm confirming the seeded r4 container hash c24763b2 is the one to use, then disassembling the mpp_probe_audio region to check the BL targets at 0x11938, 0x118c8, 0x377e, and 0x11b60.
+
+[L48 ASSISTANT]
+I'm verifying the compiler's literal offsets and the vldr address arithmetic, and those check out. Next I'm moving on to the probe results JSON summary.
+
+Checking the probe results next, comparing the slot 2 runs for r3 and r4, which is the decisive test since the guitar sits only on slot 2.
+
+[L49 ASSISTANT]
+I couldn't find any codec initialization fault. V5 initializes the codec exactly the way stock does, so the "ADC init failure" theory doesn't hold. The real divergence is the input front end: r3 reads the guitar the way the Plug Pro does, not the way the Space does. While I was investigating, another agent made and built exactly that fix. I verified its r4 rather than build a competing one.
+
+**Codec (ruled out, high confidence).** The codec is at I2C address 0x20, with registers 0x00–0x14; that layout looks like an AKM AK4619 (inferred, not confirmed from hardware).
+- Stock writes this codec exactly once, at boot (0x5c6a → 0xa0e8). It pulses the codec reset line (GPIO bit 13, with 200 ms delays), writes the 21-byte table at 0x20000274, then reads it back and compares.
+- There is no second ADC-enable call, no runtime or BLE-triggered codec write, and no function pointer to the write routine. The only other bit-banged I2C traffic goes to an EEPROM at 0xA0.
+- The table already powers the ADCs: register 0 = 0x37 turns on reset-release plus both ADC and both DAC power bits.
+- V5's `codec_startup.cpp` passes every write through unchanged except register 10 (ADC digital filter), which it changes from 0x00 to 0x22, the short-delay filter. That changes filter latency only and cannot silence the ADC.
+
+**The actual divergence (medium confidence).** The Space has a dual-gain input that the Plug Pro doesn't. In the stock Space audio callback (0x11470–0x114f6):
+- Slot 3 is the low-gain ADC and slot 2 is a copy about 20 dB hotter. Stock filters both, scales slot 3 by −1.0 and slot 2 by 0.1, then crossfades between them (0x11b60).
+- At normal playing levels stock uses slot 2. It only switches to slot 3 on loud peaks (above about 0.066 full scale), then applies ×1.81.
+- The Plug Pro feeds raw slot 3 straight into its chain, and V5 inherited that (`rx[i*4+3]`), so r3 completely ignores slot 2.
+- That explains the hiss: high-gain models amplify the noisier low-gain channel. It also explains no guitar if this unit carries the guitar mainly on slot 2.
+
+One caveat: my level analysis says slot 3 should still carry some guitar, so r3 going completely silent isn't fully explained offline. Only a hardware test can settle it.
+
+**Fix in r4.** The change is in `stock_chain_firmware.cpp`, not `codec_startup.cpp`. It replaces the slot-3-only read with calls to the stock functions themselves (unpack 0x11938, filter 0x118c8, gains 0x377e, crossfade 0x11b60), using stock's own state RAM. I checked the compiled r4: every offset, gain address and call matches stock.
+- r3 → r4 differs by 963 bytes, all in code, the jump table and the bank text image.
+- The image builder's audits pass and its C-runtime comparison is identical.
+- The extended emulation and all patch-byte checks pass.
+
+**Emulation evidence.** With the guitar injected only on slot 2, r3 feeds 0.0 into the chain and r4 feeds about 0.03. With slot 3 only, r4 still passes the input. The probe's "GUITAR REACHES TX" check reports True even for r3 with zero chain input, so that check alone can't be trusted.
+
+**SHA-256 of r4:** `c24763b2d5cc0641a318559f621607f31f2e032614205e5cab5de5ecaaeff02a` (`v5/out/NGA30W_SPCNAM01_v5_seeded_r4.bin`).
+
+**Before flashing:**
+- r4 feeds the chain about 5 dB hotter than r3, because it now applies stock's ×1.81 input gain. Start with master low.
+- Stock also mutes the guitar based on two input-present flags; r4 doesn't copy that, deliberately, so it adds no new mute.
+- The master knob having no effect is a separate issue that this change doesn't touch.
+- The file named `firmware/spcnam01-payload.bin` is not stock: it hashes `5ba57f…` and already contains the hook at 0xa114. The real stock V3.0.4 payload is `research/firmware/space-firmware-pure.bin` (`29f0fa18…`).
+
+I'm comparing the slot 2 results across the two runs. In r3, the chain input peak is 0.0, so V5 r3 seems to ignore slot 2 entirely, even though the "guitar reaches TX" flag says True, which looks like a misleading metric given the nonzero tx from model DC and tail. In r4, the chain input peak is about 0.03, so the input is present, which makes this the key emulation evidence: if the hardware guitar is on slot 2 at normal levels, r3 delivers nothing.
+
+Next I'm checking the r4 slot-2 numbers against the crossfade math, and the ~0.03 peak looks plausible for a roughly 0.165 input. The "GUITAR REACHES TX" flag is weak, since it reads True even when the chain input peak is zero, so that's worth mentioning. I'm fairly confident the codec is ruled out, but the input front end root cause is only medium confidence, because slot 3 should still carry the guitar at roughly stock level.
+
+[L49 ASSISTANT FINAL_SUMMARY]
+The codec isn't the fault: V5 initializes it the same way stock does, except one ADC filter register (short-delay setting) that can't silence the ADC. The real divergence is that the Space reads guitar from two ADC slots (stock uses the hotter slot 2 at normal levels), while V5 inherited the Plug Pro's single slot 3. Another agent put that fix into r4 while I was working, and I verified it: r4 SHA-256 is c24763b2d5cc0641a318559f621607f31f2e032614205e5cab5de5ecaaeff02a. Confidence is medium until tested on hardware.
+
+[L50 ASSISTANT]
+The ADC isn't failing to initialize: V5 sets up the codec the same way stock does. The real problem is that r3 reads the guitar from the wrong place. Another agent built a fix as r4 while I was investigating; I checked that r4 against stock and in emulation, and it looks correct.
+
+**Codec (ruled out, high confidence).** Stock writes the codec exactly once, at boot. It pulses the codec reset line, writes a 21-byte register table, then reads it back to check. There is no second ADC-enable step, and nothing writes the codec later at runtime or from the app. The table already switches on both ADCs and both DACs. V5 passes every write through unchanged except register 10, the ADC filter setting, which it changes from 0x00 to 0x22 (a lower-latency filter). That can't silence the ADC.
+
+**Root cause (medium confidence).** The Space has a dual-gain guitar input that the Plug Pro doesn't have.
+- The guitar arrives on two ADC channels: slot 3 at low gain, and slot 2 about 20 dB hotter.
+- Stock uses slot 2 at normal playing levels and only switches to slot 3 on loud peaks.
+- V5 copied the Plug Pro's input code, which reads slot 3 only, so r3 ignores slot 2 entirely.
+- That explains the hiss: high-gain models amplify the noisier low-gain channel. It also explains the missing guitar if this unit carries it mainly on slot 2.
+- One gap remains: by my analysis slot 3 should still carry some guitar, so r3 being completely silent isn't fully explained offline. Only a hardware test can settle it.
+
+**What r4 changes.** The fix is in `stock_chain_firmware.cpp`, not `codec_startup.cpp`. It replaces the slot-3-only read with calls to stock's own input functions (unpack, filter, gain, crossfade). In the compiled r4, every buffer offset, gain and call matches stock. Only 963 bytes differ from r3, all in code. The image builder's safety audits pass, and so do all the extended emulation and patch checks.
+
+**Emulation result.** With the guitar fed only into slot 2, r3 sends nothing into the amp chain and r4 does. With slot 3 only, r4 still passes the guitar. The probe's "guitar reaches output" check reports a pass even when r3 gets no input, so that check on its own proves nothing.
+
+**SHA-256 of r4:** `c24763b2d5cc0641a318559f621607f31f2e032614205e5cab5de5ecaaeff02a` (`v5/out/NGA30W_SPCNAM01_v5_seeded_r4.bin`).
+
+**Before you flash:**
+- r4 feeds the amp about 5 dB hotter than r3, because it now applies stock's input gain. Start with master low.
+- Stock also mutes the guitar using two "input present" flags. r4 deliberately skips that, so it can't add a new mute.
+- The master knob doing nothing is a separate issue that r4 doesn't change.
+- `firmware/spcnam01-payload.bin` is not stock (it hashes `5ba57f…` and already contains a V5 patch). The real stock V3.0.4 payload is `research/firmware/space-firmware-pure.bin` (`29f0fa18…`).

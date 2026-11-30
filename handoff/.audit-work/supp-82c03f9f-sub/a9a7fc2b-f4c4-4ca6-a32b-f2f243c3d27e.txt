@@ -1,0 +1,272 @@
+# SOURCE: subagent of 82c03f9f-e593-4e01-9e39-8e7eda159c68: a9a7fc2b-f4c4-4ca6-a32b-f2f243c3d27e.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/82c03f9f-e593-4e01-9e39-8e7eda159c68/subagents/a9a7fc2b-f4c4-4ca6-a32b-f2f243c3d27e.jsonl
+
+[L1 USER]
+<timestamp>Sunday, Nov 29, 2026, 2:24 PM (UTC+5:30)</timestamp>
+<user_query>
+You are a planning/research agent for Saket's "Space Tones" project in /Users/saket.gaikwad/Guitar (custom V5 firmware + Flutter app + web PWA for the NUX Mighty Space amp, SPCNAM01). The user wants to start the NEXT STAGE of the North Star vision and wants a concrete, prioritized list of next steps to choose from. This is READ-ONLY research: do NOT edit any files, do NOT build, flash, commit, or send anything to the amp.
+
+## Read first (mandatory, in this order)
+1. /Users/saket.gaikwad/Guitar/CLAUDE.md and /Users/saket.gaikwad/Guitar/HANDOFF.md
+2. mighty-tone/docs/NORTH-STAR-VISION.md (the product direction — the core of this task; read fully)
+3. mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md (authoritative platform spec; wins over all docs)
+4. mighty-tone/docs/FIRMWARE-HANDOFF-V3.md (updated today, Session 13 — the most current state; read the top ~400 lines at least, especially 'CURRENT STATE', 'Current phase', 'Still pending', 'Immediate' sections)
+5. mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md (skim for open items / feasibility notes)
+6. mighty-tone/docs/STATUS.md, mighty-tone/docs/DECISIONS.md, mighty-tone/app/CLAUDE.md
+7. handoff/chats/INDEX.md and any summary.md files whose open threads look relevant
+8. Check actual code state for the Flutter app: mighty-tone/app/lib/** (what exists: ble_midi_codec.dart, ble_midi_service.dart, preset_bytes.dart, preset_validator.dart; does lib/core/state/device_session.dart exist?), and mighty-tone/app/test/**.
+
+Note: handoff/PROJECT-KNOWLEDGE.md is STALE (says r21 flashed). Current truth per FIRMWARE-HANDOFF-V3: r24-acoustic is flashed (SHA 89255b04…), app Session 1 done (206 tests), iOS signing set up, app never yet run on a real device. Stated current phase: reload custom IRs → verify 10-band EQ audibly → s2-device-session. Verify these against the docs yourself.
+
+## Hard rules to respect in your recommendations
+- No guessing about firmware: every firmware claim must cite a doc/section or our .cpp source; if unknown say "we need to check the RE".
+- Flag any candidate step that conflicts with NORTH-STAR-VISION.md.
+- Never-send list: CC 29, 30, 83, 90/91/92, SysEx F0 43 58 40, 0x75 30 slot (save = NS op2 only). No unverified flashes.
+
+## Deliverable (your final message)
+Return a concise report with:
+1. **Where we are on the North Star** — which North Star stage/version (V1/V2/V3 or however the doc structures it) we're in, what's done, what's left for the current stage (5–8 bullets, cite doc sections).
+2. **Candidate next tasks** — 5 to 8 concrete tasks, prioritized. For each: one-line title, which North Star goal it advances, workstream (firmware / Flutter app / web PWA / hardware verification needing the user physically at the amp), rough size (S/M/L), dependencies/blockers, and whether it needs the user's hands (amp, iPhone, guitar) or can be done by an agent autonomously. Mark which ones can run in parallel.
+3. **Recommended starting point** — your top 1–2 picks and why, including a crisp first-step plan for each (files to touch, acceptance criteria, verification per the no-silent-regressions rule).
+4. Any discrepancies you found between docs (e.g. stale status) worth fixing.
+Keep it tight and readable — complete sentences, no jargon shorthand the user wouldn't know.
+</user_query>
+
+[L2 ASSISTANT]
+I'll read the mandatory docs in order, then check the app code state, and compile a prioritized report.
+
+I'm going to begin by reading the required files, keeping it efficient.
+
+[L3 ASSISTANT]
+I need to locate the phased roadmap (V1 → V2 → V3), which seems to be documented elsewhere than the North Star. I'll check the top of FIRMWARE-HANDOFF-V3 for it.
+
+[L4 ASSISTANT]
+The top of the file says Session 13, but the first section is labeled Session 11. I'm going to search for "Session 12" and "Session 13" to see whether that content is somewhere else in the file.
+
+[L6 ASSISTANT]
+I'm going to look through the SPACE-PLATFORM-REFERENCE file first, since it's large. I'll focus on the section headings, the status, and §6, starting with a grep for the headings.
+
+[L7 ASSISTANT]
+I'm checking app/CLAUDE.md, which looks out of date: it refers to r9, predates the SDK, and was never compiled. Its NAM tone ranges cap at 24, but r24 widened the validator to accept 0–100, so the two don't agree.
+
+The NAM tone ranges in the rule say bass, mid and treble stay within 24, but on r24 those CC values are remapped as v×24/100, so sending 24 would land at about 5 and come out around −7 dB. That's a real mismatch. I'll check the SPACE-PLATFORM-REFERENCE sections on CC 23–28 and the related sections to confirm which range actually applies.
+
+[L8 ASSISTANT]
+I've spotted a few stale bits: the platform ref header still says the electric firmware is flashed and the acoustic one isn't, though Session 13 shows acoustic was flashed. The no-silent-regressions CC range of ≤24 also clashes with r24's 0–100 scale, where 50 is flat. I'll check how ble_midi_codec and preset_validator handle that range, since it matters for the app code. Separately, §6 clipping indicator was done in r23, and I'm moving on to PEQ.
+
+I'm checking whether feature bit 3 (0x7FD has it set) means the Plan A DSP set was compiled into r23 or r24. I'll look through the status, decisions, chat index, and research open items, and also the app's library tree.
+
+[L9 ASSISTANT]
+The device_session.dart file doesn't exist, and the "206 tests" figure looks off since there are only three test files plus the widget test. I want to count the actual tests with a grep for `test(`, and check whether the ble_midi_service s1-transport work is finished, since the handoff and later notes disagree. Then I'll go through INDEX, STATUS.md, the latest DECISIONS entries, and the open items in FIRMWARE-MOD-RESEARCH.
+
+[L10 ASSISTANT]
+I count 122 static test() calls; the 206 figure may include loop-generated cases. I can't confirm that without running the suite, and running it is off the table here, so I'll leave it as a static count. Next I'm checking the NAM tone range in the preset validator and codec, to see whether it clamps to 24 or to 0–100.
+
+[L11 ASSISTANT]
+Now I'm checking whether the NG write values on r24 use the stored 0–100 scale or the internal 0–24 scale, since the codec's bass ≤24 assertion doesn't match that. I'll look at the NG write path in the controls code to sort it out.
+
+[L12 ASSISTANT]
+I'm checking the NG write path in nam_controls_runtime.cpp, where the valid check accepts 0–100 for every control. Next I want to see whether it stores the raw value into the stored-scale slots, since sending bass=12 on the r24 scale would then remap to about −10 dB.
+
+I'm also wondering whether the read will confirm the stored-scale suspicion, since the bug would be big for s2-amp-notifier if it does. Next I'll read the file to check.
+
+[L13 ASSISTANT]
+Looking at the NG write path, it stores the raw values into the 0–100 stored scale, while the read path decodes them back to the internal 0–24 scale for bass, mid, and treble. On the r24 build that mismatch means the app asserts bass ≤ 24, which would only let it send values that come out as −7 dB or lower, so I think that's the bug.
+
+I'm checking whether the 10-band EQ verification item and stock_catalog.dart are in place, and whether Plan A (bit 3) made it into the r23/r24 builds. I also want to look at STATUS.md, the tail of DECISIONS.md, and the open items in FIRMWARE-MOD-RESEARCH.
+
+[L14 ASSISTANT]
+I'm noting that the r24 build has MPP_ACTIVE_CHAIN_PROTOTYPE compiled in, so Plan A with Tremolo, Phaser and AutoWah is included and feature bit 3 is set. What I still don't know is whether Plan A has been run on hardware, since the docs don't say and the handoff's "What Remains" section looks out of date. I'll check VERIFICATION and STATUS for it.
+
+I'll check whether Plan A was ever tested on hardware, and I'll also look through the r22 and r23 session sections to see what they cover.
+
+[L15 ASSISTANT]
+I'm noting that there's no session tied to the r22/r23 build, and r23 brought in a clipping meter and feature bits. Next I'll read lines 797 to 905, which cover the North Star path and Session 9 Stage 0.
+
+[L16 ASSISTANT]
+I'm noting that there's a roadmap plan file for Stage 0 of the North Star Roadmap, and that the North Star doc places phases V1–V3 elsewhere. I'll read that plan file, and also check decisions STDEC-001 and STDEC-002 on the graph engine versus DaisySP blobs, since they matter for Layer 2.
+
+I'm checking the plan file's phase references against the North Star doc's V1–V3 notes.
+
+[L17 ASSISTANT]
+I'm checking the roadmap: we're between Stage 1 and Stage 2, with Stage 1 done and Stage 2 next. I'm questioning whether the Stage 0 gate, that the app compiles clean under flutter analyze, was ever actually verified, since the 206 passing tests show the tested code compiles but not necessarily the whole app.
+
+I'm noticing the roadmap has a firmware naming mismatch: one stage refers to r24 for bank × 7, but r24 was already taken for the NAM remap, and the NAM CC range maxima of 24 are stale for the same reason. Next I'll check STATUS.md for the web PWA, the app's STATUS.md, the open items in the firmware research doc, and the space-tones-context skill.
+
+[L18 ASSISTANT]
+The skill doc looks stale: it still references the r22 session and older CC ranges, and its NS op2 frame is a simplified version. There's also a conflict: the skill says acoustic signal paths skip NAM capture and use a body IR, but the r24-acoustic setup actually uses acoustic NAM captures in slots 4 and 5, so one of those decisions needs reconciling. Next I'm moving on to the firmware mod research.
+
+I'm going to skim the firmware mod research for open items, looking for unresolved questions and TODOs. I also want to check the 10-band EQ handler at 0xe847, since the Session 13 claim that it's real and audible still rests on medium confidence. I'll see whether the platform reference covers the EQ type 3 details before deciding whether to query the RE directly.
+
+[L19 ASSISTANT]
+I'm going to check the EQ rows in the platform reference for how type 3 parameters map. I also want to see what the V5 cut EQ runtime does, since it already overrides node 4, and whether that leaves the 10-band type still going to the stock handler. I'll look at cut_eq_runtime.cpp for that.
+
+[L20 ASSISTANT]
+I've confirmed that the 10-band type is routed to the stock handler, though I'm only moderately sure the stock handler actually reads bytes 36 through 46 for it. Next I'll check the web PWA's latest commit with a read-only git log on the mighty-tone repo.
+
+[L21 ASSISTANT]
+I'm also checking whether fw_check_usb.py and probe_r5_levels.py exist, and looking at the user IR save bug for cab numbers above 34. Then I want to see whether the app has a debug frame console, though that's not critical. There's also a concern that the app runs two protocol stacks in parallel, the old nam_protocol.dart and the new ble_midi_codec.dart, with amp_state.dart still on the old path and clamping to 24. I'll grep connection_state for BleTrans to see if it's still a stub.
+
+Checking how the BLE transport port is going.
+
+[L22 ASSISTANT]
+The script fw_check_usb.py isn't where I expected, even though the no-silent-regressions rule says to always run it. I'll search more broadly for it.
+
+[L23 ASSISTANT]
+I'm noticing that connection_state still points at BleMidiService, which may be an old leftover, and that isNamFirmware is hardcoded to true on connect. The BleTransportImpl from s1 doesn't seem to be wired into ConnectionNotifier yet, which falls to s2. I need to check whether a BleMidiService class actually exists in ble_midi_service.dart.
+
+[L24 ASSISTANT]
+I've noticed that `connection_state.dart` still references `BleMidiService`, a class the s1-transport rewrite removed in favor of `BleTransportImpl`. That would be a compile error, so the app likely won't build for a device as it stands, though the tests may still pass since they don't import that file. I want to check that nothing like a typedef or export is papering over the missing class.
+
+I'm checking whether a typedef or export alias for `BleMidiService` exists anywhere, which would explain why the reference still compiles.
+
+[L25 ASSISTANT]
+Confirmed that `BleMidiService` is undefined, so `connection_state.dart` won't compile and the app won't build either. `amp_state.dart` may also reference `_sendMidi` through the connection. I'm considering running `flutter analyze` as a read-only check, but it writes `.dart_tool` caches, and the user asked me not to build, so I'll skip it and
+
+I'm noting that the BLE MIDI file is uncommitted, so this rewrite isn't in git yet. I also want to check the main and router imports of the connection state, and whether the DSP sheet's NC/NW path still uses the old protocol builder. Last, I'm checking whether the Plan A flag in the r24 build config is actually linked into the build, since the docs don't record a hardware test of it.
+
+[L26 ASSISTANT]
+I'm checking whether sdram_probe is linked into the r24 build, and it doesn't appear in the object list. The Session 8 audit treats SDRAM as present based on the boot clear, while the platform reference only marks it as suggested by a boot test. I'm also noting that the r24 ELF is shared with the acoustic build, which likely uses a different seeded bank.
+
+I'm going to check the r24 firmware's feature-flag definitions directly, since the bit-3 mapping depends on whether the RELEASE branch changes it.
+
+[L27 ASSISTANT]
+The North Star doc doesn't number its stages, so the phase breakdown has to come from the roadmap plan, which lists Stages 0–7. I'm now organizing the report around where things stand.
+
+I'm laying out where the project stands: we're in V1 at the Stage 1 to Stage 2 boundary, with the NAM core and Plan A firmware already working on hardware. What's left is the device session and amp notifier work, the three UI pieces, and the hardware gate, plus a few open hardware checks. I also need to flag that the Stage 0 "app compiles clean" gate was never confirmed, since a static review found a compile break in BleMidiService.
+
+I'm turning to the remaining candidate tasks: making the app's NAM tone-scale handling match r24 (the codec and amp-state clamp disagree with how the EQ values are read and written), which has to land before the amp notifier work, and flagging that the no-silent-regressions rule conflicts with that change and needs the user's sign-off. I'm also noting the hands-on amp checks the user would need to run, such as reloading IRs, verifying the 10-band EQ, and the slot 4/5 level probe, and that the rule docs point at a fw_check_usb.py script that doesn't exist.
+
+I'm noting the remaining candidate tasks: verifying the stock EQ handler for the 10-band type on the REA side before the EQ UI work, which I can do on my own, and then the sequential chain from the amp notifier through the UI to the hardware gate. I'm also weighing the Plan A first-light test, which depends on the device session and would need the user's hands on the amp.
+
+I'm weighing a few more candidate items: the PEQ firmware change can wait until the V1 gate, since every flash wipes the user's custom IRs, so I'd batch firmware changes together. The cab IR save bug, where cabs above 34 get rejected, is a firmware fix carried over from the Session 13 open items, and I still need to check whether it conflicts with the platform reference.
+
+I'm weighing the remaining items: the cab save fix would raise the limit to 54, which the stock firmware already supports for user IRs, so it can ship in the same firmware batch as the PEQ change. I'm also adding a doc cleanup task, then ranking the list and settling on eight items, with the app first-light check and the NAM tone-scale fix as the top two that can run in parallel.
+
+Next I'm ranking the remaining items: the device session comes after the app first-light check, then the amp-side housekeeping and the 10-band EQ handler check run alongside it.
+
+I'm going through the remaining docs that have gone stale: the project knowledge file, the handoff, the skill file, the status doc, and the app guide all describe older revisions. The platform reference still says the acoustic build isn't flashed, and the firmware handoff's session table and "What Remains" section lag behind the r22 and r23 work.
+
+I'm checking the docs for stale claims: the NAM tone range still says bass is capped at 24 even though r24 should be different, the rule file points at a fw_check_usb.py script that doesn't exist (only fw_check_r23.py does), and I'm comparing what the Plan A notes say about compilation against the current build.
+
+I'm going through the remaining doc mismatches: the Plan A notes still say it isn't compiled into r22, but the r24 build enables the active-chain prototype and the related feature bit, so those NC/NW commands are live on the amp and untested. I'm also checking the skill file's acoustic guidance against the r24 acoustic slots that use NAM captures, and noting that the roadmap's "firmware r24" label for the more-slots stage now collides with the current build.
+
+I'm settling on the starting point: the app first light and device session work, with the NAM tone-scale fix folded in, then planning the first concrete steps. That means replacing the old BLE service with the new transport in connection state, adding a device session and a debug frame console, and wiring the handshake and status commands, testing against fake BLE adapters. The success bar is a clean analyze and a passing test run, with the amp-side housekeeping and EQ handler check running in parallel.
+
+I'm now checking the device-side expectations for the first-light test: the bootstrap and status values to read back from the amp, and the listen-mode bit, where the rule and the platform reference seem to disagree on what 0 and 1 mean.
+
+I'm checking the listen-mode bit wording against the platform reference before relying on it, and I'm treating the read-only session as the main safety point for the first-light test. For the second pick, I'm planning the NAM tone-scale fix across the codec maxima and write asserts, the amp-state clamps, and the validator's r24 variant.
+
+I'm settling on the r24 check: NP1 reads 0x7FD there, so r24 and later can be told apart from r23 (0x7FF) and r22 (1) by bit 4 being set and bit 1 being clear, as the platform reference's §1.3 step 3b describes. I'll also need to get the user's sign-off before changing the no-silent-regressions rule on the NAM tone range.
+
+I'm settling on two picks: the app first-light check with a read-only device session, and the r24 NAM tone-scale correction as a prerequisite before any write path, with the user handling amp-side housekeeping in parallel.
+
+[L27 ASSISTANT FINAL_SUMMARY]
+We're in V1 (roadmap Stage 2): firmware r24-acoustic is on the amp, the app's protocol layer is unit-tested, but the app has never connected to the amp. Two problems block that. `connection_state.dart` still references a class that was removed, so the app almost certainly won't compile. And the app caps NAM bass/mid/treble at 24, which on r24 means about −7 dB, not flat. Top picks: (1) get the app on the iPhone with a read-only device session (connect, confirm the firmware, list the 7 slots); (2) fix the NAM tone scale for r24 in parallel. Several status docs are stale and should be refreshed.
+
+[L28 ASSISTANT]
+We're in **V1 of the roadmap, at Stage 2 ("device layer")**. The firmware (r24-acoustic) is on the amp and the app's protocol code is unit-tested, but the app has never talked to the amp. Two code problems block that: the app probably doesn't compile right now, and its NAM bass/mid/treble limits are wrong for r24. I'd start by getting the app onto the iPhone with a read-only connection, and fix the NAM scale in parallel.
+
+## 1. Where we are on the North Star
+
+`NORTH-STAR-VISION.md` describes the destination in three layers: NAM amp core, upgraded effects, and installable plugins. It defers the phases to other docs. Those are V1/V2/V3 in `EXECUTION-PLAN.md` §4 and Stages 0–7 in the roadmap plan (`~/.cursor/plans/space_tones_north_star_roadmap_a0c4d7e6.plan.md`).
+
+- **Layer 1 (NAM amp core) works on hardware.** r24-acoustic (SHA `89255b04…`) is flashed (`FIRMWARE-HANDOFF-V3` Session 13). Slots 4 and 5 now hold acoustic captures (OMNI AC and CLP5).
+- **Stage 0 is done.** That covered the stock effect catalog, the A2-Lite converter, the TONE3000 login scaffold, and r23 firmware. The r23 additions (clip meter on NP pages 112–115, feature bits on NP page 1) are still live in r24 (`SPACE-PLATFORM-REFERENCE` §1.3 step 3b and §6).
+- **Stage 1 (app protocol core) is done in code.** That's the BLE-MIDI codec, the 128-byte preset model with r22 test fixtures, and the transport rewrite. I count 122 test declarations statically; the docs say 206 pass, which I didn't verify because this was a read-only pass.
+- **Plan A effects are already in r24 on the amp, but untested.** These are Tremolo, Phaser and AutoWah, set via SysEx ops NC/NW. The r24 build manifest enables `MPP_ACTIVE_CHAIN_PROTOTYPE`, which sets feature bit 3 (`stock_chain_firmware.cpp` lines 71–83). No doc records a hardware test.
+- **Left to finish V1:**
+  - `s2-device-session` (`lib/core/state/device_session.dart` doesn't exist yet).
+  - `s2-amp-notifier`.
+  - Three UI tasks: amp screen, patches, settings.
+  - The Stage 4 hardware test, which is the V1 exit gate.
+- **Open items at the amp (Session 13):**
+  - Reload custom IRs, because DFU wiped them.
+  - Confirm the 10-band EQ by ear.
+  - Calibrate the slot 4/5 levels, which are still placeholders.
+  - A/B the cab on vs off for the acoustic slots.
+
+## 2. Candidate next tasks (in priority order)
+
+| # | Task | North Star goal | Workstream | Size | Hands needed? |
+|---|---|---|---|---|---|
+| 1 | Get the app running on the iPhone with a debug console | V1 base | App | S | Agent does the code; you run it on iPhone + amp |
+| 2 | Fix the NAM tone scale for r24 in the app | V1 correctness | App | S | Agent only |
+| 3 | `s2-device-session`: read-only connection handshake | V1 | App | M | Agent, then a hardware check by you |
+| 4 | Housekeeping at the amp | Layer 1 quality | Hardware | S | You only |
+| 5 | Check the 10-band EQ handler in the RE (`0xe847`) | V1 EQ UI | Firmware research | S | Agent only |
+| 6 | `s2-amp-notifier`, three UI tasks, then the V1 test | V1 complete | App + hardware | L | Mostly agent; the test is you |
+| 7 | CPU meter, clip meter, and first Plan A test | Layer 2 first light, CPU meter | App + hardware | S–M | Agent, then you |
+| 8 | Firmware r25 batch: parametric EQ plus a fix so presets can use custom IRs | PEQ, custom IRs | Firmware | M | Agent builds and verifies; you flash later |
+
+What each one involves:
+
+1. **App on iPhone.** `connection_state.dart` still builds `BleMidiService(...)`, but that class no longer exists anywhere in `lib/`. The transport rewrite replaced it with `BleTransportImpl`. So the app almost certainly won't compile (`flutter analyze` would confirm), even though the unit tests pass because they never import that file. Also, `isNamFirmware` is hardcoded to `true` on connect.
+2. **NAM tone scale.** On r24, an NG write stores raw values 0–100 into `p[27..32]` (bass/mid/treble 50 = flat). An NG read, though, returns the decoded internal scale, where bass/mid/treble run 0–24 (`nam_controls_runtime.cpp` lines 28–45, `nam_controls.cpp` lines 9–15). The app still asserts bass/mid/treble ≤ 24 (`ble_midi_codec.dart` lines 593–595) and clamps the CCs to 24 (`amp_state.dart` lines 290–294). On r24, 24 decodes to about −7 dB. This has to be fixed before any write path ships.
+3. **Device session.** It depends on task 1 and runs alongside task 2.
+4. **Amp housekeeping.** Reload the IRs, toggle the EQ on Fender Twin, run `probe_r5_levels.py` for slots 4 and 5, and do the cab A/B. This can happen at any time, alongside everything else.
+5. **10-band EQ check.** The docs rate it medium confidence. For EQ types other than 4, the cut-EQ code hands off to the stock handler (`cut_eq_runtime.cpp` line 7), but the 10-band byte map is still medium confidence (`SPACE-PLATFORM-REFERENCE` §1.7, `p[4]` row), so we need to check the RE. It runs alongside everything else.
+6. **Finishing V1.** This needs tasks 2, 3 and 5 first. The UI tasks can run in parallel with each other.
+7. **Meters and Plan A.** The firmware already supports all of it (NP page 8, NP 112–115, NC/NW). It needs task 3 first. `EXECUTION-PLAN` §4.3 recommends pulling the meters forward.
+8. **Firmware r25.** Parametric EQ is rated low cost and low risk (`SPACE-PLATFORM-REFERENCE` §6). The custom IR fix is because our validator rejects cab numbers above 34 on save (Session 13 open item). Agents can build it now, but it should only be flashed after the V1 test, because every DFU flash wipes your IRs.
+
+**North Star flags:** none of these conflicts with the North Star. Plan A and the planned graph engine replace the vision's "DaisySP compiled blobs" idea, but that change is already recorded and accepted as STDEC-001/002 in `DECISIONS.md`.
+
+**What can run in parallel:** tasks 2, 4, 5 and 8 alongside task 1 or 3. Task 6 waits for 2, 3 and 5. Task 7 waits for 3.
+
+## 3. Recommended starting point
+
+**Pick 1: get the app running on the iPhone with a read-only device session (tasks 1 and 3 together).** This is the one milestone that unblocks everything else. It's also safe, because it only reads: no CCs, no NG writes, no saves.
+
+- **Files:**
+  - `lib/core/state/connection_state.dart`: switch to `BleTransportImpl(ReactiveBleAdapter())`.
+  - New `lib/core/state/device_session.dart`, following the handshake in `SPACE-PLATFORM-REFERENCE` §1.3:
+    - wait 1 s after connecting;
+    - optional version query;
+    - NP 0, then NP 1;
+    - NP pages 2, 5, 9, 23, 24 and 25;
+    - NS op1 for each of the 7 slots, one at a time;
+    - `0C` for the live preset.
+  - A small screen that logs every frame sent and received.
+  - Unit tests that use a fake BLE adapter.
+- **Pass criteria:**
+  - `flutter analyze` shows 0 errors and `flutter test` stays green.
+  - On the iPhone, NP 0 returns `NLK1` and NP 1 returns `0x7FD`.
+  - NP 25 shows the occupied mask `0x7F`.
+  - The 7 slot names appear: Twin, Dumble SSS, Dumble ODS, JTM45, OMNI AC, CLP5, AC30.
+  - NP 5 (model CRC) is not 0.
+- **Regression checks:**
+  - Strum after connecting and confirm the audio is unchanged.
+  - Grep the app for CC 29/30/83/90–92, `0x75 0x30`, and `F0 43 58 40`.
+  - The preset round-trip fixture tests still pass.
+  - Don't use the NUX app while testing.
+
+**Pick 2: fix the NAM tone scale for r24 (task 2), run by an agent alongside Pick 1.**
+
+- **Files:** `ble_midi_codec.dart` (`kNamToneMaxima`, the `buildNgWrite` asserts), `amp_state.dart` (the CC clamps), plus a helper that converts read values to stored values.
+- **Firmware detection:** apply the r24 limits only when NP 1 has bit 4 set and bit 1 clear (§1.3 step 3b).
+- **Pass criteria:**
+  - NG write with bass = 50 builds without error.
+  - A value of 101 throws.
+  - Read-to-write conversion round-trips within 1 step.
+  - The r22 fixtures still round-trip.
+- **Needs your approval:** the always-on rule `no-silent-regressions.mdc` item 3 says bass/mid/treble ≤ 24. Updating it to the r24 scale is part of this fix, and I'd want you to sign off before it changes.
+
+## 4. Doc discrepancies worth fixing
+
+- **Stale status, still saying r21/r22 or r9:** `handoff/PROJECT-KNOWLEDGE.md`, `HANDOFF.md` §4, `space-tones-context/SKILL.md`, `docs/STATUS.md`, and `app/CLAUDE.md`. The last one still says there's no Flutter SDK and the app has never compiled.
+- **`SPACE-PLATFORM-REFERENCE.md` header** still says the acoustic build is "NOT YET FLASHED".
+- **`FIRMWARE-HANDOFF-V3.md` internal inconsistencies:**
+  - The Session 11 table says s1-transport is "in progress" and r24 is "ready to flash".
+  - "What Remains" (around lines 327–361) still says r22 is blocked on ARM GCC.
+  - "How to Resume" says the "APP REDESIGN phase".
+  - There are no entries for the r22 or r23 sessions.
+- **NAM range "bass ≤ 24":** the regression rule, SKILL §2, the roadmap constraints, `app/CLAUDE.md` and the codec all say it. It's only correct for r23 (`SPACE-PLATFORM-REFERENCE` §7 rule 2).
+- **Missing script:** the rule and Session 13 both tell you to run `fw_check_usb.py`, but only `firmware/v5/fw_check_r23.py` exists.
+- **Listen flag wording:** the regression rule says "Listen mode = 0 (audio not disabled)", but §1.3 says listen bit 0 = audible. Check which is right against real script output.
+- **Plan A status:** the docs say it was "not compiled into r22", but r24 includes it (build manifest and feature bit 3).
+- **Acoustic approach:** SKILL §6 says "Acoustic → no NAM capture; use body IR", which contradicts the acoustic NAM captures now in slots 4 and 5.
+- **Name clash:** the roadmap item `s5-more-slots` calls the bank-switching firmware "r24", which collides with the real r24. It should be renamed r25 or later.
+
+I'm writing up the final report now.
+

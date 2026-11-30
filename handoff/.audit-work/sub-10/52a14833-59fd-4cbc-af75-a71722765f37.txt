@@ -1,0 +1,353 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: 52a14833-59fd-4cbc-af75-a71722765f37.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/52a14833-59fd-4cbc-af75-a71722765f37.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 11, 2026, 2:36 PM (UTC+5:30)</timestamp>
+<user_query>
+Update the project context files for the Space Tones project with all architectural decisions made today. Read the current files, then update them accurately.
+
+## Files to update
+
+1. `/Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md` — the primary AI context file
+2. `/Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md` — build/task status
+
+## Read these first to understand current state
+
+- `/Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md` (current, 270 lines)
+- `/Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md` (current)
+- Check if `/Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/peq_model.dart` exists
+- Check if `/Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/patches_state.dart` exists
+- Run: `find /Users/saket.gaikwad/Guitar/mighty-tone/app/lib -name '*.dart' | wc -l` to get current file count
+
+## Key decisions/facts to incorporate (add if not already present)
+
+### Signal chain architecture (update/confirm these are accurate)
+- Every slot starts EMPTY. User adds only the blocks they need. Bypassed/empty slots use zero CPU.
+- Only 1 NAM block can run in the live audio chain at any time (RAM constraint: 84KB per NAM instance, 644 bytes free)
+- The 7 firmware slots are PRESET STORAGE only — which NAM model reference is saved where. Only 1 runs audio at a time.
+- NAM effect captures (drive, comp pedals from TONE3000) cannot run as separate blocks from the NAM amp — same 84KB RAM per model regardless of pedal type. Drive, comp, gate stay as conventional DSP.
+- Amp+cab auto-bypass: when NamGearType.ampCab capture loads into NAM slot, cab IR slot is auto-bypassed (implemented in amp_state.dart + chain_block_card.dart + chain_strip.dart)
+
+### Effect blocks — quality upgrade path
+- DaisySP (MIT licensed, ARM Cortex-M7 optimised) is the source library for replacement effects
+- DaisySP AutoWah already ported in upstream NAMLNK24 — proves the overlay ABI works
+- Porting one DaisySP block = ~2-3 days (adapting tested code into known 4KB overlay slot format)
+- Priority order: ReverbSc first (biggest quality gap), then 4-6 band parametric EQ, then drives/mods
+- Can parallelise: 4 effects simultaneously = full replacement library in under 1 week
+- Source: `~/Guitar/.research/mighty-nam/firmware/tools/auto-wah-prototype/` is the reference implementation pattern
+
+### Modular plugin system (explain simply)
+- Today: adding a new effect requires rebuilding whole firmware + reflashing from a computer
+- Goal: Space Tones app can install a new 4KB effect block over BLE directly to the amp, like installing an app on a phone
+- User can also offload unused effects to make room for new ones
+- Infrastructure mostly exists (overlay system is already modular); missing piece is runtime BLE flash-write path (~20-24 firmware days for MVP)
+- V3 milestone in the roadmap
+
+### NAMLNK30 port (V1.1, ~2-4 firmware days)
+- Adds a movable Stock Amp block (any of 29 NUX amp models) as a second DSP stage alongside NAM
+- Chain: [Drive DSP] → [NAM Amp] → [Stock Amp tone-stack] → [Cab IR] → effects
+- Zero RAM cost, flash overlays already present
+- Source: upstream `~/Guitar/.research/mighty-nam/` commit 826cf3e
+
+### What was clarified today
+- 'All NAM blocks' is impossible (RAM) — the app/firmware design is: 1 NAM slot + conventional DSP for everything else
+- 'Two NAM slots for amp+cab' is solved by amp+cab combined captures (already on TONE3000, already working)
+- Stereo split: not feasible in current firmware, deferred post-V2
+- Drums/looper/metronome: should survive SPCNAM01 flash but needs hardware verification
+- EQ: V1 = graphic EQ (CC 31-42), V2 = parametric (firmware change B, medium-hard)
+- QR preset sharing: encodes chain config + NAM hashes only (not full weights)
+
+## STATUS.md updates
+
+Add/update:
+- Amp+cab auto-bypass: ✅ Implemented (amp_state.dart +37, chain_block_card.dart +55, chain_strip.dart +9)
+- CLAUDE.md: ✅ 270 lines, complete firmware roadmap
+- P0 remaining items (for V1 device testing):
+  1. Wire ConnectionNotifier.startScan() → BleMidiService (the real BLE gap)
+  2. BLE SysEx sends: loadCapture, optimizeChain, updatePeqBand (all stubbed with // TODO)
+  3. sendToAmp() 125-byte preset (stubbed in patches_state.dart)
+  4. WebView OAuth launch for TONE3000
+  5. defaultParamsForGearType() — hardcoded fader sets per gear type
+  6. Graphic EQ widget for V1 (vertical sliders, CC 31-42)
+- P1 (V1.1 firmware): NAMLNK30 stock amp block port (~2-4 days)
+- P2 (V2 firmware): DaisySP ReverbSc overlay, parametric EQ DSP
+- P3 (V3 firmware): Modular plugin install via BLE (~20-24 days)
+
+Return: confirm both files updated, line counts.
+</user_query>
+
+[L2 ASSISTANT]
+Let me read the current files first, then update them with the new information.
+
+[L3 ASSISTANT]
+Now I have all the information I need. Let me analyze what needs to be updated:
+
+**CLAUDE.md updates needed:**
+1. Signal chain - "Every slot starts EMPTY" - already in CLAUDE.md at line 82, just confirm it's there ✅
+2. RAM constraint clarification - 84KB per NAM instance, 644 bytes free (CLAUDE.md says ~780 bytes free, needs update to 644 bytes)
+3. 7 firmware slots are PRESET STORAGE only - not in CLAUDE.md clearly
+4. NAM effect captures (drive, comp pedals) cannot run as separate blocks - clarify this
+5. Amp+cab auto-bypass is implemented and should be noted as such, the DaisySP effect blocks section needs more detail, and the NAMLNK30 port section is missing its upstream commit reference. I also notice there's no "what was clarified today" section yet. Going through the differences: the RAM figure needs correcting from ~780 to ~644 bytes free, the firmware slots need explicit clarification as preset storage only, and the NAM effect capture limitations need to be spelled out.
+
+The amp+cab auto-bypass description exists but doesn't confirm it's actually implemented across the relevant files. The DaisySP upgrade path is missing specific references to the auto-wah prototype research, the parallelization timeline estimate, and the per-block time estimate. I also need to add the NAMLNK30 upstream commit reference, create the clarification section, add patches_state.dart to the key directories list, and note the source for the V1.1 port.
+
+For STATUS.md, I'm planning to mark auto-bypass as implemented, refine the P0 items to match specifics, and add P1/P2/P3 firmware milestones. Now I'm drafting the actual CLAUDE.md edits: updating the byte count, clarifying that the 7 firmware slots are preset storage rather than active audio paths, and noting that NAM effect captures use the same RAM footprint as amp models regardless of pedal type.
+
+I'll also add the DaisySP reference path, parallelization notes, the upstream commit reference, a "clarified today" section, and patches_state.dart to the key directories list — doing targeted edits rather than rewriting the whole file.
+
+[L4 ASSISTANT]
+Now I'll apply all the targeted updates. Let me start with CLAUDE.md:
+
+[L4 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: - RAM is the binding constraint, not CPU: each NAM instance needs 84,024 bytes of RAM. SPCNAM01 currently has ~780 bytes free. A second NAM instance requires a ~84KB RAM remap of the firmware layout.
+NEW: - RAM is the binding constraint, not CPU: each NAM instance needs 84,024 bytes of RAM. SPCNAM01 currently has ~644 bytes free. A second NAM instance requires a ~84KB RAM remap of the firmware layout.
+
+[L5 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: ### 7 firmware default captures
+Baked into SPCNAM01.bin as defaults only — user can swap any slot with any
+TONE3000 capture.
+
+### Slot lifecycle
+Slots start **EMPTY** (blank). User loads captures from the TONE3000 library.
+NEW: ### 7 firmware default captures
+Baked into SPCNAM01.bin as defaults only — user can swap any slot with any
+TONE3000 capture.
+
+> **PRESET STORAGE vs AUDIO:** The 7 firmware slots are **preset storage only** — they record which NAM model reference is saved in each slot position. Only **1 NAM instance runs audio at any time** (RAM constraint). Loading a different slot is a reference swap, not spawning a second DSP instance.
+
+### Slot lifecycle
+Slots start **EMPTY** (blank). User adds only the blocks they need. Bypassed or empty slots consume zero CPU.
+
+User loads captures from the TONE3000 library.
+
+[L6 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: NAM slot: 1 dedicated NAM amp block. Drive, gate, comp and all other slots use stock NUX DSP overlays. Do NOT present every slot as TONE3000-browseable in the app UI — only the NAM slot and the Cab slot (for user IR loading) have custom load flows. All other slots use the stock NUX effect picker.
+NEW: NAM slot: 1 dedicated NAM amp block. Drive, gate, comp and all other slots use stock NUX DSP overlays. Do NOT present every slot as TONE3000-browseable in the app UI — only the NAM slot and the Cab slot (for user IR loading) have custom load flows. All other slots use the stock NUX effect picker.
+
+> **NAM effect captures (pedal types):** TONE3000 hosts NAM captures typed as drive pedals, compressors, etc. These **cannot** run as separate concurrent blocks from the NAM amp — each is an 84KB NAM instance regardless of pedal type. Drive, comp, and gate blocks **must** stay as conventional DSP overlays. The only supported NAM block in V1 is the amp/amp-cab slot.
+
+[L7 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: - AmpNotifier.loadCapture() should detect ampCab and call bypassSlot(cabSlotIndex) automatically
+- This is the V1 answer to 'two NAM blocks for amp + cab' — zero firmware change required
+- tone3000_catalog.dart already parses both 'amp-cab' and 'amp_cab' → NamGearType.ampCab (line 92-95)
+NEW: - AmpNotifier.loadCapture() should detect ampCab and call bypassSlot(cabSlotIndex) automatically
+- **✅ IMPLEMENTED** — amp+cab auto-bypass is live in `amp_state.dart` (+37 lines), `chain_block_card.dart` (+55 lines), `chain_strip.dart` (+9 lines)
+- This is the V1 answer to 'two NAM blocks for amp + cab' — zero firmware change required
+- tone3000_catalog.dart already parses both 'amp-cab' and 'amp_cab' → NamGearType.ampCab (line 92-95)
+
+[L8 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: **V2 (rolling DSP upgrades via NAMLNK13 FX-block ABI)**
+Priority order:
+1. DaisySP ReverbSc — replace stock Hall overlay (highest musical ROI)
+2. 4-6 band parametric EQ biquad — replaces fixed-frequency graphic EQ (peq_model.dart is already built for V2)
+3. Additional DaisySP mod/drive algorithms per release
+Use the proven fx_blocks.ld ABI from NAMLNK13. Add one effect at a time via the running plugin backlog.
+NEW: **V2 (rolling DSP upgrades via NAMLNK13 FX-block ABI)**
+Priority order:
+1. DaisySP ReverbSc — replace stock Hall overlay (highest musical ROI, biggest quality gap)
+2. 4-6 band parametric EQ biquad — replaces fixed-frequency graphic EQ (peq_model.dart is already built for V2)
+3. Additional DaisySP mod/drive algorithms per release
+Use the proven fx_blocks.ld ABI from NAMLNK13. Add one effect at a time via the running plugin backlog.
+
+**DaisySP effect blocks — quality upgrade details:**
+- Source library: [DaisySP](https://github.com/electro-smith/DaisySP) — MIT licensed, ARM Cortex-M7 optimised
+- DaisySP AutoWah is **already ported** in upstream NAMLNK24 at `~/Guitar/.research/mighty-nam/firmware/tools/auto-wah-prototype/` — proves the 4KB overlay ABI works; use as reference implementation pattern
+- Porting one DaisySP block ≈ 2-3 days (adapting tested code into the known 4KB overlay slot format)
+- Can parallelise: 4 effects simultaneously → full replacement library in under 1 week
+
+[L10 ASSISTANT]
+Good, I can see the file has already been updated with the NAMLNK30 upstream commit 826cf3e. The V1.1 section already has the commit reference. Now I need to update the V2 section and add the DaisySP details. Let me do the edit:
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: ### V2 (rolling DSP upgrades via NAMLNK13 FX-block ABI)
+Priority order:
+1. DaisySP ReverbSc — replace stock Hall overlay (highest musical ROI)
+2. 4-6 band parametric EQ biquad — replaces fixed-frequency graphic EQ (peq_model.dart is already built for V2)
+3. Additional DaisySP mod/drive algorithms per release
+Use the proven fx_blocks.ld ABI from NAMLNK13. Add one effect at a time via the running plugin backlog.
+NEW: ### V2 (rolling DSP upgrades via NAMLNK13 FX-block ABI)
+Priority order:
+1. DaisySP ReverbSc — replace stock Hall overlay (highest musical ROI, biggest quality gap)
+2. 4-6 band parametric EQ biquad — replaces fixed-frequency graphic EQ (peq_model.dart is already built for V2)
+3. Additional DaisySP mod/drive algorithms per release
+Use the proven fx_blocks.ld ABI from NAMLNK13. Add one effect at a time via the running plugin backlog.
+
+**DaisySP effect blocks — porting details:**
+- Source library: [DaisySP](https://github.com/electro-smith/DaisySP) — MIT licensed, ARM Cortex-M7 optimised
+- DaisySP AutoWah is **already ported** in upstream NAMLNK24; proves the 4KB overlay ABI works
+- Reference implementation pattern: `~/Guitar/.research/mighty-nam/firmware/tools/auto-wah-prototype/`
+- Porting one DaisySP block ≈ 2-3 days (adapting tested code into the known 4KB overlay slot format)
+- Can parallelise: 4 effects simultaneously → full replacement library in under 1 week
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: ### V3 (modular plugin system — ~20-24 firmware days)
+Single-user-plugin slot architecture:
+- Reserve one overlay window as a user-plugin slot
+- New 16KB flash sector (~0x303a8000) to hold 4 user plugins + manifest
+- NP SysEx family: NP_INSTALL, NP_LIST, NP_ACTIVATE, NP_UNINSTALL
+- App: Plugin catalog screen (github-hosted JSON manifest), install over BLE, CPU/RAM meter per plugin
+- This is the differentiator over santismo: live-install community DSP without full reflash
+- Plugin authoring: Faust DSP compiler → same Zig toolchain → 4KB .overlay binary
+NEW: ### V3 (modular plugin system — ~20-24 firmware days)
+Single-user-plugin slot architecture:
+- Reserve one overlay window as a user-plugin slot
+- New 16KB flash sector (~0x303a8000) to hold 4 user plugins + manifest
+- NP SysEx family: NP_INSTALL, NP_LIST, NP_ACTIVATE, NP_UNINSTALL
+- App: Plugin catalog screen (github-hosted JSON manifest), install over BLE, CPU/RAM meter per plugin
+- This is the differentiator over santismo: live-install community DSP without full reflash
+- Plugin authoring: Faust DSP compiler → same Zig toolchain → 4KB .overlay binary
+
+**Plain-language description:** Today you need a computer to install new effects (full firmware reflash). V3 lets the Space Tones app install a new 4KB effect block over BLE directly to the amp — like installing an app on a phone. Users can also offload unused effects to make room for new ones. The overlay infrastructure is already modular; the missing piece is the runtime BLE flash-write path (~20-24 firmware days for MVP).
+
+[L12 ASSISTANT]
+Now add a "What was clarified today" section before "Ruled out" and update the Key Directories to include `patches_state.dart`:
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: ### Ruled out (do not revisit)
+NEW: ### Clarifications (Nov 11 2026 — do not re-debate these)
+- **'All NAM blocks' is impossible** — RAM constraint makes it 1 NAM slot + conventional DSP for everything else. This is final for V1/V1.1/V2.
+- **'Two NAM slots for amp+cab'** is solved by combined amp+cab captures already on TONE3000 (already working via auto-bypass).
+- **Stereo split**: not feasible in current firmware; deferred post-V2.
+- **Drums/looper/metronome**: should survive SPCNAM01 flash but needs hardware verification.
+- **EQ**: V1 = graphic EQ (CC 31-42); V2 = parametric (firmware change B, medium-hard).
+- **QR preset sharing**: encodes chain config + NAM model hashes only — not full model weights.
+
+### Ruled out (do not revisit)
+
+[L13 ASSISTANT]
+Now add `patches_state.dart` to the Key Directories section:
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD:     state/
+      amp_state.dart            — AmpState + AmpNotifier (undo/redo, chain ops)
+      nam_library_state.dart    — NamLibraryState + NamLibraryNotifier
+      connection_state.dart     — ConnectionState + ConnectionNotifier
+NEW:     state/
+      amp_state.dart            — AmpState + AmpNotifier (undo/redo, chain ops)
+      nam_library_state.dart    — NamLibraryState + NamLibraryNotifier
+      connection_state.dart     — ConnectionState + ConnectionNotifier
+      patches_state.dart        — PatchesState + PatchesNotifier (preset list, sendToAmp stub)
+
+[L14 ASSISTANT]
+Now update STATUS.md:
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md]
+OLD: _Last updated: Nov 10, 2026 (static analysis pass; Flutter SDK not installed on this machine)_
+NEW: _Last updated: Nov 11, 2026 (architecture decisions locked; amp+cab auto-bypass implemented)_
+
+[L16 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md]
+OLD: ## Recent Fixes (Nov 10, 2026)
+NEW: ## Implemented (Nov 11, 2026)
+
+1. **Amp+cab auto-bypass** — ✅ Implemented in `amp_state.dart` (+37 lines), `chain_block_card.dart` (+55 lines), `chain_strip.dart` (+9 lines). When a `NamGearType.ampCab` capture loads into the NAM slot, the cab IR slot is auto-bypassed and shows a 'Cab bypassed — combined capture' badge.
+2. **CLAUDE.md** — ✅ 270+ lines; full firmware roadmap, architecture clarifications (Nov 11), DaisySP porting details, modular plugin plain-language description.
+
+---
+
+## Recent Fixes (Nov 10, 2026)
+
+[L17 ASSISTANT]
+Now update the P0/P1/P2 priority tiers to match the specific items requested:
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md]
+OLD: ### P0 — Minimum for first device-connected test
+
+1. Wire `ConnectionNotifier` → `BleMidiService` scan/connect/disconnect
+2. Wire `AmpNotifier` CC/SysEx sends via `MidiProtocol` + `BleMidiService`
+3. Wire `NamLibraryNotifier` BLE read/transfer via `NamProtocol` + `BleMidiService`
+4. TONE3000 OAuth WebView flow (login → download → load into slot)
+5. Preset round-trip (load from device SysEx → Hive persist → save back)
+
+### P1 — Core product features for V1
+
+6. `defaultParamsForGearType(NamGearType)` — hardcoded control sets per gear type
+7. CPU budget meter + guard (AmpState + AmpScreen UI)
+8. Patches screen wired to Hive + device preset slots
+9. NAM library wired to live `namLibraryProvider` data
+10. BPM sync between DrumsScreen and `ampProvider`
+11. Chain reorder hardware validation
+
+### P2 — Post-V1
+
+12. 10-band PEQ (pending firmware space audit)
+13. PEQ canvas widget
+14. Tuner screen
+15. Stereo split (pending firmware confirmation)
+16. QR share/load (`BossActionButton` stubs)
+17. Scan/connect UI dialog
+NEW: ### P0 — Minimum for first device-connected test (app work)
+
+1. **Wire `ConnectionNotifier` → `BleMidiService`** — `startScan()` calls `_setState` only; needs to call `BleMidiService.startScan()` and react to BLE state stream. This is the critical BLE gap.
+2. **BLE SysEx sends** — `loadCapture()`, `optimizeChain()`, `updatePeqBand()` are all stubbed with `// TODO` in `amp_state.dart`; need wiring through `MidiProtocol` + `BleMidiService`.
+3. **`sendToAmp()` 125-byte preset** — stubbed in `patches_state.dart`; needs `MidiProtocol.buildPresetBytes()` + BLE send.
+4. **TONE3000 OAuth WebView** — `NamLibraryNotifier.loginToTone3000()` has a TODO for `webview_flutter` launch; `Tone3000Client` PKCE flow is fully implemented and waiting.
+5. **`defaultParamsForGearType(NamGearType)`** — hardcoded fader sets per gear type not yet implemented; all gear types currently default to a single `Level` fader.
+6. **Graphic EQ widget** — vertical sliders for V1 (6 bands, CC 31-42, fixed centres: 100/200/400/800/1.6k/3.2kHz).
+
+### P1 — V1.1 firmware (app-side support)
+
+- **NAMLNK30 stock amp block** — port from upstream commit 826cf3e (~2-4 firmware days); app needs a new `StockAmpSelector` in `effect_editor.dart` to pick from 29 NUX amp models as a tone-stack stage.
+
+### P2 — V2 firmware DSP upgrades
+
+- **DaisySP ReverbSc overlay** — replace stock Hall; reference: `~/Guitar/.research/mighty-nam/firmware/tools/auto-wah-prototype/` (~2-3 days firmware)
+- **Parametric EQ DSP** — firmware Change B; `peq_model.dart` + `PeqWidget` already designed for V2
+
+### P3 — V3 modular plugin system
+
+- **Runtime BLE flash-write path** for user-plugin slot (~20-24 firmware days for MVP)
+- App: Plugin catalog screen, install/offload over BLE, CPU/RAM meter per plugin
+
+[L18 ASSISTANT]
+Now update the "What's Pending" section P0 to match the new clarity:
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md]
+OLD: ### Must-fix before any device testing (P0)
+
+1. **Wire `ConnectionNotifier` to `BleMidiService`** — `startScan()` / `connect()` / `disconnect()` methods have TODO comments; they need to call `BleMidiService` and react to state stream
+2. **Wire `AmpNotifier` BLE sends** — `loadCapture()`, `bypassSlot()`, `setParameter()`, `setNamTone()`, `optimizeChain()`, `savePreset()` all have `// TODO: send … via MidiProtocol` or `BleMidiService`
+3. **Wire `NamLibraryNotifier` BLE transfers** — `loadFromDevice()`, `downloadCapture()`, `transferToDevice()` are stubs
+NEW: ### Must-fix before any device testing (P0)
+
+1. **Wire `ConnectionNotifier` to `BleMidiService`** — `startScan()` / `connect()` / `disconnect()` methods have TODO comments; they need to call `BleMidiService` and react to state stream
+2. **BLE SysEx sends** — `loadCapture()`, `optimizeChain()`, `updatePeqBand()` (and `bypassSlot()`, `setParameter()`, `setNamTone()`, `savePreset()`) all have `// TODO: send … via MidiProtocol` or `BleMidiService`
+3. **`sendToAmp()` 125-byte preset** — stubbed in `patches_state.dart`
+4. **Wire `NamLibraryNotifier` BLE transfers** — `loadFromDevice()`, `downloadCapture()`, `transferToDevice()` are stubs
+
+[L19 ASSISTANT]
+Now let me verify the final line counts:
+
+[L20 ASSISTANT FINAL_SUMMARY]
+Both files updated with all Nov 11 architectural decisions:\n\n- **CLAUDE.md**: 270 → **295 lines**. Added: 644 bytes free RAM (corrected from 780), PRESET STORAGE vs AUDIO clarification, empty-slot zero-CPU note, NAM-pedal-captures-cannot-run-separate-blocks warning, amp+cab auto-bypass ✅ IMPLEMENTED annotation, DaisySP porting details (2-3 days/block, auto-wah reference path, parallelization estimate), V3 plain-language plugin description, Nov 11 clarifications section (stereo split deferred, QR encoding, drums TBD, etc.), `patches_state.dart` in Key Directories.\n- **STATUS.md**: 204 → **208 lines**. Added Nov 11 Implemented section (amp+cab auto-bypass with file line deltas), restructured P0 to the 6 specific items (BLE gap, 3 SysEx stubs, WebView OAuth, defaultParamsForGearType, graphic EQ widget), plus new P1/P2/P3 firmware milestone tiers.\n- Dart file count: **41 files** (both `peq_model.dart` and `patches_state.dart` confirmed present).
+
+[L21 ASSISTANT]
+Both files updated. Here's a summary of all changes made:
+
+---
+
+### `CLAUDE.md` — 270 → **295 lines**
+
+| Section | Change |
+|---|---|
+| RAM constraint | `~780 bytes` → `~644 bytes` free |
+| Slot lifecycle | Added "every slot starts EMPTY, bypassed/empty = zero CPU" |
+| 7 firmware slots | Added callout: **PRESET STORAGE only** — only 1 NAM instance runs audio at any time |
+| NAM pedal captures | Added warning: drive/comp NAM captures **cannot** run as separate blocks — same 84KB RAM each; those stay conventional DSP |
+| Amp+cab auto-bypass | Added **✅ IMPLEMENTED** note with file names and line deltas |
+| V2 DaisySP section | Added: MIT license note, auto-wah reference path (`tools/auto-wah-prototype/`), 2-3 days/block estimate, parallelization (4 blocks simultaneously = library in <1 week) |
+| V3 modular plugins | Added plain-language description of the "install like an app over BLE" vision |
+| Clarifications section | New section capturing all Nov 11 "don't re-debate" decisions (stereo split deferred, QR encoding scheme, drums needs hw verification, EQ V1/V2 split) |
+| Key Directories | Added `patches_state.dart` |
+
+---
+
+### `STATUS.md` — 204 → **208 lines**
+
+| Section | Change |
+|---|---|
+| Last updated date | Nov 10 → **Nov 11 2026** |
+| New "Implemented Nov 11" section | Amp+cab auto-bypass ✅ with exact file+line deltas; CLAUDE.md ✅ note |
+| P0 items | Rewritten to the 6 specific items: BLE gap in `startScan()`, 3 SysEx stubs (`loadCapture`, `optimizeChain`, `updatePeqBand`), `sendToAmp()` 125-byte in `patches_state.dart`, WebView OAuth, `defaultParamsForGearType()`, graphic EQ widget |
+| P1 firmware | NAMLNK30 stock amp block port (~2-4 days, commit 826cf3e) |
+| P2 firmware | DaisySP ReverbSc overlay + parametric EQ DSP |
+| P3 firmware | Modular plugin BLE flash-write (~20-24 days) |

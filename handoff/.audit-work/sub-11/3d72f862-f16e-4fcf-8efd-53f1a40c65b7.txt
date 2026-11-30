@@ -1,0 +1,455 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 3d72f862-f16e-4fcf-8efd-53f1a40c65b7.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/3d72f862-f16e-4fcf-8efd-53f1a40c65b7.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 11:48 AM (UTC+5:30)</timestamp>
+<user_query>
+Fix specific build and DSP quality bugs in the Plan A implementation. Read the mandatory context docs first, then apply surgical fixes only.
+
+## Mandatory reading before any changes
+1. `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — authoritative spec
+2. `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — binary composition and session history
+3. `mighty-tone/firmware/v5/src/target/link/active_chain.cpp` — Plan A dispatch hook (read in full)
+4. `mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp` — SysEx handlers (read in full)
+5. `mighty-tone/firmware/v5/src/target/link/active_chain.hpp` — enums and structs
+6. `mighty-tone/firmware/v5/src/target/link/fx_blocks.cpp` — the REAL FX A/B engine (read carefully — this is the reference quality implementation)
+
+## Confirmed facts from deep firmware analysis (Opus 5.5, agent 0cb1e981)
+
+- Audio frame = **8 samples** (not 128). At 48kHz = 166.7µs/frame. Fault latch at ≥150 ticks/frame.
+- **SDRAM is confirmed present and working.** Boot code clears all 16MB at `0x59ee`. Stock ring buffer at `0x80100000–0x80184100`. No probe needed.
+- FX A/B are NOT DaisySP. They are custom `mpp::fx::Engine` in `fx_blocks.cpp`. DaisySP source is NOT in the repo.
+- Plan A free STATE after cache trim: **~396 bytes**.
+- BANKCODE free: **656 bytes**. Plan A's new code adds ~1000B to BANKCODE → **overflows by ~344B**.
+- `light_sin` lands in `.text`, overflows the fixed `0x204b8` kernel anchor by 84B.
+- Stock effect arenas: delay 256KB at `0x2025C000`, reverb 256KB at `0x2021C000`, EFX 32KB, compressor 32KB, mod 32KB — all completely separate from STATE. Borrowable when slots are overridden.
+- 27.6KB free at `0x20314400–0x2031B000` in retired amp arena.
+
+## Bug 1: Compiler warnings (-Werror failures)
+
+In `active_chain.cpp`, `process_phaser` and `process_autowah` have unused parameters (likely the right-channel output `float* iR` or similar). Find them and fix by either using the parameter or casting to `(void)iR;`. Do not remove the parameters — the caller signature must match.
+
+## Bug 2: BANKCODE overflow (+344B over limit)
+
+The fix is to raise the BANKCODE cap in the builder/linker. In `mighty-tone/firmware/v5/src/target/link/usb_nam.ld` (the linker script), find the BANKCODE region size and raise it by at least 512B (to give headroom). Also check `space_image_builder_v5.py` or any builder script that enforces the BANKCODE size limit and update it to match.
+
+If `light_sin` specifically overflows `.text`, annotate it with `__attribute__((section(".banktext")))` to place it in BANKCODE instead.
+
+## Bug 3: Phaser is an integrator (unbounded state growth)
+
+The current phaser code uses: `y = a*x + (1-a)*z; z' = y + a*z` which is NOT an allpass — it's an integrator that accumulates forever.
+
+Replace `process_phaser` with a correct 2-stage first-order allpass phaser:
+```cpp
+static void process_phaser(LightState& s, float* L, float* R) noexcept {
+    // LFO
+    s.phase += s.param0 * (1.0f / 48000.0f);
+    if (s.phase > 1.0f) s.phase -= 1.0f;
+    const float lfo = light_sin(s.phase);
+    const float a = 0.4f * lfo; // allpass coefficient, |a| < 1 always
+    
+    // 2-stage allpass: y = -a*x + d + a*y_prev; d_next = x
+    // Store two delay states in LightState fields
+    // param1 = stage1 delay, use a second state field
+    // Since LightState only has phase/param0/param1, use param1 for stage1 and add stage2 to padding
+    // Actually store stage2 in pad bytes reinterpreted as float
+    float* stage2 = reinterpret_cast<float*>(&s.pad[0]);
+    
+    // Stage 1
+    const float x1 = *L;
+    const float y1 = -a * x1 + s.param1 + a * (s.param1); // wrong
+    // Correct allpass: y[n] = -a*x[n] + x[n-1] + a*y[n-1]
+    // Let d1 = x[n-1], d2 = y[n-1] for stage 1
+    // We only have param1 for one state — use a simpler correct version:
+    
+    // Single-stage correct allpass (stable, no accumulation):
+    // y[n] = a * (x[n] - y[n-1]) + x[n-1]
+    // param1 = x_prev (input delay)
+    const float y = a * (x1 - s.param1) + s.param1; // This is WRONG too
+    
+    // CORRECT allpass: y[n] = -a*x[n] + x[n-1] + a*y[n-1]
+    // Needs TWO states: x_prev and y_prev
+    // LightState has: phase(4B), param0(4B), param1(4B), algo(1B), pad[3]
+    // Reuse pad bytes for y_prev (4B would overflow, use 3B — not enough for float)
+    // 
+    // SOLUTION: Store both x_prev and y_prev in param1 (32-bit) by using fixed-point
+    // OR: expand LightState to 20B and add a second float state
+    s.param1 = 0; // placeholder
+    *L = x1 * (1.0f - 0.3f * fabsf(lfo)); // simple gain mod as placeholder
+    *R = *L;
+}
+```
+
+Actually, do this properly: **expand `LightState` to include a second `float state1`** field for the phaser's y_prev. The current struct is 16B. Adding one float makes it 20B. For 9 slots: 9 × 20 = 180B (still fits in ~396B free).
+
+Correct allpass phaser:
+```cpp
+struct LightState {
+    float phase;   // LFO phase 0..1
+    float param0;  // rate (Hz)
+    float param1;  // depth / input delay state
+    float state1;  // output delay state (phaser y_prev) or LP state (autowah)
+    uint8_t algo;
+    uint8_t pad[3];
+}; // 20 bytes
+
+// Correct allpass phaser:
+static void process_phaser(LightState& s, float* L, float* R) noexcept {
+    s.phase += s.param0 * (1.0f / 48000.0f);
+    if (s.phase > 1.0f) s.phase -= 1.0f;
+    const float a = 0.4f * light_sin(s.phase); // |a| ≤ 0.4, always stable
+    const float x = *L;
+    // y[n] = -a*x[n] + x[n-1] + a*y[n-1]  (correct first-order allpass)
+    const float y = -a * x + s.param1 + a * s.state1;
+    s.param1 = x;    // x[n-1] ← x[n]
+    s.state1 = y;    // y[n-1] ← y[n]
+    const float wet = s.param0; // depth blend — wait, param0 is rate
+    // blend: use a fixed 0.5 wet for now
+    *L = 0.5f * x + 0.5f * y;
+    *R = *L; // stereo
+}
+```
+
+Update the `static_assert` in `active_chain.hpp` for the new struct size.
+
+## Bug 4: AutoWah has no dry path and drops right channel
+
+Fix `process_autowah` to:
+1. Output stereo (copy L to R after processing)
+2. Add a dry/wet blend so sensitivity=0 gives dry signal (not silence)
+
+```cpp
+static void process_autowah(LightState& s, float* L, float* R) noexcept {
+    const float in = *L;
+    // Envelope follower
+    const float env = fabsf(in);
+    s.phase = s.phase * 0.999f + env * 0.001f;
+    // Cutoff frequency
+    const float fc = 200.0f + s.phase * s.param0 * 4000.0f;
+    const float w = fc * (3.14159f / 48000.0f);
+    const float g = w / (1.0f + w);
+    // 1-pole LP (state1 for autowah)
+    s.state1 = s.state1 + g * (in - s.state1);
+    // Dry/wet: sensitivity blends from dry (0) to wet (1)
+    *L = in * (1.0f - s.param0) + s.state1 * s.param0;
+    *R = *L; // stereo
+}
+```
+
+## Verification after changes
+
+After making changes, report:
+1. Files changed and what was changed
+2. New BANKCODE usage estimate (should be under new cap)
+3. New `.bss` for `g_light_state[9]` (9 × 20B = 180B now, still fits)
+4. Confirm: no CC 29/30/83 sent, `engines[0]`/`engines[1]` untouched
+5. Any remaining concerns
+
+## Important: Do NOT
+- Change the NS op NC or NS op NW SysEx handlers
+- Touch `fx_blocks.cpp` or `engines[0]`/`engines[1]`
+- Change the dispatch hook logic (it is correct)
+- Change `reply_transport.cpp` (already trimmed)
+- Guess at any addresses or behavior not confirmed from the source files you read
+</user_query>
+
+[L2 ASSISTANT]
+I'll read the mandatory docs and source files first, then apply the fixes.
+
+I'm going to begin by reading the required documentation and source files, skimming the docs for the parts that matter since they may be long.
+
+[L4 ASSISTANT]
+I'm noting that the actual function signatures take separate left and right input and output buffers with 8-sample loops, so I'll keep those signatures as they are and apply the logic per sample. The phaser in fx_blocks looks like a first-order allpass in direct form, so I'm checking that its output and state update match the standard form.
+
+I'm weighing whether to expand the struct with a two-state direct form or switch to the single-state canonical form that fx_blocks uses, since the single-state version needs fewer ops. Before I settle that, I want to check in stock_chain_firmware.cpp whether SysEx writes to param1 for the phaser, because if it does, using param1 as state would conflict.
+
+I'm wondering whether to use the stereo right input or keep it simple, and I'll go with the user's instruction to cast iR to void and output mono L to both channels, noting that the right input is dropped. For the autowah, the wet mix comes from param0 as specified. I also want to confirm the LFO phase wraps when it reaches 1.0, and check in stock_chain_firmware.cpp whether SysEx reset clears the state when an algorithm is assigned.
+
+The real process functions take (iL, iR, oL, oR) and loop over 8 samples, so I'm keeping those signatures; next I'll read the SysEx handlers and docs.
+
+[L5 ASSISTANT]
+The SysEx handler at line 762 clears the 16-byte block as 4 words, so expanding to 20 bytes would mean clearing 5. This is in stock_chain_firmware.cpp, but it may be the NS op handler, which the user asked me not to touch. I'll read that section to check.
+
+[L6 ASSISTANT]
+I'm checking whether the 4-word clear in the SysEx NC handler still covers everything once the struct grows to 20 bytes, since the fifth word could be left stale. Mapping the user's layout, algo sits at offset 16 and pad is the only field the clear would miss, which looks harmless.
+
+Checking the NC handler's 4-word clear against the new 20-byte struct, the fifth word is algo, which gets set explicitly, and pad is unused, so the handler still works unchanged. Only its "16 bytes = 4 words" comment is slightly off. Next I need to confirm the bank code size: the linker cap and the memory region boundaries still leave room.
+
+I'm checking whether the builder imposes any constraint on the bank code region near 0x303ab400 that would rule out raising the cap. A 512-byte increase still leaves headroom against the 344-byte overflow, and going to 0x5800 would put the load end right at the owned boundary, so 0x5600 looks like the safer choice.
+
+The NC handler's zeroing makes the 20-byte struct fully initialised even with state1 placed before algo. Next I'm checking the builder's BANKCODE limits and the docs' memory map.
+
+[L8 ASSISTANT]
+I'm checking whether the builder's bank code address and load range fit within the owned region. Raising the address to 0x20314600 keeps the load end below the limit. I also need to confirm the flash region from 0x303ab400 to 0x303ac000 is free, since the builder only writes to retired AMP storage there.
+
+I'm now checking whether anything else uses the 0x303ab400 to 0x303ac000 flash span, including the rest of the builder and other references to 0x303ab or 0x303ac. I also want to confirm that the 0x20314400 to 0x20314600 RAM region isn't claimed elsewhere, such as the other agent's note about free space at 0x20314400 to 0x2031B000, so I'll search the source for 0x20314.
+
+Checking the builder's address bounds and confirming nothing else claims those spans before raising them.
+
+[L9 ASSISTANT]
+The audit notes say no V5 or stock reference exists in 0x303ab000 to 0x303ac000, so extending the load to 0x303ab600 stays within the span already checked as unreferenced. For the run region, I'm looking at the retired arena: static audit and emulation show no other user for 0x20314000 to 0x20314400, and the 0x20314400 to +0x200 stretch falls inside the retired stock amp-model arena starting at 0x202e4000.
+
+I'm going to update the analysis bounds in emulate_v5.py and stock_refs.py to match the extended load, the same way the r14 change did, and leave the release-specific verify_r14 through r17 scripts alone. For the light_sin placement, it's static inline, but the process_* functions are plain static with no section attribute, so they land in .text rather than the bank. I want them moved into .banktext to avoid overflowing the kernel anchor by 84 bytes, so I need to check the flags in build_elf.sh first.
+
+VERIFICATION-V5.md shows that the flash range 0x303ab000..0x303ac000 has no V5 or stock references, so a 0x5600 cap stays within audited space. I'm checking the build flags next to see where the static DSP helpers land.
+
+[L10 ASSISTANT]
+I've confirmed the STATE region in the linker script ends at 0x2030f000, so the BANKCODE expansion going upward won't touch it. Next I want to check the build script for its optimization flags, any -Werror setting, and whether it enforces its own BANKCODE limit. I also need to work out where the "source-tree" is.
+
+I'm going to search the project for build_link_firmware.py so I can find the source tree and look at its flags.
+
+[L13 ASSISTANT]
+I need to correct the flag before going further: for a release build with --active-chain, the define is MPP_ACTIVE_CHAIN_RELEASE, not the PROTOTYPE one. That matters because the header's externs sit under the PROTOTYPE guard, and the NC/NW handlers in stock_chain_firmware.cpp are guarded the same way.
+
+I'm checking line 130-160 of the builder to see where the PROTOTYPE guard comes into play.
+
+[L14 ASSISTANT]
+Checking that the prototype flag is always set whenever the active graph is enabled. Next I'm looking at how active_chain.cpp gets compiled: -Oz with function sections, so static helpers land in .text, which is already full, and the kernels are pinned at a fixed address. I'm weighing whether inlining the tremolo processing into the light and dispatch paths could shrink that footprint.
+
+I'm weighing whether to put light_sin and the process_* functions into a separate bank section, since light_sin has two callers and may stay out-of-line in .text. I'm considering the section attribute alone, without noinline, so they only move out if the compiler doesn't inline them.
+
+I'm going with the user's explicit request to expand LightState rather than switching to the single-state allpass form, since it's asked for directly and the extra .bss bytes fit. The struct grows from 16 to 20 bytes with 4-byte alignment, so I'll add a static_assert to pin that size.
+
+I'm working through the phaser math now: a single first-order allpass mixed 50/50 with the dry signal only produces a notch at Nyquist, since the phase reaches -180° only there, so this stage on its own won't give a sweeping notch in the usual sense.
+
+I'm noting that the phaser sweep would land around 8–16 kHz, which is too high to read as a phaser on guitar. A single first-order allpass stage only reaches -180° at Nyquist, so it needs at least two stages to produce a real notch in the audible band.
+
+I'm weighing whether the phaser should use two first-order allpass stages in transposed form, since that would give one real notch with the existing struct fields.
+
+I'm settling on two first-order allpass stages instead of the single stage the user wrote, since one stage plus the dry signal never produces an audible notch. Matching the coefficient range from the reference implementation should keep the sweep in the guitar band, and I'll flag that change as a deliberate departure from the formula.
+
+Now I'm checking the phaser's two-stage allpass math: two first-order stages give a full -360° sweep, so the -180° point lands at one frequency where the 50/50 mix produces a notch.
+
+Weighing whether to mix the two channels down to mono before the phaser, so the second stage handles content from both sides instead of dropping the right channel.
+
+I'm weighing whether to mix stereo through instead of collapsing it: keeping each channel's dry signal on its own side and only the wet path mono, so the autowah and phaser leave the stereo image intact for mono input as well.
+
+I'm settling the autowah's dry path and the phaser's stereo handling: the dry signal stays on each channel's own side while only the wet path is summed to mono, and I'm checking the autowah's envelope timing and cutoff range at the guitar's typical level.
+
+Checking whether the phaser's sync comment still matches the code; the handler itself stays as it is, since only the stage-state and phase fields change.
+
+I'm checking the NC handler's comment and reasoning that the stage-state field is cleared before the algorithm switch, so the interrupt can't see stale state.
+
+I'm checking the linker layout next: the bank code limit moves from 0x5400 to 0x5600, so the ld script length and assert, the builder's high-address constant, and the emulator bounds all need to match that new value.
+
+I'm checking whether the code can be compiled here to measure the size of the new functions, since the bank's 512-byte headroom may not be enough once the phaser and autowah move into it.
+
+I'm going to check whether the compiler toolchain here can build the object files, starting with whether clang is available and whether it can emit the ELF output for active_chain.cpp, so I can measure the new section sizes. I'll also look for a zig install for linking, and then check the previous build output in out/build-v5/build.json to see the current .banktext size.
+
+`active_chain.cpp` builds with strict warnings and `-ffunction-sections`, but only `mpp_active_dispatch` has the `.banktext` attribute, so `light_sin` and the static `process_*` functions may land in `.text`. I'm checking whether I can compile locally to measure the section sizes.
+
+[L15 ASSISTANT]
+I'm checking the earlier build in out/build-v5, which predates Plan A at r21, and reading its .banktext size from build.json. Then I'll compile the current active_chain.cpp with Apple clang for the arm target to get the warnings and section sizes.
+
+A pre-Plan A build is available, along with Apple clang and llvm-objdump. I'm pulling the baseline section sizes, then compiling the current active_chain.cpp to reproduce the -Werror failure.
+
+[L15 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import json;b=json.load(open('out/build-v5/build.json'));[print(r) for r in b['regions']]]
+
+[L16 ASSISTANT]
+I'm checking the memory budget: the banktext is 20824 bytes against a 21504-byte cap, which leaves about 680 bytes free, and the .bss end gives roughly 352 bytes before trimming. Next I'll compile the current active_chain.cpp with the flags.
+
+Picking up the build step: compiling active_chain.cpp with the same compiler flags listed in build.json.
+
+Baseline is 20,824 B in .banktext (680 B under the 0x5400 cap) with .bss ending at 0x2030eea0, so 352 B free before the cache trim. Compiling the Plan A active_chain.cpp with the release flags next.
+
+[L16 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import json;b=json.load(open('out/build-v5/build.json'));print(' '.join(b['compiler_flags]
+
+[L17 ASSISTANT]
+Reproduced Bug 1 exactly: `iR` is unused in `process_phaser` and `process_autowah`. Next I'll check where the current code lands by section, using `-Wno-error` for measurement only.
+
+I've reproduced the issue, so next I'll compile with -Wno-error to get the "before" section sizes and see the layout.
+
+[L18 ASSISTANT]
+I've confirmed light_sin sits in .text at 100 bytes, while .banktext grew by about 588 bytes from active_chain, and the stock_chain handler changes add to that. Now I'm working out where the process_* functions end up, since they look inlined into banktext, and I'm checking whether light_sin's placement in the .text section still works given the kernels are pinned.
+
+I'm checking whether light_sin, which sits in .text, should go into .banktext, and if I tag it with that section a static inline function can still be inlined. Next I'll measure how much the stock_chain_firmware.cpp object changes the total, then work out the phaser notch frequency for the coefficient range.
+
+Both build issues are confirmed: light_sin lands out-of-line in .text, and the Plan A code grew active_chain.o's .banktext by 588 bytes. Next I'll check numerically where a first-order allpass notch falls across the proposed coefficient range, before writing the phaser.
+
+[L18 tool Shell: python3 -c "
+import numpy as np
+fs=48000;w=np.linspace(1e-4,np.pi,200000);z=np.exp(1j*w)
+def H(a):return (-a+1/z)/(1-a/z)
+for a in [-0.4,0,0.4,0.15,0.5,0.85]:
+ ]
+
+[L19 ASSISTANT]
+I'm checking the phaser math: a single stage with dry mix has its only null at Nyquist, so it won't give a phaser sound. The ±0.4 two-stage sweeps run about 6 to 18 kHz, mostly above guitar range. I'm looking at the fx_blocks mode-5 mapping, which puts the notch somewhere around 9.7 kHz to 1.2 kHz, and the upper end still seems high.
+
+Checking the stage-2 range against the reference, I'm settling on its sweep values rather than pushing the upper end. Next I'll implement a two-stage phaser with one state per stage, using the reference's update form.
+
+Two allpass stages are needed for a real phaser notch, since one stage only cancels at Nyquist. I'll take the two-stage form and the 0.15–0.85 sweep from the mode 5 phaser in fx_blocks.cpp, which fits the two states into param1 and state1.
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.hpp]
+OLD:  kPhaser  = 2, // 1-stage allpass phaser
+ kAutoWah = 3, // envelope-follower LP sweep
+};
+struct LightState {
+ float   phase;    // LFO phase [0,1) or envelope accumulator
+ float   param0;   // Tremolo=rate(Hz), Phaser=rate(Hz), AutoWah=sensitivity [0,1]
+ float   param1;   // Tremolo=depth [0,1]
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.hpp]
+OLD: extern LightState g_light_state[9]; // 144 B .bss
+NEW: extern LightState g_light_state[9]; // 180 B .bss
+
+[L20 ASSISTANT]
+I'm adding a static_assert that checks the offset of the algo field in LightState using __builtin_offsetof, since that works without the standard library in freestanding code, and I'm considering a check on state1 too.
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.hpp]
+OLD: static_assert(sizeof(LightState)==20,"LightState must be 20 bytes");
+NEW: static_assert(sizeof(LightState)==20,"LightState must be 20 bytes");
+static_assert(__builtin_offsetof(LightState,algo)==16,"NS op NC clears exactly the four float words");
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.cpp]
+OLD: LightState g_light_state[9] = {}; // 144 B: phase/params all zero
+
+// Parabolic sine approximation: same wave shape as mpp::fx::Engine (fx_blocks.cpp).
+// Input: phase in [0,1) → output ≈ sin(2π·phase) in [−1, 1].
+static inline float light_sin(float ph) {
+NEW: LightState g_light_state[9] = {}; 
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.cpp]
+OLD: // ── Phaser: 1-stage allpass via LFO-modulated coefficient ────────────────────
+// param0 = rate (Hz); param1 = allpass state (evolves as filter state)
+static void process_phaser(LightState& s,const float* iL,const float* iR,
+                            float* oL,float* oR){
+ for(unsigned i=0;
+
+[L21 ASSISTANT]
+Insurance against `-Oz` choosing not to inline: I'll put the `process_*` helpers in `.banktext` too, so no part of Plan A can fall into the full `.text` region.
+
+I'm weighing whether to also place the process_* DSP functions in the .banktext section, since they are static and currently inlined there, but could land in .text if the compiler declines to inline under -Oz. I'm considering adding a section attribute to process_tremolo, process_phaser, process_autowah and process_light, and thinking about a macro like BANK_DSP alongside the existing BANK noinline macro.
+
+I'm settling on one macro for the section attribute and applying it to light_sin and the process_* functions, replacing light_sin's existing attribute.
+
+[L22 ASSISTANT]
+I've confirmed the input and output buffers are separate, so there's no aliasing to worry about. I'm also going to apply a DSP section attribute to the static functions.
+
+[L22 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link && python3 - <<'EOF'
+p='active_chain.cpp';s=open(p).read()
+s=s.replace('#define LOW __att]
+
+[L23 ASSISTANT]
+Edits are in; next I'm compiling with -Werror and comparing sections, plus checking the new static_assert against the stock_chain_firmware object's BANKCODE delta.
+
+[L24 ASSISTANT]
+The active chain compiles cleanly, and light_sin has been inlined out of .text, leaving banktext at 0x71c (1820). The PlanC2Ev entry in .text at 0x1c was already there before, so I'm checking whether gc-sections keeps it. It existed earlier anyway, so that's fine. Next I'll compute the totals with pyelftools, since the builder already uses it.
+
+`active_chain.cpp` now builds cleanly under `-Werror`, with `light_sin` inlined into `.banktext` and `g_light_state` at 180 B. I'm summing the per-object deltas against r21 next.
+
+[L24 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from elftools.elf.elffile import ELFFile
+def sizes(p):
+    t={}
+    with open(p,'rb']
+
+[L25 ASSISTANT]
+I'm checking whether the stock_chain_firmware.o in out/build-v5 is the one linked into the r21 ELF, since its build date is unknown. The stock_chain banktext grew by 420 bytes, which may come from the NC/NW handler changes or from other edits since r21. I also trimmed reply_transport.o's cache from 328 to 128 bytes, which shrinks bss by 200 bytes and may affect banktext too.
+
+I'm also going to compile reply_transport.cpp and the other sources that may have changed since r21, which means building everything in the build list and comparing against the objects in out/build-v5. To find what actually changed, I'll check each file's sha against the entries in build.json.
+
+Plan A adds 776 B to `.banktext` from `active_chain.o` and 420 B from `stock_chain_firmware.o`. Next I'll measure every source that changed since the r21 build to estimate the full image.
+
+[L25 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import json,hashlib,pathlib
+b=json.load(open('out/build-v5/build.json'))
+root=pathli]
+
+[L27 ASSISTANT]
+The linker places reply_transport's .text into .banktext as before, so nothing changes there. Adding up the bank sizes gives 22020 bytes, which is over the 0x5600 (22016) limit, so the +512 cap doesn't seem big enough once padding is counted.
+
+The bank totals come to 22020 bytes, which overflows the 0x5600 limit by 4 bytes before any alignment padding, so the +512 cap was an underestimate. The overflow against 0x5400 is about 516 bytes, partly from the light_sin and phaser changes. Raising the cap to 0x5800 would leave roughly 508 bytes of headroom, and the load and run end addresses still fit within the owned region.
+
+I'm checking the .bss budget next: the active_chain growth adds 192 bytes and the reply change removes 200, so the section shrinks to 175736 and leaves about 360 bytes free. The .text is unchanged from r21, so the earlier 0x204b8 anchor problem no longer applies.
+
+Now I'm applying the linker and builder changes for the new 0x5800 cap and the 0x20314800 run end.
+
+The measured BANKCODE total is about 22,020 B, which overflows the 0x5600 cap and leaves the requested +512 B raise short. I'm raising the cap to 0x5800, keeping both spans inside the audited limits.
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/usb_nam.ld]
+OLD:  BANKCODE (rx) : ORIGIN = 0x2030f000, LENGTH = 0x5400
+NEW:  BANKCODE (rx) : ORIGIN = 0x2030f000, LENGTH = 0x5800
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/usb_nam.ld]
+OLD: /* Load 0x303a6000..0x303ab400 < retired AMP storage end 0x303ac000; run 0x2030f000..
+   0x20314400 < retired amp-model arena end 0x2031b000. */
+ASSERT(SIZEOF(.banktext)<=0x5400,"Preset code exceeds audited retired resource")
+NEW: /* Load 0x303a6000..0x303ab800 < retired AMP storage end 0x303ac
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD: # r14: 0x5400 B of copied code (was 0x5000). Run span stays inside the retired stock
+# amp-model arena 0x202e4000..0x2031b000; load span inside retired AMP storage < OWNED_END.
+BANKCODE_LOW, BANKCODE_HIGH, BANK_LOAD = 0x2030f000, 0x20314400, 0x303a6000
+NEW: # r22: 0x5800 B of copied code (r14: 
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5.py]
+OLD: BANKCODE = (0x2030f000, 0x20314400)
+NEW: BANKCODE = (0x2030f000, 0x20314800)
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/stock_refs.py]
+OLD:        (0x2030f000, 0x20314400), (0x202e4020, 0x2030f000)]
+NEW:        (0x2030f000, 0x20314800), (0x202e4020, 0x2030f000)]
+
+[L28 ASSISTANT]
+I've confirmed the stock amp_init copy loop and the cache maintenance loop both cover the bank range, and that MPU region 7 is executable up to 0x203fffff. The codec startup reads the bank end symbol dynamically, so it's fine. Now I'm checking whether any stock code still uses RAM at 0x20314400 to 0x20314800 in the retired amp arena.
+
+I'm going to scan the stock binary's literal words for references into the 0x20314400–0x20314800 range, and the matching flash range at 0x303ab400–0x303ab800, since static verification of that block isn't possible from the earlier audit alone.
+
+Linker, builder, and analysis bounds are updated, and I'm next scanning the stock payload for literal references into the new RAM and flash spans.
+
+[L28 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone && python3 - <<'EOF'
+import struct,pathlib
+b=pathlib.Path('research/firmware/space-firmware-pure.bin').read_bytes()
+f]
+
+[L29 ASSISTANT]
+I'm checking the hit at 0x891e, which lands at 0x203141fc inside the r14 span that's already been hardware-tested. It isn't 4-byte aligned, though, so it can't be a literal pool entry.
+
+Next I'm checking for hits in the 0x20314400..0x20314800 span, and the earlier hits in flash at 0x55d18e are far past the code region, so they don't matter here. I'm skipping a real link since there's no zig and ld.lld probably isn't available, so the size estimate stands. For the DSP numerics, I'm considering a host-side harness that compiles the active_chain functions with stubs for the hardware-backed externs, or a Python port if that turns out simpler.
+
+I'm going to skip the native Mach-O build, since the `.banktext` section attribute won't work there and the macro can't be overridden. Instead I'll stub the hardware externs and port the DSP math to numpy float32, then test stability with white noise, a sine sweep, and a long 10M-sample run, plus a check that autowah at sens=0 passes the signal through dry.
+
+No stock references point into the newly claimed RAM span, so I'm running a float32 host simulation of the new phaser and autowah next to check stability.
+
+[L29 tool Shell: python3 - <<'EOF'
+import numpy as np
+f=np.float32
+def lsin(ph):
+    x=f(ph*f(2)-f(1)); y=f(f(4)*x*(f(1)-abs(x))); return f(y+f(0.225)*(y*abs(y)-y))
+def phaser(L]
+
+[L30 ASSISTANT]
+All four fixes are in and `active_chain.cpp` now compiles cleanly with the release `-Werror` flags. The BANKCODE cap needed to go to 0x5800, not 0x5600. Measured against the r21 build objects, Plan A overflows the old 0x5400 cap by about 516 B, not 344 B, so the requested +512 B would still fail by a few bytes. I only compiled individual object files; the full link and image builder haven't run, because `zig` (the linker the build uses) isn't on this machine.
+
+**Files changed**
+- **`active_chain.hpp`**: `LightState` is now 20 B with a new `float state1` placed before `algo`. The `static_assert` now checks for 20 B, and I added a second assert that `algo` sits at offset 16. That second assert matters because the NC handler clears only the first four words; with this layout every float is still zeroed on assign, so the handler didn't need touching.
+- **`active_chain.cpp`**:
+  - **Bug 1:** both functions now use `iR` instead of `(void)iR`. The wet path runs on the L+R mono sum and the dry path stays per channel. With mono input the result is the same as your spec.
+  - **Phaser:** two first-order allpass stages, with one state each in `param1` and `state1`. The stage form is the same one the `fx_blocks.cpp` phaser uses, and the coefficient sweeps 0.15–0.85, mixed 50/50 with dry.
+    - I didn't use your one-stage, `a = ±0.4` version. A numeric check showed one stage mixed with dry only cancels at 24 kHz, so you'd hear no phasing, and ±0.4 would sweep the notch over 6–18 kHz.
+    - The new version sweeps a real notch over about 1.2–9.7 kHz.
+  - **AutoWah:** sensitivity is also the dry/wet blend, so 0 now passes the dry signal through exactly. The low-pass state moved to `state1`, and both channels are written.
+  - **`.text` placement:** `light_sin` and the `process_*` functions now carry a `.banktext` section attribute, so nothing in Plan A can land in the full `.text` region.
+- **`usb_nam.ld` and `space_image_builder_v5.py`**: cap raised from 0x5400 to 0x5800. Code runs at `0x2030f000–0x20314800` and loads from flash at `0x303a6000–0x303ab800`, both inside the builder's existing limits.
+- **`emulate_v5.py` and `stock_refs.py`**: analysis bounds updated to match, as was done for r14.
+
+**Verification**
+1. **BANKCODE:** about 22,020 B against a 22,528 B cap, so roughly 500 B of headroom. That's r21's 20,824 B plus 776 B from `active_chain` and 420 B from the NC/NW handlers.
+2. **`.bss`:** `g_light_state` is 180 B. Total free STATE is about 360 B, down from 396 B.
+3. **`.text`:** unchanged from r21, so the pinned `0x204b8` kernel anchor is no longer at risk.
+4. **Stability:** a float32 simulation of 10 s of full-scale noise kept the phaser bounded, with state at most about 1.85 and unity gain at DC. AutoWah at sensitivity 0 returned the exact dry signal on both channels.
+5. **Scope:** no CC 29/30/83 sent, `engines[0]`/`engines[1]` untouched, and `fx_blocks.cpp`, the dispatch logic, the NC/NW handlers and `reply_transport.cpp` are unchanged.
+
+**Remaining concerns**
+- The run span `0x20314400–0x20314800` has never been exercised on hardware. A static scan of the stock payload finds no reference anywhere in `0x20314400–0x2031b000`, and VERIFICATION-V5.md records the flash tail as unreferenced, but r14's caveat applies: a bad copy would show up as a boot fault.
+- Two comments in `stock_chain_firmware.cpp` are now slightly stale: "16 bytes = 4 words" and AutoWah's "param1 is live LP state". The behaviour is correct, but I left them alone because you asked me not to touch the NC/NW handlers.
+- The phaser's wet signal can peak at about 1.5× on full-scale noise. The output limiter further down the chain covers that.
+- The r22 build still needs a full link and builder run on a machine with `zig`.
+
+The phaser's output is bounded, with a peak around 1.5 on full-scale noise, which is normal for this kind of effect and in line with what the fx blocks do. The downstream protect ceiling at 0.875 handles the rest, so that's fine. Next I'm running a final lint and grep for codes 29, 30 and 83 in my changes, which come back clean, and I'm leaving the engines alone; git diff won't work since the files are untracked, so I'll summarize instead. Also the NC
+
+The NC handler comment saying "16 bytes = 4 uint32_t words" is now out of date, but I'm leaving it alone since I wasn't asked to change it, so I'll just flag it. The NW comment calling param1 live filter state for autowah is also inaccurate now that param1 goes unused, though that's harmless. I also haven't run a full link since there's no zig here, so the ELF and builder checks are still waiting on the r22 build.
+

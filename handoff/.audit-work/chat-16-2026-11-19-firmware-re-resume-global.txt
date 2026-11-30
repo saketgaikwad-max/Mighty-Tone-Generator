@@ -1,0 +1,716 @@
+# SOURCE: 16-2026-11-19-firmware-re-resume-global
+# FILE: /Users/saket.gaikwad/Guitar-handoff/chats/16-2026-11-19-firmware-re-resume-global/raw.jsonl
+
+[L1 USER]
+<timestamp>Thursday, Nov 19, 2026, 11:31 AM (UTC+5:30)</timestamp>
+<user_query>
+Resume and complete the comprehensive global analysis of the NUX Mighty Space V3.0.4 firmware using REA decompilation. A previous attempt hit the usage limit.
+
+IMPORTANT: REA's Ghidra backend FAILS inside the Cursor sandbox. You MUST use required_permissions: ["all"] for all Shell calls that invoke REA or Ghidra.
+
+## REA setup
+```bash
+export JAVA_HOME=/Users/saket.gaikwad/tools/jdk-21.0.5+11/Contents/Home
+export GHIDRA_INSTALL_DIR=/Users/saket.gaikwad/tools/ghidra_12.1.4_PUBLIC
+REA=/Users/saket.gaikwad/.nvm/versions/node/v24.15.0/bin/rea
+ELF=/Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-cortexm/space-firmware-pure-cortexm7.elf
+# Snapshot may need regenerating - use /tmp snapshot if stored one has profile mismatch
+$REA decompile $ELF 0x<addr> --provider ghidra --snapshot /tmp/rea-fresh.snapshot
+$REA search $ELF --kind procedures '<term>' --provider ghidra --snapshot /tmp/rea-fresh.snapshot
+$REA xrefs $ELF 0x<addr> --provider ghidra --snapshot /tmp/rea-fresh.snapshot
+```
+Base address 0x0. Each call ~20 sec. Run Shell with required_permissions: ["all"].
+
+## Already completed (do NOT redo)
+- Full audio_callback decompilation: `firmware/rea-audio-analysis.md`
+- Complete address table: `firmware/space-re-full-address-table.json`
+- Audio input path, codec, master volume, route gains: all verified
+- Global EQ at 0x1692e: documented in rea-audio-analysis.md
+
+## Subsystems still needing analysis
+
+### 1. EEPROM preset storage (HIGH PRIORITY)
+- Stock presets in I2C EEPROM pages 7-13 (confirmed by Capstone RE)
+- Decompile the preset read function and write function
+- Document the full 125-byte preset format
+- Document the EEPROM I2C address and page layout
+- How does the NUX app write presets? What happens if V5's flash bank conflicts?
+- Does the NUX app overwrite V5's NAM preset data?
+
+### 2. UI subsystem
+- Button handler at 0xc718 - decompile it
+- Channel switching logic - how does button press translate to preset change?
+- LED control - how are the 7 colored LEDs driven?
+- Display/LCD updates
+
+### 3. BLE/MIDI stack
+- BLE UART interface details
+- SysEx command table (flash word 0x24407 = NAM upload command, currently disabled)
+- Preset dump/restore SysEx protocol
+- Parameter CC handling (currently unknown from Capstone RE)
+- How does the NUX app communicate preset changes?
+
+### 4. Cross-examination of V5
+- The global EQ at 0x1692e: what RAM does it use? Can V5 call it safely?
+- The stock amp wrapper (0x5460): ×0.2 input, ×8 output - should V5 add this makeup gain to NAM?
+- Settings struct at 0x20006884: decompile all accessors to map every used byte
+
+## Output
+Append findings to `firmware/rea-global-analysis.md` covering each subsystem with:
+- Decompiled pseudo-C snippets for key functions
+- Protocol/format documentation
+- Confidence ratings
+- Impact on V5 (what V5 needs to know/implement)
+
+Do NOT modify any source files or build anything.
+</user_query>
+
+[L2 ASSISTANT]
+I'll first check what already exists from the previous attempt, then run REA on the remaining subsystems.
+
+Let me check the existing files and see where things currently stand.
+
+
+
+[L2 tool Shell: Check existing analysis files]
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-audio-analysis.md]
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-cortexm/README.md]
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/space-re-full-address-table.json]
+
+[L4 ASSISTANT]
+The prior work already pins many addresses (EEPROM page functions, SysEx table, button handler region). Next I'll open the ELF in an REA session so I can batch-decompile the remaining functions.
+
+I'm setting up the REA analysis now. Rather than running the CLI, I'll try the `user-rea` MCP session with open_binary and batch_decompile, since that's faster and the earlier analysis worked through it.
+
+
+
+[L4 tool GetDynamicTools: ^(open_binary|batch_decompile|xrefs|read_bytes|procedure_info|search_procedures|procedure_pseudo_code)$]
+
+[L5 ASSISTANT]
+The REA MCP server is down, so I'll use the CLI instead. First I'll check whether it can batch addresses.
+
+MCP isn't available, so I'll switch to the CLI. I want to see whether its decompile command accepts more than one address at a time, so I'm checking the help output.
+
+
+
+[L5 tool Shell: REA CLI help]
+
+[L6 ASSISTANT]
+The CLI takes one address per call, so I'll write a small batch runner that dumps each decompile to `/tmp/rea-out`. First I'll build the snapshot with a single call to `0x740c` (preset save).
+
+I'm going to time a single decompile first, since each call takes about 20 seconds. Running them in parallel could cause snapshot conflicts, so I'm considering per-worker snapshot copies or a sequential background run. The output will go to /tmp/rea-out.
+
+I'm running a single decompile of 0x740c, the preset save routine, to create the snapshot before attempting anything in parallel.
+
+
+
+[L6 tool Shell: First decompile + snapshot]
+
+[L7 ASSISTANT]
+Each call takes about 28 seconds, so I'll run them in parallel, giving each worker its own copy of the snapshot. Meanwhile I'll decode the SysEx command table directly from the stock binary.
+
+I'm writing a batch script that runs each function in parallel, six at a time, using separate snapshot copies so the runs don't collide. Next I'll test whether filtering the output to raw_result.value works, and then pick addresses from the function list file.
+
+I'm going through the function list to pick which addresses to decompile next: the EEPROM routines, the UI entry point and its callees, the MIDI handlers, and a handful in the V5 range. Before that, I want to run the batch script, and I'll also read the command table at flash 0x243f4 from the binary with Python.
+
+
+
+[L7 ASSISTANT TOOL Write /tmp/rea-batch.sh]
+#!/bin/bash
+# usage: rea-batch.sh addr...   -> /tmp/rea-out/<addr>.c
+export JAVA_HOME=/Users/saket.gaikwad/tools/jdk-21.0.5+11/Contents/Home
+export GHIDRA_INSTALL_DIR=/Users/saket.gaikwad/tools/ghidra_12.1.4_PUBLIC
+REA=/Users/saket.gaikwad/.nvm/versions/node/v24.15.0/bin/rea
+ELF=/Users/saket.gaikwad
+
+[L8 tool Shell: Batch decompile EEPROM functions]
+
+[L8 tool Shell: Decode SysEx command table]
+
+[L9 ASSISTANT]
+The batch ran 12 functions in about 100 seconds. Several outputs have identical sizes (785 bytes), which suggests errors, so I'll check them.
+
+The decompile of f2ea looks off, since f280 shows zero arguments. I'm going to read every output, because a few of them (7280, 71fc, and 722e at the same size of 785) are probably error results.
+
+
+
+[L9 tool Shell: View decompile outputs]
+
+[L10 ASSISTANT]
+Ghidra folded `0x7280` and `0x722e` into `0x71fc`, so I'll check the function list to find the real boundaries in the preset and boot region.
+
+I just found that 0x7280 resolves to the function at 0x71fc, and 0x722e resolves to that same one, so I need to find the actual boot loader that reads the EEPROM pages. The range 0x7280 to 0x73b4 looks like a separate function, which suggests Ghidra may have merged them, so I'll check the function list TSV for nearby entries. I also need to correct myself on the preset format: it's 128 bytes (0x80), not 125, and the default preset template sits at 0x2000ae.
+
+I'm checking the preset byte layout next: the default preset template has a slot-dependent byte at index 3 that seems to select the amp model, with the low bits holding the model and bit 6 the bypass flag. I also need to map the global pages and the factory preset image in RAM, and the header fields that get read from 0x71fc.
+
+I'm looking through the function list near 0x7200–0x7450 for the EEPROM read path that runs at boot, and searching the TSV for it.
+
+
+
+[L10 tool Shell: List function boundaries]
+
+[L11 ASSISTANT]
+Now the larger batch: the boot loader at `0x7284`, the UI functions, and the MIDI and SysEx handlers.
+
+[L11 tool Shell: Batch decompile UI/MIDI functions]
+
+[L12 ASSISTANT]
+I'll start the SysEx and audio-related batch in the background and read the outputs that are already done while it runs.
+
+[L12 tool Shell: Batch decompile SysEx handlers]
+
+[L12 tool Shell: View EEPROM decompiles]
+
+[L13 ASSISTANT]
+I'm reading the bus as software I2C with a start condition and a write-byte routine, and the two-byte addressing points to a 24C-series EEPROM of at least 32Kbit. Device address 0xA0 lines up with 7-bit 0x50, and pages are 128 bytes, with the highest page used being 13, so the space touched is about 1792 bytes. I also need to keep in mind that the routine at f2d0 masks the page index.
+
+Now I'm checking whether the 0x1ff mask allows up to 64 KB, which would point to a 24C512, or whether it's just a mask. The write path at f2ea also matters: f280 writes the page and reads it back to compare, retrying up to twice more. Next is the 0xf216 loop over the 0x40-entry table at 0x20009408, which calls efa2 for each entry, so I'll look at that routine and the neighbouring ones.
+
+
+Two findings so far: the EEPROM driver is bit-banged I²C at device 0xA0, and 0xf216 walks a 64-entry table that looks like the missing CC-to-parameter consumer. I'm reading the MIDI functions next.
+
+
+
+[L13 tool Shell: View CC/MIDI decompiles]
+
+[L14 ASSISTANT]
+I'm mapping out the CC table at 0x20009408: 64 entries of 0x18 bytes each, with fields for the type/id, the cc_numbers, values, and two shadow pointers for USB and BLE, plus a count. Since it's CRT data initialized from flash, it lives in RAM, so I need the RAM image `v5/out/crt_SP.bin` based at 0x20000000.
+
+Working out the CC table layout is the next step, but first I'm checking which functions handle the incoming values. The CC handler writes incoming USB values straight into the live parameter bytes, and a few type IDs (0x16, 0x19, 0x1a, 0x25) appear to map to specific hooks or EQ bank reloads. Then I'll decode the table from the CRT RAM image to confirm all of this.
+
+
+The CC control path is mapped: a 64-entry descriptor table at 0x20009408 links CC numbers to parameter bytes, and incoming values are written straight into those bytes. I'm decoding that table from the CRT RAM image next.
+
+
+
+[L14 tool Shell: Decode CC descriptor table]
+
+[L15 ASSISTANT]
+I'm checking the decode: the type field sits at offset 0 as a u32 (0x10), and the CC pointer at offset 4 resolves to 0x200182e8. That region gets filled with the identity map at boot, so the CC number array is probably the identity values plus whatever gets loaded on top.
+
+I'm mapping the CC slot indices against the region layout: each entry's index is its pointer minus 0x200182e8, and the preset and settings offsets come from subtracting their base addresses. The settings struct seems to overlap the shadow fields, so I need to check where it actually ends.
+
+I'm checking whether the shadow storage at settings+0x13 sits inside the settings struct, which would explain the overlap I noticed.
+
+
+The CC-number arrays index into `0x200182e8`, which `0x714c` fills with an identity map at boot, so each CC number is just its byte position. I'm computing those alongside the target struct offsets next.
+
+
+
+[L15 tool Shell: Map CC numbers to parameters]
+
+[L16 ASSISTANT]
+Now I'm mapping the CC numbers to preset offsets: CC 23 to 30 land on amp parameters 27 to 34, and the NAM output control looks like it sits at preset slot 32, so CC 28 would reach it directly. I'm also checking whether the 0x10 CC range lines up with the first preset bytes, which I'm not sure about yet.
+
+I'm checking whether the CC values written raw into preset bytes and the identity map at 0x200182e8 could be rewritten, maybe through SysEx. On the transmit side, the f19c routine flags changes against a shadow copy and the device echoes them as CC out over USB and UART. I still need to find who calls f216, so I'll check its xrefs next, along with the UI functions starting at c718.
+
+
+The CC map is complete: CCs 0–123 map one-to-one onto preset bytes and global settings, with CC 23–30 controlling V5's NAM. I'm moving on to the button and UI code next.
+
+
+
+[L16 tool Shell: View UI decompiles]
+
+[L17 ASSISTANT]
+I'm looking at the button event consumer, which reads event flags set by a scanner routine. Several other UI tasks and helper routines are still unexamined, including a possible LED routine and a looper. I'll queue a batch of these to analyze after the current one and check how batch3 is progressing.
+
+
+`0xc718` is the button-event consumer, called from the UI task at `0xc928`, and I'm queueing the scanner, LED and display helpers after the SysEx batch.
+
+
+
+[L17 tool Shell: Check batch progress]
+
+[L18 ASSISTANT]
+Meanwhile, the remaining MIDI transport functions are already decompiled, so I'll read those.
+
+[L18 tool Shell: View MIDI transport decompiles]
+
+[L19 ASSISTANT]
+The UART baud rate is 31250, which is the MIDI standard, so the peer on that line is probably a BLE-MIDI module rather than a DIN port, since the board has no DIN connector. I'm now checking whether the function at 0x142cc sends a command to that module, with the frame being built at 0x20010308.
+
+I'm checking whether the BLE module's command frame at 0x20010308 includes the device name, which seems to be stored at 0x20000898. I also need to see how the UART output to the module is gated by a connection flag in the settings struct, and how the RGB LED colour is chosen per preset from a colour table.
+
+Next I'm going through the remaining addresses I still need to decompile, and I'm also tracing who calls the 0xcd56 routine and the main loop at 0xc928. I don't think Space has an LCD, since it seems to use LEDs and knobs instead, so I'll set that aside. Before going further I'll check the status of the third batch.
+
+
+Two more findings: LPUART1 runs at 31250 baud, so the BLE module speaks plain MIDI-rate serial, and the preset LED is an RGB driver fed from a colour table indexed by preset slot. I'm queuing the LED and scanner functions after the current batch.
+
+
+
+[L19 tool Shell: Batch decompile LED/UI helpers]
+
+[L19 tool Shell: Read LED/BLE/preset tables]
+
+[L20 ASSISTANT]
+The EEPROM header turns out to be the signature `"MTSPACE\0"` followed by a layout version byte (`0x4e`), and the seven preset LED colours are in the RGB table. Next I'll check on the SysEx batch.
+
+I'm checking the EEPROM header layout at a598: an 8-byte "MTSPACE\0" signature, then a version byte of 0x4e that should match the default copy at a5b4.
+
+I'm working out the header layout field by field: signature, then a version byte of 0x4e, the current slot, the enabled mask of 0x7f, and several settings bytes that map into the runtime state. I'm also noticing that a line I thought was settled, the reset of the default slot, seems to point at a write I hadn't fully accounted for.
+
+I'm decoding the factory preset format now, starting from the first bytes. Byte 0 is 0x41, which is a bypass bit plus a type value, but the template sets every node byte to 0x41 and that would mean every node is bypassed, which doesn't look right yet.
+
+Now I'm checking the factory preset's per-node bytes: nodes 0, 2, 4, 5, 6, 7, and 10 have the 0x40 bypass bit set, while nodes 1, 3, 8, and 9 don't, so those look active. I'm not going to guess the remaining bytes, so I'll stick to the fields I can actually confirm and look at the bytes starting at offset 0x0b next.
+
+I'm mapping the preset's parameter offsets by node type: type 1 uses four bytes from 0x0f, type 2 six from 0x14, and type 3 eight from 0x1b, with the layout continuing through the remaining types up to the level byte.
+
+I'm mapping out the remaining gap bytes in the preset record, the ones not yet tied to any parameter: the ones around 0x0e, 0x13, and 0x1a, plus the routing and chain-order region near 0x58 to 0x63. I'll index the factory preset in Python to pin down the name field and confirm the record size.
+
+I'm going through the LED colour table next, where some entries look like dim variants of the main colours, and a couple of values I can't yet place. I'm also checking the GPIO bit pattern at the end, which I haven't matched to anything in the preset yet.
+
+I'm checking the GPIO-driven LEDs next, with single-bit masks at 0x40c64084, 0x40c68084, and 0x40c6c084, and still need to decompile 0x9622 to see how they're driven.
+
+
+
+[L20 tool Shell: Wait for batches]
+
+[L21 tool Shell: View SysEx handler decompiles]
+
+[L22 ASSISTANT]
+I'm sorting out why a few addresses map to the wrong function, 0x1340c: they look like Thumb odd-address issues where Ghidra isn't recognizing real function entries. The table addresses need to be shifted down by one to line up with the even entry points.
+
+I'm checking whether Ghidra simply lacks entries at those addresses, since they don't appear in its function list. I'll skip them for now because the table already documents that chain. Next I want to examine the 7-bit pack/unpack routine at 0x14fa8 and its callers, and I'm considering whether a capstone disassembly would help.
+
+Now I'm reasoning about the BLE path: the app likely edits the live preset with CCs, then sends a 0x75 sub 0x30 SysEx to save it to a slot, which goes to an EEPROM page. The other sub-commands cover factory reset and saving the aux-EQ and GEQ banks to their own pages. I'm also noting that V5's NAM data sits in flash at a separate address range, so the stock app's EEPROM writes shouldn't collide with it.
+
+I'm checking how V5 handles the stock app's save and preset-select paths, since the app can set the amp model index in preset[3] and the amp params that V5 reinterprets as NAM controls. I'll grep preset_runtime.cpp for 0x740c and the save handling to see what V5 does with those bytes.
+
+
+The SysEx protocol is mapped: dump and restore commands, plus system command 0x75 for save, factory reset and EQ-bank save. Three handlers (0x144e8, 0x146ca, 0x146fa) have no Ghidra function entry and decompile as garbage, and I'm checking how V5's preset code interacts with the EEPROM path before judging the V5 conflict.
+
+
+
+[L22 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src]
+
+[L22 tool Shell: Check capstone available]
+
+[L23 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp]
+
+[L23 tool Glob: ]
+
+[L24 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/preset_runtime.cpp]
+
+[L24 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/preset_bank.hpp]
+
+[L25 ASSISTANT]
+V5 recalls its own 128-byte effects block from flash into the live preset and never re-reads the EEPROM. I'll check which preset bytes V5's NAM controls use so I can map them against the CC table.
+
+I'm working through V5's recall path: it copies the stored 128-byte preset from flash into the live preset copies. At boot, the stock loader fills the presets from EEPROM, and then V5's bank service replaces them with the flash record. I also need to check the occupied mask at state+0x13 against the enabled mask in the stock header byte, though V5 only writes the mask in RAM.
+
+I'm checking who else writes page 0 of the header, since the stock code only saves it on factory reset as far as I've seen. My plan is to find every call to 0xf2ea, using a capstone scan for bl instructions. The NUX app's save path writes a separate EEPROM page and updates the stock image, but it doesn't touch V5's flash, so an empty V5 slot just clears the NAM and leaves the live preset as it was.
+
+I'm noting that the NUX app's save writes to a separate EEPROM page and never touches V5's flash, so its edits would be lost when V5 restores its own flash copy on the next recall. The save path also sets a flag and an LED blink timer for save indication. Separately, the app's CC 83 write to the occupied mask could enable empty V5 slots for button cycling.
+
+I'm also checking how the NUX app's CC messages map onto V5's preset bytes: CC 0 to 10 write the first bytes, including the amp type and bypass byte that V5 reads through its 0x40 bit. CC 23 to 30 seem to write the NAM control bytes, so the app's amp knobs could drive V5's own gain and level controls, which might be useful or confusing. I want to confirm which bytes V5's nam_controls code actually reads.
+
+
+
+[L25 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link]
+
+[L25 tool Shell: Scan BL callers of key functions]
+
+[L26 ASSISTANT]
+I'm checking which code paths ever write the page 0 header. So far it only looks like factory reset does, which would mean the active slot and enabled mask never get saved outside of that. Since 0x7608 might be a separate trigger, like a long button press, I'm going to look at that function next.
+
+I'm tracing the remaining callers into the main loop at 0x5c00, specifically the ones at 0x5cb8 and nearby, and I need to find the function that contains 0x5cb8. Separately, the V5 NAM controls live in preset bytes 27 through 35, and the app's CC 29 and 30 would land on the marker bytes 33 and 34. If the app sends values other than 78 and 2 there, the decode step falls back to defaults and resets the NAM controls, so I'll also look at the runtime file around lines 28 to 29.
+
+
+V5's NAM controls (preset bytes 27–34) collide with the stock CC map on CC 29 and 30, which could overwrite its marker. I'm reading nam_controls_runtime.cpp to see what actually happens.
+
+
+
+[L26 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls_runtime.cpp]
+
+[L26 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls.cpp]
+
+[L27 ASSISTANT]
+Next I'm checking the remaining batch 3 and batch 4 outputs, starting with the list of hex addresses still to look at.
+
+Still going through the batch 3 addresses, now the last few hex values, and then batch 4.
+
+
+V5's decode() resets all six NAM controls to defaults whenever preset[33] or preset[34] doesn't match, so stock CC 29 or 30 messages silently wipe them. Next I'm reading the remaining SysEx framing functions.
+
+
+
+[L27 tool Shell: View SysEx framing decompiles]
+
+[L28 ASSISTANT]
+The SysEx sanitiser `0x14fa8` does no 7-bit packing: it masks bytes `≥0x80` to their low nibble. So every preset byte must stay below `0x80` on the wire. Next, the rest of the batch.
+
+I'm working out the 0x14fa8 mask: bytes at or above 0x80 get masked to their low nibble, otherwise to 7 bits. That means the preset bytes have to stay under 0x80 and no 7-bit packing is needed. Next I'm laying out the 15-byte reply frame, starting with the F0 43 58 70 header and the command byte.
+
+Now I'm sizing up the version reply: the F0 43 58 00 request returns a 0x2d-byte frame built from the 24 bytes of the device info block starting at 0x20006888+0x20, plus a byte and 8 more bytes from the block's start. I'll wait for the variable-length sender at 0x143bc, and in the meantime check on batch4.
+
+
+
+[L28 tool Shell: View router family decompiles]
+
+[L29 ASSISTANT]
+The router predicates' fourth-byte constants were mangled by the decompiler, and three handlers have no Ghidra entry. I'll disassemble those directly with Capstone.
+
+Now I'm working through the predicates, which compare a byte against what looks like a string pointer, so I need the actual constant values. I'll disassemble them with capstone to pin down the comparisons.
+
+I'm noting that the 0x142aa bytes look like a different manufacturer family, so I'll check the handlers Ghidra missed by disassembling them too.
+
+
+
+[L29 tool Shell: Disassemble SysEx predicates]
+
+[L30 ASSISTANT]
+I'm mapping out the byte-prefix families in the firmware: the 0x43 0x58 command table, device info, version, and firmware update entries, plus the "NUX" prefix that handles the BLE module's messages.
+
+I'm checking the 0x142cc frame next, since its header at 0x20010308 is filled in by 0x14290, and I still need to look at 0x14290 in batch4. The 0x14376 lookup resolved wrongly to 0x151ac, so I'll disassemble that region along with 0x14290 using capstone, and also review 0x144e8, 0x146ca, 0x146fa, 0x15124, and 0x14532.
+
+
+The SysEx families are now identified as `F0 43 58 {70, 20, 00, 50, 40}` plus a separate "NUX" family that is likely the BLE module replying. I'm disassembling the handlers Ghidra doesn't cover.
+
+
+
+[L30 tool Shell: Disassemble missing handlers]
+
+[L31 ASSISTANT]
+I'm noting that a write on one channel triggers a 0x7e notify on the other channel, so an edit over BLE also reaches the USB host and the reverse. I'm also checking that the CC echo marks both channels' shadows. Next I'm looking at the NUX family command 9 handler at 0x14376, which copies its payload into the BLE module's status area and sets a flag in settings.
+
+I'm checking how the BLE module's status gets set, and the c928 logic that sends its queries and the name command depending on the module-present and connected flags. I'm also working out where the UART MIDI drop condition and the DMA transmit gate depend on that connected flag. Next I'm tracing what calls the 0x14376 handler, which looks like it comes in through the same UART ring as SysEx. I'll wait for the remaining batch results before going further.
+
+
+The BLE protocol is now clear: the MCU sends F0 4E 55 58 frames, and the module's probe reply sets the present flag. Next I'll gather the remaining outputs.
+
+
+
+[L31 tool Shell: View LED/UI helper decompiles]
+
+[L32 ASSISTANT]
+I'm decoding the LED routine: it builds a 0x7c-byte bit stream from the RGB values and DMAs it over eDMA channel 1 to 0x40114064, which I think is the LPSPI1 transmit register on the RT1170. So this looks like an addressable RGB LED, probably WS2812-style, driven over SPI via
+
+Next I'm going to decompile the routine at 0x9588 to pin down the encoding and how many LEDs the 124-byte buffer actually covers. I'm also weighing whether the trailing bytes are just reset padding, and whether the "7 colors" really means one RGB indicator rather than seven separate LEDs. On the button side, I'm checking the debounce routine and the edge-detection logic, which handles hold timers for several buttons with different thresholds.
+
+I'm working out what the settings bytes mean from the debounced inputs: settings[6] looks like headphone detection, and settings[0xe] seems to be the BLE-connected status line from the module. Settings[0xa] and [0xb] appear to detect whether a footswitch pedal is present, with a two-second debounce. Button 0's short press is handled in the button event code, where it switches presets or cycles the aux-EQ bank when settings[1] is set, and the external footswitch events only act when settings[10] says one is connected.
+
+I'm now going to pull the function list around 0x5c00 so I can find the one containing 0x5cb8, and also check the routine at 0xc5b6 and the dispatch region near 0x5c6e to work out the main loop's order.
+
+
+The UI side is mapped: input debouncing, button edge detection, and switch handling are done, and the RGB LED is driven by DMA to the LPSPI register. Next I'll decompile the LED encoder and look for the main loop.
+
+
+
+[L32 tool Shell: Find main loop function]
+
+[L33 tool Shell: Find main loop function]
+
+[L34 tool Shell: Decompile main loop and LED encoder]
+
+[L35 ASSISTANT]
+I'm working out how the LED encoder turns each 24-bit RGB value into twelve 16-bit SPI words, with each nibble pattern standing for one WS2812 bit, so two words make one bit. Once the 24 bits are covered, the trailing zero bytes give the reset latch.
+
+Now I'm checking the main loop order: after the settings and codec init, EEPROM is loaded, then BLE, and the loop then runs every 48 ticks. The auto-power-off condition depends on six idle bits in settings and a 14,400,000-tick timeout.
+
+I'm checking whether the 14.4M-tick timeout is actually 300 seconds or 4 hours, since that depends on where the counter is decremented. The input gate looks like it comes from settings[5] and [9], which would mean guitar jack detection, but the trailing part is cut off, so I'll leave the rest open.
+
+I'm mapping the remaining settings indices to their inputs, noting that the [6] headphone detect, [7] input 4 mute, [0xe] BLE connected, and [0xf] charging-or-USB flags all feed into the LED and power logic. The charge LED looks tied to settings[4] and [0xd] along with the battery level byte. Next I'll check the global EQ, amp, and settings accessors at 0x1692e and 0x16004.
+
+Next I'm checking the V5 linker script to see which RAM regions the global EQ buffers and parameter pointers would occupy, so I know whether calling into that code is safe.
+
+I'm checking the V5 linker script for the RAM regions around 0x2000xxxx, since that tells me whether the global EQ buffers and parameter pointers are placed somewhere that would conflict.
+
+
+The LED encoder turns each 24-bit colour into SPI words, so the seven colours are just seven preset slots on one RGB LED. Next I'll check the V5 linker script to see whether V5 RAM overlaps the global EQ state.
+
+
+
+[L35 tool Shell: Read V5 linker script]
+
+[L36 ASSISTANT]
+I'm checking that the V5 RAM range doesn't overlap the GEQ state or its scratch area, which sits just above the initial stack pointer. The stack top is at 0x20036000, so the scratch region is clear of it. I'm going to confirm the vector table's SP setting next.
+
+I'm confirming that the V5 audio callback never touches the GEQ state, so it stays intact from boot. I'm also checking that the shared stack below 0x20036000 doesn't collide with anything. Next I want to see whether the coefficient computation calls an expensive function like pow, since it would run in the IRQ if parameters change.
+
+
+V5's data and BSS sit in a range that does not overlap the global EQ's DTCM state. I'm checking what the coefficient builder costs when the audio IRQ calls it.
+
+
+
+[L36 tool Shell: View global EQ decompiles]
+
+[L37 ASSISTANT]
+I'm noting that scratch address 0x20036080 is shared with other engines and functions, so it's only safe here because everything runs sequentially in the same audio interrupt, provided V5's code doesn't hold data there across the call. I'm also checking the pot taper, which reads from 0x20006354 minus 4 times the pot value, so it's a lookup into the table at index 100 minus p.
+
+I'm checking the EQ coefficient update path: it only recomputes when parameters change, and the stock code rebuilds just one band per block, so the cost stays amortised. Since the state starts zeroed, the first call recomputes and the coefficients settle within about nine blocks, with a brief silence of roughly 1.5 ms before the output comes in.
+
+I'm checking whether the GEQ state slots are safe from V5: the linker puts V5's state in OCRAM, so it shouldn't touch the DTCM range they live in, and the parameter pointer gets updated by the CC and SysEx paths, though V5 doesn't run that EQ yet. Next I'm turning to the amp wrapper's ×0.2 and ×8 scaling, which I'd already noted, and asking whether V5 should add its own makeup gain.
+
+I'm working out whether the amp wrapper's ×8 output gain is just compensation for models that come out about 18 dB low, and whether a NAM model's metadata input level argues against the ×0.2 input scaling. My leaning is to leave the input alone and consider output makeup from the loudness metadata, but I still want to confirm the constants in the 0x5460 decompile and check the 5764 dispatcher.
+
+
+The global EQ is safe to call from V5's callback, since its shared scratch runs sequentially inside the same IRQ. I'm checking the stock amp wrapper's constants next.
+
+
+
+[L37 tool Shell: View amp wrapper and misc decompiles]
+
+[L38 ASSISTANT]
+I'm reading the handler at 0x15124: one command (F0 43 58 40) calls 0x19304, which wipes the boot flag region so the device drops into bootloader/DFU mode, and then sends back the version. That's a firmware-update entry point, so it's sensitive. Next, I'm checking the 0x1101a handler for message ID 0x70, where msg[7] selects between setting the USB mode and writing a blob table entry.
+
+I'm weighing whether settings[0x80]==1 is a factory test or remote mode, since it toggles the 68a4 fields and changes how the audio callback passes data through. Factory test over USB seems most likely, though I'm only moderately sure. Next I want to map the settings struct fields by scanning for the accessor pattern instead of reading each function by hand.
+
+I'm going to scan the binary for loads from the settings base address, following each one with the byte loads and stores that use it, so I can collect the field offsets and the functions they appear in.
+
+
+Command F0 43 58 40 calls 0x19304, which erases the boot-flag region, so V5 must never forward it. Next I'll do an instruction-level census of all settings-struct accesses to map every used byte.
+
+
+
+[L38 tool Shell: Census settings struct accesses]
+
+[L39 ASSISTANT]
+The register-tracking census is lossy, so I'll merge it with a grep of every `DAT_20006884 + N` access across all ~120 decompiled functions.
+
+I'm noting that register tracking is imprecise here, since many accesses go through the DAT_20006884 pointer with an offset. That's still useful as a supplement, so I'll build the settings map mainly from the decompiles I already have. I also want to grep all the decompiled .c files for DAT_20006884 offset references, so I'm searching across /tmp/rea-out now.
+
+
+
+[L39 tool Shell: Grep settings accesses in decompiles]
+
+[L40 ASSISTANT]
+Two accessors still matter for the settings map: `0x758c` (called every main-loop pass) and `0x149d8` (SysEx id `0x15`). I'll decompile them along with the remaining command-table handlers.
+
+I'm noting which memory offsets the audio callback touches, and checking a few handler reads in the aux gain and settings structures. I think the 0x15 handler might just be dumping status, and the CC mapping at settings offsets 0x12 and 0x18 lines up with CC 76 and CC 82.
+
+I'm going through the remaining handlers now, starting with the 0x149d8 decompile and the 0x16718 aux gain read. I'm also checking whether 0x758c, which reads the header fields, actually writes anything to EEPROM or only updates RAM, since none of the f2ea callers seem to come from it.
+
+
+
+[L40 tool Shell: Decompile remaining handlers]
+
+[L41 ASSISTANT]
+I'm noting that the page 0 header is written lazily: each pass copies live state into header RAM and compares it against a shadow copy. If anything changed, it marks the page dirty and starts a one-second timer, and the write goes out through f2ea once that timer runs out. My earlier BL scan missed this because the call is a tail-call branch, so I'm now tracking the current slot, the enabled mask at state+0x13, and the aux field as part of that write.
+
+Now I'm working out what the lazy header write means for the V5 mask: since the stock 0x758c persists state+0x13 into EEPROM header byte 0xa about a second after each change, V5's occupancy mask would be saved there and would carry over if the stock firmware is restored. I'm also confirming that the dirty flag at a598+0x28 sits inside the header area, and I'm planning to index the 128-byte preset layout, starting with factory preset 0 and the template bytes.
+
+
+The EEPROM header (page 0) is saved lazily, one second after the current slot, enabled mask, or EQ-bank selections change, which also covers the `state+0x13` mask V5 overwrites. Next I'll lay out the factory preset bytes by offset to document the 128-byte record.
+
+
+
+[L41 tool Shell: Dump factory presets by offset]
+
+[L42 ASSISTANT]
+I have everything needed. Now I'll write `firmware/rea-global-analysis.md`.
+
+I'm noting that each node's parameter block opens with a count byte, like 0x1a=7 before eight amp parameters. The 0x23 case is muddier, since it seems to precede twelve EQ parameters, so the "count" reading may not hold for every node.
+
+I'm checking the byte offsets against the V5 controls: the marker sits at p[33], the buffer index at p[35], and the 0x23 byte is a constant header, not something a CC can address. That means V5 really maps its controls onto amp parameters 1 through 6, with the marker in the last two slots. I'm also re-indexing the 0x50 to 0x5f range to locate the level byte at 0x54 and the route bits around 0x57.
+
+I'm working through the remaining byte offsets in that 0x50 to 0x63 range, and the chain order 0, 5, 1, 7, 2, 3, 9, 4, 6, 8, 10 checks out as a permutation of 0 through 10. The 0x58 route byte is zero, and the 0x55 to 0x57 bytes look like id-3 SysEx parameters. Next I'm turning to the 16-byte name field at 0x64 and the tail bytes after it.
+
+I'm checking the template's byte 3 next: it gets set to slot plus one before each copy, so the init default for each amp slot is just its model index with no bypass. I'm also wondering whether the "125 bytes" figure from the report matches the 0x7d meaningful bytes, though the record itself is 128 bytes (0x80).
+
+I'm noting that the header byte at 0x13 controls the auto-off enable, which the routine reads from state+0x16. Next I'm mapping the EEPROM layout: page 0 holds the 0x14-byte header, page 4 carries the global EQ banks, and page 6 carries the aux EQ banks that get selected through the settings offset.
+
+I'm mapping the I2C bus next, since the bit-banged routines share the codec's lines, and the EEPROM pages run from 0 through 13 with presets in pages 7 to 13.
+
+I'm checking the codec write to device 0x20 and whether it shares the same bit-banged bus, with the 20 ms and 10 µs delays fitting the EEPROM write timing. I'm also tracing the boot order: default presets are initialized, then the codec is set up, then EEPROM is loaded before the BLE UART starts.
+
+I'm going through the NUX app's preset flows now, starting with live edits. A CC arrives over BLE MIDI, passes through the UART into a ring buffer, gets parsed and latched, and is applied to the live preset on each main-loop pass, with the result echoed to the other transport. SysEx messages with several IDs follow the same path, covering chain order, the EQ banks, the state block, and the remaining drum and tempo bytes.
+
+I'm moving on to the app's save and upload paths: a save SysEx writes the slot to EEPROM and the RAM image with an LED blink, and the read and upload messages follow the same write/read flag pattern.
+
+I'm checking the NUX app's save and upload paths against V5's NAM preset bank. The app only writes to EEPROM, so the flash region at 0x30384000 should be untouched, and I'm confirming that no stock code path writes to that range.
+
+I'm checking whether the NUX app's CC writes conflict with V5's NAM controls: CCs 29 and 30 overwrite the V5 marker bytes, so the controls fall back to defaults, though recalling from flash restores them. The bigger risk is a V5 save afterward, which would copy the clobbered live block into flash. The NUX app's own save path only touches EEPROM, so it can't corrupt V5's flash bank directly.
+
+I'm checking the NUX app's writes against V5's state: saves only reach EEPROM, so V5 overwrites them on its next recall, while its occupied-slot mask is persisted to EEPROM and CC 83 could flip it to an empty slot. Program changes from the app still route through the V5 hook and work.
+
+I'm checking the 0x0b restore path, which writes the live preset and EEPROM but leaves V5's flash bank alone, and it replaces bytes 27 through 35, so the NAM controls fall back to stock defaults. Factory reset wipes EEPROM while V5's flash survives. I'm also confirming there's no address overlap: the only stock flash writers are the IR store and the firmware flag, so the V5 bank is safe from that side.
+
+I'm going through the RT1170 GPIO register layout now, where the LED control bits sit at the 0x40c6x084 offsets. I'm not certain which GPIO bank those base addresses belong to, so I'll just record the register addresses as they appear in the code.
+
+I'm now working through the LED assignments in the firmware: the RGB colour comes from the preset table, with a blink tied to the save confirmation, and the two GPIO bits on the first bank track BLE connection state and the post-detection blink.
+
+I'm now going through the LED bits on the 0x40c68000 bank, where bits 7 and 5 track the looper and drum states, and the battery LED on bit 11 of 0x40c6c000 shifts its blink rate with the battery level. The display question is settled for now: there is no LCD driver here, so the visible output is the RGB LED plus these GPIO indicators.
+
+I'm looking at the button scanner next: eight momentary buttons are polled in one routine and each press edge sets an event flag, with hold timers counted separately. Button 0 is the preset button, where a short press moves to the next enabled preset or aux-EQ bank, and I'm unsure what the settings flag controlling that branch means.
+
+I'm going through the button scanner's remaining assignments: button 1 toggles the drum state or acts as tap tempo, button 2 handles the looper with a long press for a clear event, and buttons 3 and 4 move through presets as an external footswitch when the jack is detected. I'm still unsure what the factory test mode does with the button flags.
+
+I'm working through the button logic now: the preset button and footswitch jack decide between preset and looper actions, and buttons 7 and 8 also handle looper control, which CC 81 can drive remotely. I'm still checking the units on the hold thresholds of 8000, 2000, and 1000 ticks.
+
+I'm working out the timing units now: the hold counters seem to tick in milliseconds, so 8000, 2000 and 1000 would be roughly 8, 2 and 1 seconds. The auto-off value of 14,400,000 could be samples (about 5 minutes) or milliseconds (about 4 hours), and I can't settle that from what I have so far.
+
+I'm working out whether the 14,400,000 auto-off value is samples or milliseconds: as samples it's about 5 minutes, as milliseconds about 4 hours. The idle conditions look like they'd all need to hold for it to fire, but I'm not sure yet whether the timer is counted per sample.
+
+I'm checking the BLE logic next: settings[0xe] reflects the connected state from GPIO input 8, and UART MIDI is dropped when the module is present but disconnected, so TX only runs while connected. That part is solid, though calling it "BLE connected" is a medium-confidence reading. The meaning of settings[0xf] is still unclear, and I'm wondering whether it's a USB host or charger flag.
+
+I'm noting that the settings at offsets 0x71, 0x16 and 0x74 track BLE module presence, the name-sent flag, and a reset request from a long button-0 hold. The BLE frames go out over the 0x20010308 buffer with a fixed header, and the command byte decides how the payload is built, though I haven't pinned down every command yet.
+
+I'm tracing the BLE command bytes next: cmd 1, 2 and 3 each point at a fixed byte in the CRT block, and replies are parsed by copying up to 24 bytes into the info buffer and flagging the module as present. The device-info request gets a similar reply, a fixed header followed by a 24-byte block and a 12-byte block.
+
+I'm checking the SysEx families now: the V5 'N' messages use their own ID, and the 0x7e notification after a change goes out with the changed-item ID.
+
+I'm checking the 0x70 SysEx family next: it reads a table of 30 entries, and a message with byte 2 set to 2 switches on the factory test mode, while byte 1 writes an entry and copies the test flags, which include the factory reset and power-off bits.
+
+I'm settling on the input side first: stock models take the signal at about ×0.2 and push it back out at ×8, so they're built for hotter internal staging. For NAM captures, I'd leave the input alone rather than apply that ×0.2, since it would underdrive high-gain captures by about 14 dB and shift the tone. The output makeup question is the part I'm still working through.
+
+I'm weighing whether to add the +4.08 dB makeup the stock frame implies (0.2×8 = 1.6), and I'm leaning against copying it literally. NAM outputs are normalized differently, so a per-model makeup, ideally loudness-normalized from metadata, makes more sense, with about +4 dB only as a fallback when no loudness data is present. I'm still checking a later step where audio is copied from left to right after the crossfade.
+
+I'm checking the GEQ's parameter pointer, which is set to 0x20006a68 at boot from EEPROM page 4, and confirming that CC 112–123 and the 0x1c SysEx write live while 0x75 and 0x45 save.
+
+I'm moving on to the settings struct map and finishing off the list of fields, starting with the preset button mode at offset 0x01, which I think switches the button to cycle aux-EQ banks instead of presets, though that reading is only medium confidence.
+
+I'm going through the settings struct's remaining fields: the current preset slot comes from the header, and offsets 0x04 and 0x0d look like charging or power inputs that drive the charge LED. Offsets 0x05, 0x06, 0x07 and 0x09 read jack and headphone detect inputs, which control input gating, routing and the auto-off behaviour, though some of those readings are only medium confidence. I'm also starting on the footswitch-1 jack detect at 0x0a, which has a 2-second debounce.
+
+I'm going through the remaining settings fields: the footswitch-2 jack detect at 0x0b seems to drive looper and tap events, and 0x0e tracks the BLE connected state. I'm less sure what 0x0f does, and I'm still mapping the rest of the offsets, including the aux gain stage at 0x10, the CC 76 target at 0x12, the BLE name-sent flag at 0x16, and the master volume knob at 0x17.
+
+I'm going through the settings offsets from 0x1b onward: the global-EQ bank select, the drum machine enable that defaults on at boot, and a tempo shadow stored as a 14-bit millisecond value that triggers a notification when it changes. I'm also noting the auto power-off request at 0x23, the global mute at 0x26, and the auto-off idle bitmask at 0x6d.
+
+I'm working through the settings offsets from 0x6e onward: the preset-saved and EQ-saved LED blink flags, the BLE module presence flag, and a reset request tied to holding button 0. I'm also noting that the 0x76 to 0x78 block appears to be CC 108 to 110 state, though I can't yet say what those levels control.
+
+I'm mapping the state block that starts at 0x2000688c and runs to 0x20006a40, which is 23 bytes. Its offset 0 comes from header[0xd] and drives CC 85, the USB gains at +0x0f through +0x12 map to CC 86 through 89, and the enabled-preset mask at +0x13 comes from header[0xa] for CC 83, with the MIDI channel at +0x15 (0x10 meaning omni) and the auto-off enable at +0x16.
+
+I'm deciding the write-up should cover the 0x70 family's factory-test entries, starting with the flash table: entry id 4 maps to two stub addresses that both reply with the unsupported-command frame. I'm also checking the entry's offset in the table so the id and address bytes line up.
+
+
+
+[L42 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-global-analysis.md]
+# Space V3.0.4 global analysis: storage, UI, BLE/MIDI and V5 cross-check (REA + Ghidra)
+
+**Target:** stock `research/firmware/space-firmware-pure.bin` (sha256 `29f0fa18…`), wrapped as `rea-cortexm/space-firmware-pure-cortexm7.elf` (sha256 `4a9bcdde…`, Thumb, base 0x0).
+**Tooling:** REA 6.7.0 CLI `decompile` with the Ghidra 12.1.4 provider, unsandboxed, using a fresh `/tmp` snapshot. About 130 functions were decompiled.
+- Capstone 5.0.7 was used for functions that Ghidra has no entry for (`0x144e8`, `0x146ca`, `0x146fa`, `0x14376`, `0x14290`), for the SysEx predicates, and for a whole-image BL-caller scan.
+- RAM tables were read from the CRT image `v5/out/crt_SP.bin` (base 0x20000000).
+
+**Scope:** analysis only. No source was modified and nothing was built. This report complements `rea-audio-analysis.md`, which covers the audio path and the global EQ DSP; that material is not repeated here.
+
+**Confidence levels:**
+- **HIGH:** decompiled or disassembled, with constants read from the image.
+- **MEDIUM:** the logic is decompiled but the hardware meaning is inferred.
+- **LOW:** inference.
+
+---
+
+## 0. Bottom line for V5
+
+1. **The NUX app cannot overwrite V5's NAM bank (HIGH).**
+   - Every stock preset and EQ write goes to the **I²C EEPROM** (device 0xA0, 128-byte pages) through `0xf2ea`.
+   - The only stock FlexSPI flash writers are the IR store `0x7786` (`0x30d30000..0x30dd2000`) and the firmware-update flag `0x19304` (`0x3003d000..0x3003efff`).
+   - V5's bank at `0x30384000..0x303a0000` and its globals at `0x303a4000` are never addressed by stock code. That was already shown by the word scan in `space-re-full-address-table.json` and is confirmed here by the save path.
+2. **The NUX app does conflict with V5 functionally, in four ways (HIGH, static):**
+   - **a. The app's amp-knob CCs land on V5's NAM controls.** The stock CC map sends CC 23–30 to preset bytes 27–34 (`0xefa2` writes them into the live preset). V5 keeps its six NAM controls in `p[27..32]` and its validity marker in `p[33] == 78`, `p[34] ∈ {1, 2}`.
+     - **Any CC 29 or CC 30 from the app destroys the marker.** `mpp::tone::decode()` then silently falls back to the defaults (48/12/12/12/100/48).
+     - CC 23–28 change the NAM controls directly, with the stock 0..127 range. Values above V5's limits (`>96` or `>24`) also fail `valid()` and fall back to the defaults.
+   - **b. Saves made in the app do not survive V5.** SysEx `75/30` (save) and `0b`-B (USB preset upload) write EEPROM page slot+7 and `0x2000a5c4`. V5's `recall()` copies `record+128` from its own flash into the live preset and never reads the EEPROM image, so app edits disappear on the next V5 recall or reboot.
+   - **c. V5's occupancy mask is persisted into the EEPROM header.** V5's `mask()` writes `state+0x13`. Stock `0x758c` runs on every main-loop pass, copies `state+0x13` into header byte 0x0A and writes EEPROM page 0 one second after any change. After a downgrade to stock, the preset button only cycles the slots V5 had occupied.
+     - In the other direction, CC 83 (from the app) writes `state+0x13` and can enable empty V5 slots for the button. `recall()` on an empty slot then calls `mpp_bank_clear()`, which drops NAM.
+   - **d. A USB preset upload (`0b`-B) replaces the whole live preset**, including `p[27..35]`, with stock data. That clears V5's marker, so the NAM controls revert to defaults.
+3. **The global EQ `0x1692e` can be called from V5 (HIGH).**
+   - Its RAM is all DTCM: parameters `0x20000828..35`, state `0x200052d4..0x20005adb`, taper `0x200061c4..0x20006357`, and the shared scratch `0x20036080..0x200361ff`. All of it is disjoint from V5's `.bss` (`0x202e4020..0x2030f000`).
+   - The scratch is shared with the aux EQ and the other engine slots, but they all run sequentially inside the same audio IRQ, so sharing is safe.
+   - Coefficients are rebuilt only when parameters change, and at most one band is rebuilt per block. Bands therefore output zero for up to 9 blocks (about 1.5 ms) after the very first call.
+4. **The stock amp frame (×0.2 in, ×8 out) should not be copied literally into NAM (MEDIUM).**
+   - The ×0.2 is part of the NUX model calibration and would underdrive NAM captures by 14 dB.
+   - Use per-model output makeup instead, normalised from `.nam` loudness metadata. The fixed fallback is the stock frame's net +4.08 dB (×1.6), and it should be measured with the bypass A/B test in `rea-audio-analysis.md` §7.
+5. **Never forward these SysEx families from V5 code:**
+   - **`F0 43 58 40`** (`0x15124`) erases the boot flag region through `0x19304`; it is an enter-updater command.
+   - **`F0 43 58 50`** is the firmware-update query.
+   - **`F0 4E 55 58`** frames are addressed to and from the BLE module.
+
+---
+
+## 1. EEPROM preset storage (HIGH)
+
+### 1.1 Bus and driver
+
+The I²C bus is bit-banged:
+
+| Routine | Role |
+|---|---|
+| `0x9cc0` | START |
+| `0x9daa` | write a byte |
+| `0x9d1c` | ACK check |
+| `0x9df6` | read a byte |
+| `0x9bb8`, `0x9bec`, `0x9c20` | ACK clocking, with `0xd2d4(10)` delays between phases |
+| `0x9cdc` / `0x9cf8` | STOP / NACK |
+
+Errors are latched in `0x20014934`.
+
+The EEPROM is at device address **0xA0** (7-bit 0x50) and uses **two address bytes**, so it is a 24Cxx part of at least 32 Kbit. `0xf2d0` masks the page number to 9 bits, which allows up to 64 KB.
+
+```c
+// 0xf2d0  eeprom_read(page, dst, len)
+DAT_2001991c = 0;                               // busy/abort flag
+i2c_read(0xa0, (page & 0x1ff) << 7, dst, len);  // 0x9fb8: W addr16, Sr, R len
+
+// 0xf280  eeprom_write(page, src, len)
+addr = page << 7;
+for (; len > 0x80; len -= 0x80) { i2c_write(0xa0, addr, src+off, 0x80); off += 0x80; addr += 0x80; delay(20000); }
+i2c_write(0xa0, addr, src+off, len); delay(20000);     // 0x9eaa; ~20 ms tWR
+
+// 0xf2ea  eeprom_write_verify(page, src, len)   -- the only write entry used by callers
+eeprom_write(page, src, len);
+i2c_read(0xa0, page<<7, 0x2000e9c0, len);
+if (memcmp(src, 0x2000e9c0, len)) { eeprom_write(...); read; if (memcmp(...)) { eep
+
+[L43 ASSISTANT]
+I'm double-checking the §0.1 claim that the word scan was already shown, and confirming the 0x0B–0x0E and 0x13 ranges are not CC targets. Both check out. Nothing left to clean up in /tmp, so I'm moving on to the final summary.
+
+
+
+[L43 ASSISTANT FINAL_SUMMARY]
+All four remaining subsystems are now analysed and written up in `firmware/rea-global-analysis.md`. The NUX app cannot overwrite V5's NAM flash bank, but it does conflict with V5 in four other ways, the worst being that its amp-knob CCs can silently reset V5's NAM controls. No source files were modified and nothing was built.
+
+[L44 ASSISTANT]
+I've finished the analysis of all four remaining subsystems and written it to `firmware/rea-global-analysis.md`. The headline: the NUX app cannot overwrite V5's NAM bank in flash, because every stock preset save goes to a separate I²C EEPROM. However, it conflicts with V5 in four other ways. About 130 functions were decompiled with REA and Ghidra. Five functions that Ghidra has no entry for were disassembled with Capstone instead. No source was modified and nothing was built.
+
+**EEPROM storage (high confidence)**
+- The EEPROM sits at I²C address `0xA0` on a bit-banged bus, with 128-byte pages and two address bytes.
+- Page layout:
+  - page 0 is a header (`"MTSPACE\0"`, a version byte, current slot, enabled-preset mask, EQ bank selections);
+  - page 4 holds the global EQ banks and page 6 the aux EQ banks;
+  - pages 7–13 hold presets 0–6.
+- A preset record is 128 bytes, not 125. The report maps the record field by field, including chain order at `0x59..0x63` and the name at `0x64`.
+- Writes always go through write-verify with three tries. The header is saved automatically one second after any change.
+
+**V5 conflicts with the NUX app (high confidence, from the code; not tested on hardware)**
+- **Amp knobs reset NAM controls.** The stock CC map sends CC 23–30 straight to preset bytes 27–34. V5 keeps its NAM controls in bytes 27–32 and its validity marker in bytes 33–34, so any app CC 29 or 30 breaks the marker and V5 falls back to default controls.
+- **App saves are lost.** App saves go to the EEPROM only. V5 recalls from its own flash copy, so app edits revert on the next preset change or reboot.
+- **V5's slot mask leaks into the EEPROM.** The stock header autosave writes V5's occupied-slot mask to EEPROM. After going back to stock firmware, the preset button only cycles the slots V5 had used. CC 83 from the app can also enable empty V5 slots, and selecting one drops NAM.
+- **USB preset upload replaces the NAM bytes.** A full upload from the desktop editor overwrites bytes 27–35 with stock data, which also resets the NAM controls.
+
+**UI**
+- The button handler at `0xc718` steps through the enabled-slot mask and calls `0x73d0`, which V5 already hooks. Footswitches and MIDI Program Change take the same path.
+- There is no LCD. The "7 colours" are one RGB LED with a seven-entry colour table indexed by preset slot, plus discrete LEDs for BLE, charging and looper status.
+
+**BLE and MIDI**
+- The BLE module is a separate chip on a UART running at MIDI speed (31250 baud), passing raw MIDI bytes. The firmware controls it with `F0 4E 55 58` SysEx frames (probe, set the name "MIGHTY SPACE").
+- I found the previously unknown code that applies incoming CCs (`0xf216`) and wrote out the full CC 0–123 parameter map.
+- The SysEx command table is fully decoded, including:
+  - save (`75/30`) and factory reset (`75/32`);
+  - preset dump in 50-byte chunks over BLE, and preset upload, which is accepted over USB only;
+  - a factory-test mode (`0x70`).
+- The NAM upload entry at `0x24407` is still a stub that replies "unsupported".
+- `F0 43 58 40` erases the boot flag, so V5 must never forward it.
+
+**V5 cross-checks**
+- **Global EQ (`0x1692e`):** V5 can call it safely, as recommended in `rea-audio-analysis.md`. All its RAM is disjoint from V5's, and its shared scratch area is only used inside the same audio interrupt.
+- **Amp wrapper ×0.2 / ×8 frame:** don't copy it into NAM. The ×0.2 would underdrive captures by 14 dB. Add output makeup instead, ideally normalised from each model's loudness metadata, or about +4 dB as a fallback until the bypass A/B test is measured.
+- **Settings struct:** every accessed byte is now mapped. None of V5's writes collides with stock meaning.
+
+The report suggests fixes for each conflict: moving the NAM marker out of CC range or making the decoder tolerant, hooking the stock save function at `0x740c` so app saves reach V5's flash, and guarding the slot mask.
+
+Still open, and needing hardware or a BLE capture: what each jack and charge input pin means, the RGB byte order, the preset tail bytes, the auto-off timer units, and the exact message sequence the NUX app sends.
+
+[L45 USER]
+<timestamp>Thursday, Nov 19, 2026, 11:56 AM (UTC+5:30)</timestamp>
+
+[L46 USER]
+<timestamp>Thursday, Nov 19, 2026, 11:56 AM (UTC+5:30)</timestamp>
+
+<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>
+
+[L47 ASSISTANT]
+Both background decompile batches (the SysEx handlers and the LED/UI helpers) finished successfully. I had already used their output in `firmware/rea-global-analysis.md`, so there is nothing more to do.

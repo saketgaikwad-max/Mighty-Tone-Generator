@@ -1,0 +1,486 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: cecfda10-5c5f-4bab-914c-8a9f30d8fe74.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/cecfda10-5c5f-4bab-914c-8a9f30d8fe74.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Nov 28, 2026, 12:06 PM (UTC+5:30)</timestamp>
+<user_query>
+You are working on the SPCNAM01 V5 firmware for the NUX Mighty Space guitar amp. This is firmware modification work — treat it with maximum care. NEVER guess about firmware internals; every claim must come from the files you read.
+
+## MANDATORY FIRST READS (before any analysis or code changes)
+1. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — authoritative spec
+2. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — full session history
+3. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md` — chip details, hooks, REA
+4. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls.cpp` — V5 NAM controls
+5. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build/seed_r24.py` — current seed script
+6. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/seed_v5_bank_r21.py` — full bank builder (CAPTURES list, build_effects, all helpers)
+7. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/ACOUSTIC-GUITAR-SETTINGS.md` — per-preset acoustic comp table
+
+## Current preset layout (0-indexed firmware slots)
+- Slot 0: Fender Twin Reverb 1973
+- Slot 1: Dumble Steel String Singer  
+- Slot 2: Dumble ODS 102
+- Slot 3: Marshall JTM45
+- Slot 4: Mesa Boogie IIC+ ← REPLACE
+- Slot 5: AER Compact XL ← REPLACE
+- Slot 6: Vox AC30
+
+## Tasks to complete
+
+### Task A: Replace slots 4 and 5 with acoustic piezo-to-mic NAM captures
+
+The user is replacing:
+- Slot 4 (Mesa) → Hotone OMNI AC acoustic emulator capture (ESR 0.0028, A2-Lite confirmed)
+  - TONE3000 URL: https://www.tone3000.com/tones/hotone-omni-ac-74904
+- Slot 5 (AER) → Harley Benton CLP parlor acoustic, model CLP5 (A2-Lite ESR 0.0288)
+  - TONE3000 URL: https://www.tone3000.com/tones/acoustic-guitar-parlor-piezo-to-microphone-models-59478
+
+For both acoustic slots:
+- **Keep the cab slot ACTIVE** (not bypassed) — user wants to load their own acoustic body IRs
+- **NAM EQ knobs** (bass/mid/treble): Set for natural acoustic reproduction. The r24 scale stores 0–100 (50=flat). For acoustic NAM captures (which are trained on actual piezo input), use: gain=48 (moderate), bass=48 (slightly reduced to cut boominess), mid=50 (flat), treble=52 (slight air boost), mix=100 (always full wet), out=calibrate to match other presets
+- These are piezo→mic transform captures — they were TRAINED on piezo input, so they do NOT need heavy compression before them like amp captures do. The CMP block for the acoustic slots should use gentler settings or be set to unity gain (bypass or near-bypass: Threshold=50, Ratio=50, Gain=50, Release=50)
+
+### Task B: Bake in Studio Comp acoustic settings for the electric preset slots (0,1,2,3,6)
+
+Read `ACOUSTIC-GUITAR-SETTINGS.md` which has the exact per-preset compressor values for when acoustic guitar is played through each electric preset. These need to be baked into the preset bytes in the seed script.
+
+The values are (from the doc, 1-indexed → 0-indexed mapping):
+- Slot 0 (Fender Twin): Threshold=22, Ratio=62, Gain=36, Release=50
+- Slot 1 (Dumble SS): Threshold=22, Ratio=63, Gain=36, Release=52
+- Slot 2 (Dumble ODS): Threshold=20, Ratio=68, Gain=38, Release=46
+- Slot 3 (Marshall JTM45): Threshold=22, Ratio=65, Gain=37, Release=40
+- Slot 6 (Vox AC30): Threshold=22, Ratio=65, Gain=37, Release=45
+
+**CRITICAL**: You must find the byte positions for the CMP (Studio Comp) block in the preset record. Look in:
+- `seed_v5_bank_r21.py` — the `build_effects()` function which constructs the effects bytes, and any constants related to the CMP block parameters
+- `SPACE-PLATFORM-REFERENCE.md` — look for preset byte layout, compressor/dynamics block bytes
+- `FIRMWARE-MOD-RESEARCH.md` — look for CMP/compressor parameter byte positions
+
+If you cannot find the exact byte positions from these docs/source files, state clearly what you found and what is missing, and do NOT guess.
+
+### Task C: Output — seed script updates and download instructions
+
+1. Update `seed_v5_bank_r21.py` CAPTURES list:
+   - Add entries for the two acoustic slots (slot 4 and slot 5)
+   - Each acoustic slot entry should reference the .nam file at the expected path under `~/Guitar/mighty-tone/firmware/`
+   - Choose clear filenames like `hotone_omni_ac.nam` and `harley_benton_clp5.nam`
+   - Set appropriate values for all fields (gain, bass, mid, treble, mix, out, level, cab, name, label)
+
+2. If you found the CMP byte positions (Task B), add per-capture comp_settings tuples to the CAPTURES entries and update `build_effects()` to apply them.
+
+3. Write a plain-text download instructions file at `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/DOWNLOAD_ACOUSTIC_NAMS.md` with:
+   - Exact URLs to download each .nam file from TONE3000
+   - Exact filenames to save them as
+   - Exact directory to place them in
+   - The build command to run after placing the files
+
+4. Update `seed_r24.py` if needed to handle the new acoustic slot fields.
+
+5. Check if the .nam files already exist at the expected paths. If they do, attempt to run the seed script and report the result.
+
+## Hard rules
+- NEVER send CC 29, 30, 83, 90/91/92
+- NEVER use 0x75 30 slot (save = NS op2 only)
+- NAM mix must always be 100
+- Preset size always 128 bytes; bytes 125–127 must round-trip
+- Do not change the NP page 0 / NLK1 detection logic
+- Do not change stock_chain_firmware.cpp unless specifically instructed
+
+## Return in your final response
+- Summary of what byte positions you found (or didn't find) for CMP block
+- What changes were made to seed_v5_bank_r21.py (or if no changes were possible due to missing info)
+- The exact filenames and download URLs the user needs
+- Whether the seed script build was attempted and what happened
+- Any issues that need resolution before the new binary can be built
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the mandatory docs and seed scripts.
+
+I'm going to begin by reading the mandatory files, keeping in mind that they may be large, so I want to work through them efficiently.
+
+[L3 ASSISTANT]
+The bank builder isn't at the path given; `seed_r24.py` imports it from `firmware/v5/`. Locating it.
+
+The script isn't at the path I tried, so I'll check firmware/v5/, since that's where seed_r24 puts V5 (OUT.parents[1]).
+
+[L5 ASSISTANT]
+The captures are raw `.bin` weight files rather than `.nam` JSON, so I'll need to find a converter and check that the `.bin` files are present in firmware/. On the parameter side, the CMP head sits at p[1] with a count around p[14] and params p[15] through p[18], and the validator caps p[1] at 3, which lines up with Studio Comp being model 3 per the doc. I still need to check SPACE-PLAT.
+
+I'm going to check the FORM-REFERENCE doc for the CMP parameter order of the Studio Comp model, and grep the docs to find it.
+
+The bank builder is at firmware/v5/seed_v5_bank_r21.py, the captures are raw 7484-byte .bin weight files, and the CMP block sits at p[1], p[14] and p[15..18]. I'm checking the docs for the CMP parameter order next.
+
+[L7 ASSISTANT]
+I've confirmed the CMP byte positions with high confidence: the head is 3 for Studio Comp, Threshold, Ratio, Gain and Release sit at positions 15 through 18, and the count at p[14] stays as it is. The user wants CMP enabled on electric slots with those values. For acoustic slots, the guidance is gentler settings or unity at 50 across the board, so I'm deciding whether to enable it with those 50s or to bypass it.
+
+I'm weighing whether to enable CMP with 50s on the acoustic slots or keep it bypassed with those values stored. Since the guidance only says "bypass or near-bypass," and I can't confirm Studio Comp is truly unity at 50, bypassing seems safer. I'm also noticing that enabling CMP on the electric slots will compress electric presets that weren't meant for it, and the acoustic-oriented gain change could make them sound quieter, so that's worth flagging.
+
+I'm checking whether CMP actually runs on V5 alongside the NAM path, since the CPU budget matters here, and I'll search the handoff notes for any tick measurements involving CMP and look for the converter script that produces the A2-Lite weights.
+
+CMP byte positions are documented in SPACE-PLATFORM-REFERENCE: head p[1] (model 3), count p[14]=2, and Threshold, Ratio, Gain, Release at p[15..18]. Next I'm checking how the .nam files become 7484-byte .bin weights, and any CPU-budget or V5 compressor notes.
+
+[L8 ASSISTANT]
+The existing `slotN_*.bin` capture files didn't show up anywhere under `firmware/` — checking with the shell in case they're ignored by the file index.
+
+The slot*.bin files aren't showing up in firmware/ — the glob returned zero matches, so the captures may not be there at all. They could be excluded by a gitignore or cursorignore rule, so I'll check where they actually live with a shell ls.
+
+[L10 ASSISTANT]
+I'm checking the r24 remap: the EQ value gets scaled by 24/100 with integer truncation, so treble 52 lands on 12 and gives no real boost. That means I'd need at least 55 to get past flat.
+
+I'm weighing whether to keep the user's treble value of 52, since it lands on 0 dB after the integer remap, or bump it to 55 for a real +1 dB air lift. The user gave explicit numbers, but their stated goal is a slight air boost, so I'm leaning toward keeping 52 as instructed and flagging that it does nothing, with the 55 option noted as a one-line change. I'll also note that bass 48 ends up at −1 dB, which is acceptable.
+
+I'm working out how the r24 seed overrides the defaults, so the acoustic captures need their own bass, mid, and treble values. I'll add optional per-capture EQ keys that fall back to the defaults when absent. The r21 standalone script uses a ≤24 limit, so the 0–100 values would fail its assert, and I'm considering storing the EQ in the r24 domain and handling the conversion in build_effects.
+
+I'm going to add a note to the r21 main that it's superseded by the r24 path, since it would trip the NAM_LIMITS assert for the acoustic slots anyway.
+
+I'm reconciling the EQ conversion question: the r21 script would reject acoustic EQ values above 24, so an explicit assert with a clear message is the safer choice over silently rescaling the values.
+
+I'm checking how the seed should load the acoustic captures: the .nam files need to go through the A2-Lite extraction, so I'll look at a2_model.extract before wiring the conversion step. I also need to pick a factory cab index in the 1–34 range, since the user's IR slots above 34 won't pass the save validator, and they can switch to their own IR live afterward.
+
+I'm still on the cab question: a cab IR on top of a piezo-to-mic capture would color the sound, but the user wants the body IRs to have an active cab, so I'll keep it on. I'm going to check the factory cab list in §5 for something acoustic-sounding, and I'm also weighing whether reverb should stay off for this new character the way the bypass rules handle it now.
+
+I'm going to keep the reverb bypassed for this new character since that wasn't asked for, though the previous AER setup had it on, so I'll mention the change. For the output level, I can't calibrate it against the other presets without the actual files, so I'll start at 0 dB with the level at 50 as a placeholder, and I'll check whether probe_r5_levels.py can run offline before relying on it.
+
+I'm going to check the CMP's CPU cost against the NP page 8 tick budget, since the studio compressor adds a block to every electric slot. I'll also verify whether the V5 active chain actually runs CMP through the dispatch code and look for any existing cost measurements in the docs. On top of that, I want the seed script to assert the bass, mid, treble, and level values it writes.
+
+Next I'm going to read the a2_model extraction code, look through the factory cab list for something acoustic-sounding, and check whether the active chain actually runs the compressor.
+
+Two facts are established: captures must be A2-Lite `.nam` files reduced to 1871 float32 weights by `a2_model.extract`, and in r24 EQ is quantized as `v*24/100`, so treble 52 gives 0 dB with no boost. I'm checking the A2 extractor, the cab list, and whether V5's active chain runs the CMP node.
+
+[L12 ASSISTANT]
+I'm checking the fast-dispatch path: if the node's bypass bit is set, it holds bypass and sleeps after 9600 samples, otherwise it sets hold and runs the stock callback. The CMP callback runs every frame when enabled, so it adds CPU load, and I still need to verify the CPU budget on hardware. I'm also looking for any existing CMP tick measurement in the effect_profiler docs.
+
+I'm searching the docs for profiler data on the compressor's cost, filtering for "profil" near CMP or node 1.
+
+The V5 fast dispatcher runs the stock CMP callback whenever `p[1]` bit 6 is clear, so CMP costs real DSP per frame. I'm checking the docs for a measured figure and the cab IR list for an acoustic option.
+
+[L14 ASSISTANT]
+I'm choosing default factory acoustic body IRs: the Hotone gets the 34 M-D45 dreadnought, and the CLP5 parlor gets the 33 G-J15, since none of the options is a true parlor.
+
+I'm checking whether the user's IRs 35–54 can persist through an NS op2 save, since the validation seems to cap cab models at 34 on the V5. If that holds, user IRs would be selectable live but wouldn't survive a save, so I'll flag it. Next I need to see whether probe_r5_levels.py runs offline against the emulator for calibration.
+
+The factory cab list has three acoustic IRs (32, 33, 34), but the V5 save/recall validator caps cab at 34, which blocks user IRs 35–54 and needs flagging. I'm checking whether `probe_r5_levels.py` can run offline next.
+
+[L15 ASSISTANT]
+The emulator for calibration is already available and can run once the files are in place. It might also show how the CMP stage affects the result, since it runs the full chain with stock CMP enabled. I'll note that. Next I'm working out the changes to seed_v5_bank_r21.py: setting CMP_STUDIO to 3 and starting on the CAPTURES entries for cmp.
+
+I'm planning the config for the acoustic and electric captures: a comp entry for electric, an acoustic one with comp disabled, and new slot 4/5 entries for the acoustic piezo captures. I also want a weight-loading helper that handles .nam files through the a2_model extractor, and I'll check the extract return format before relying on it.
+
+I'm settling the build_effects changes: I'll move the shared logic into one helper, build_effects_for_capture(cap), so both scripts call the same path. I'll also leave the r21 main mostly as it is and just pass through the new arguments. One catch is that the r21 build will trip the EQ-limit assertions on the acoustic captures, which I'll accept for now. The mix stays at 100, and the EQ tuple only covers bass, mid and treble.
+
+I'm checking the remaining parameters: the mix stays at 100, and the EQ values fit within the NAM limits. For the acoustic slots I don't have calibrated output levels yet, so I'll use placeholder values and revisit them once the capture files are actually present to measure.
+
+Next I'll check whether the capture files landed in ~/Downloads as well, since the emulator can't run without them.
+
+Calibration can run offline with the Unicorn emulator once the `.nam` files are present, so I'm checking whether they're already on disk and reading the `a2_model.extract` return shape.
+
+[L16 USER]
+<timestamp>Saturday, Nov 28, 2026, 12:08 PM (UTC+5:30)</timestamp>
+<user_query>
+CORRECTION from user — STOP working on baking in Studio Comp (compressor) values. The user does NOT want compressor settings baked in. They want EQ settings baked in.
+
+## What the user actually wants
+
+The Epiphone EJ200CE has a passive undersaddle piezo pickup. The user wants an EQ block placed BEFORE the NAM block in the acoustic preset signal chain to make the guitar sound amazing through the two new acoustic NAM captures.
+
+The two acoustic NAM captures (Hotone OMNI AC in slot 4, Harley Benton CLP5 in slot 5) were trained on raw piezo input, so they expect a piezo signal. The EQ before NAM should gently shape the piezo to maximize quality without deviating too far from the training data.
+
+## Tasks (replace previous comp-baking task)
+
+### Task A: Acoustic NAM slots 4 and 5 — still do this (unchanged)
+Replace slot 4 (Mesa) with Hotone OMNI AC and slot 5 (AER) with Harley Benton CLP5.
+Keep cab slot ACTIVE for both.
+Document download instructions in DOWNLOAD_ACOUSTIC_NAMS.md.
+
+### Task B: Bake EQ values for acoustic — this replaces the previous Task B about comp
+
+For the two acoustic slots (4 and 5), determine appropriate EQ values and bake them into the preset bytes:
+
+1. **NAM block EQ knobs** (bass/mid/treble, stored 0-100 where 50=flat, engine receives 0-24 after remap):
+   - For undersaddle piezo through acoustic NAM captures, the piezo has:
+     - Excess low-end boominess (100-250 Hz region buildup)
+     - Characteristic 'quack/honk' around 2-3 kHz
+     - Bright, sometimes harsh highs
+   - Appropriate starting values:
+     - **bass=45** (slightly cut to reduce boominess)
+     - **mid=48** (slightly cut midrange boxiness)
+     - **treble=54** (slight presence/air boost)
+   - These are post-NAM shaping within the NAM block output stage
+
+2. **CUT EQ block** (high-pass / low-pass filters): Read SPACE-PLATFORM-REFERENCE.md and seed_v5_bank_r21.py to find the exact byte positions for the cut_eq block parameters. Set HP ~80-100 Hz to remove sub-bass rumble before NAM, LP leave at high value or off. Do NOT guess byte positions — only set if you find them in the source.
+
+3. **For electric preset slots (0,1,2,3,6)**: Do NOT change their EQ values.
+
+### Task C: Output — seed script updates and download instructions (same as before)
+1. Update seed_v5_bank_r21.py CAPTURES list for slots 4 and 5 with acoustic captures
+2. Write DOWNLOAD_ACOUSTIC_NAMS.md with exact filenames and download URLs
+3. Update seed_r24.py if needed
+4. Check if .nam files already present; if so, attempt to build
+
+## Hard rules
+- NEVER CC 29/30/83, NEVER 0x75 30 slot, NAM mix always 100, preset 128 bytes, bytes 125-127 round-trip
+
+## Return in final response
+- What EQ byte positions found (or not) for CUT EQ block
+- What NAM EQ values baked into slots 4 and 5
+- Changes made to seed_v5_bank_r21.py
+- Download instructions summary
+- Whether build was attempted and result
+</user_query>
+
+[L17 ASSISTANT]
+Switching to EQ instead of compressor. I'm reading the cut-EQ source to get the exact byte mapping and the frequency curve.
+
+I need to pin down the cut EQ positions: in head model 4 (High/Low Cut, V5), p[36] sets the low cut and p[37] the high cut, so I'll check the mapping in cut_eq.cpp to land on 80–100 Hz. The EQ block also has to sit before the NAM in the chain, so I'm also looking at the chain positions p[89..99].
+
+I'm checking how the chain positions in p[89..99] are ordered, since the EQ node currently sits after the NAM. Moving it ahead would mean permuting p[90..98], and I need to confirm the V5 active chain supports that before relying on it. Then I'll read cut_eq.cpp.
+
+[L18 ASSISTANT]
+I'm setting the cut EQ to enabled with type 4, and working out the low cut index from the frequency table: index 39 gives about 89.8 Hz, so I'm leaning toward that with a 12 dB slope.
+
+I'm checking the validator limits for the EQ parameters: the model value has to stay within 1 to 4, and the bytes for the EQ settings stay at or below 100, with the unused ones left at 50. Next I want to confirm that the cut EQ code is actually compiled into the r24 build, and to check whether the chain reorder to put EQ before NAM is a valid permutation.
+
+I'm checking whether the FX position fields in the extra_fx build are relative to chain index or to node id, since moving EQ ahead of NAM shifts the nodes at indexes 3 and 4. I also want to confirm the NF spec on whether FX is disabled in this configuration.
+
+I'm checking the NF spec on how the extra FX position bytes are defined, since that decides whether moving EQ ahead of NAM affects them. I also need to note that treble at 54 maps to 0 dB on the remap, so it does nothing and that should be flagged.
+
+I'm weighing whether treble at 54 is worth keeping, since it maps to 0 dB and does nothing, while the stated aim was a slight presence boost. I'll keep the given value as the default and flag it, noting that 55 or higher would give an actual lift.
+
+Cut EQ is fully defined in the source, with p[36] as the low-cut and p[37] as the high-cut; p[36]=39 lands at 89.8 Hz. To put EQ before NAM, I'm checking how the FX positions interact with chain order and confirming the cut EQ is compiled into r24.
+
+[L19 ASSISTANT]
+The build has MPP_CUT_EQ and ACTIVE_CHAIN_PROTOTYPE enabled, so active_chain.cpp routes id 4 through mpp_cut_eq_process, which is what I wanted. Next I'm checking whether FX A/B treats a c1 value of 0 as disabled, so I'll read §1.6.7 at lines 264-290.
+
+r24 uses MPP_CUT_EQ and the active-chain dispatcher to route node 4 through mpp_cut_eq_process. I'm checking the FX A/B (NF) spec to confirm that reordering nodes 3 and 4 won't clash with their absolute positions.
+
+[L20 ASSISTANT]
+FX A and B are both seeded disabled (`c1=0`), and the reference says NAM node 3 is movable (confidence H), so putting cut EQ ahead of NAM via the chain bytes is safe. Now editing the bank builder.
+
+I've confirmed both FX A/B toggles are off in build_extra_fx and the chain reorder checks out, so the amp/NAM node is movable. Next I'm making the edits in seed_v5_bank_r21.py, starting with a constant that sets the pre-NAM chain order.
+
+Next I'm setting the cut EQ constants: the EQ node goes ahead of the NAM node, with a low cut set to 39 and the high cut left off. Then I'm filling in the slot 4 and 5 captures for the Hotone and Harley Benton guitars.
+
+Still writing the build_effects body...
+
+Still writing the parser code...
+
+Next I'm writing the helper that builds each slot's effects from its capture settings, and I'm wrapping the r21 main to use it with the cab byte printed. After that I'll update the seed_r24 checks so the acoustic slots get the pre-NAM EQ expectations while the electric slots keep their current values.
+
+I'm wrapping up the seed script changes: the missing-file check will list any absent captures and point to the download doc. The r24 output names would overwrite the binary that's currently flashed, so I'm switching the suffix to `r24_acoustic` to keep the original safe.
+
+Then I'm adding the docstring note to the r21 script and a comment on the CAPTURES header about the cab settings, before the edits are done.
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD: import hashlib, shutil, struct, sys, zlib
+from pathlib import Path
+NEW: import hashlib, json, shutil, struct, sys, zlib
+from pathlib import Path
+
+[L21 ASSISTANT]
+Now the CAPTURES entries for slots 4 and 5.
+
+[L21 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     dict(slot=4, name='Mesa Boogie Mark IIC+', label='Mesa Mark IIC+',
+         file='slot5_Mesa_Boogie_IIC_Plus.bin', character='amp_cab', level=20, out=48, gain=62,
+         cab=13),  # r20: authentic Mesa Boogie Mark IIC+ Hi Gain amp+cab capture
+                   #       gear_make="Mesa Boo
+
+[L21 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD: RVB_PARAMS = (50, 50, 50, 0)              # p[70..73]: stock template 0x2000ae48
+NEW: RVB_PARAMS = (50, 50, 50, 0)              # p[70..73]: stock template 0x2000ae48
+# acoustic_piezo: EQ node 4 = V5 type 4 High/Low Cut (cut_eq.cpp / cut_eq_runtime.cpp), placed
+# before NAM in the chain. p[36] 
+
+[L22 ASSISTANT]
+Now `build_effects` itself: signature, EQ node, NAM controls, EQ params, and chain.
+
+I'm moving on to the build_effects function next. I also need to write a new weights loader and build_effects_for, and fix the docstring line about cab before I edit the function.
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD: def build_effects(character: str, level: int, out: int, label: str,
+                  cab: int = 1, gain: int = 48) -> bytes:
+    """Build the 128-byte live preset (record bytes 128..255) in the Space layout.
+
+    Every byte is written exactly once; the coverage assert catches gaps/overlaps.
+  
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     bypass_cab = character in ('acoustic_aer', 'amp_cab')  # r20: all amp+cab captures bypass hardware IR
+NEW:     assert character in ('amp_cab', 'acoustic_aer', 'acoustic_piezo'), character
+    bypass_cab = character in ('acoustic_aer', 'amp_cab')  # r20: all amp+cab captures bypass hardware 
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     put(4, [1 | BYPASS])                         # 4  EQ 6-band, bypassed (template)
+NEW:     put(4, [CUT_EQ_MODEL] if acoustic_piezo else [1 | BYPASS])  # 4  EQ: cut EQ on, else 6-band bypassed
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     # p[27..32]: NAM gain, bass, mid, treble, mix%, out
+    put(27, (gain,) + NAM_DEFAULTS[1:5] + (out,))
+    put(33, AMP_P7_P8)                           # AMP P7-P8 (CC 29-30), stock template
+    put(35, [7])                                 # EQ count
+    put(36, EQ_FLAT)                     
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     put(89, CHAIN)                               # LINK1-11
+NEW:     put(89, CHAIN_EQ_PRE_NAM if acoustic_piezo else CHAIN)  # LINK1-11
+
+[L23 ASSISTANT]
+Updating the legacy r21 `main()` to use the same loader/helper so both entry points stay consistent.
+
+I still need to update r21's main, since it calls build_effects with kwargs and reads bytes directly, so it should switch over to the helpers. I also have to fix the cab display line as part of the same pass.
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:         weights = weights_path.read_bytes()
+        assert len(weights) == NAM_WEIGHT_BYTES, f'{cap["file"]}: expected {NAM_WEIGHT_BYTES} bytes, got {len(weights)}'
+
+        model = build_model_slot(weights)
+        effects = build_effects(cap['character'], cap['level'], cap['out'], cap['label'
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:         cab_byte = cap['cab'] | (BYPASS if cap['character'] == 'acoustic_aer' else 0)
+        cab_str = f'0x{cab_byte:02x}' if cap['character'] == 'acoustic_aer' else f'{cap["cab"]:2d}'
+NEW:         cab_byte = effects[9]
+        cab_str = f'0x{cab_byte:02x}'
+
+[L24 ASSISTANT]
+I need to update the slot-5 note, since it now refers to the wrong setup, so I'll point it at the character instead. I also want to fix the CAPTURES header in the docstring and tidy up the notes.
+
+[L24 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:         if cap['slot'] == 5: notes.append('← amp+cab NAM, cab bypassed')
+NEW:         if cap['character'] == 'acoustic_piezo': notes.append('← piezo NAM, cab active, cut EQ before NAM')
+
+[L24 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD: CAPTURES: identical to r20 (all 7 slots, all amp+cab, all cab bypassed).
+NEW: r26 BANK (seeded via out/r24-build/seed_r24.py): slots 4/5 replaced by piezo→mic acoustic
+  captures (hotone_omni_ac.nam, harley_benton_clp5.nam; see ../DOWNLOAD_ACOUSTIC_NAMS.md).
+  Those two slots keep the cab activ
+
+[L25 ASSISTANT]
+Checking the download doc path first: the user wants it under mighty-tone/firmware/, which from v5/ resolves to ../DOWNLOAD. Then I'll move on to seed_r24.py, adding a missing-file preflight, helpers, new asserts, and a new output suffix, plus a check that the electric slot preset bytes stay unchanged against the current set.
+
+I'm checking that the seeded r24 payload's electric slot bytes (0, 1, 2, 3, 6) stay identical, since the old seeded file has to exist before I change the output names.
+
+I'm writing seed_r24.py with a preflight check for missing captures, per-slot byte assertions, a regression check against the current r24 bank, and new output filenames so the existing binaries stay intact.
+
+[L25 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build/seed_r24.py]
+#!/usr/bin/env python3
+"""Scratch driver: seed the r24 payload with the r26 acoustic preset bank.
+
+Reuses seed_v5_bank_r21's record builders. Skips its r21-payload SHA assert and its root-copy step.
+r24 decode() maps stored bass/mid/treble linearly 0..100 -> 0..24, so flat is stored as 50.
+r25: leve
+
+[L26 ASSISTANT]
+I'm checking whether the previous r24 seeded payload ends with 7, and it does. I also want to confirm the electric-slot identity by running the builder on those slots in a dry run, without the .nam files, and then validating the acoustic slot effects with dummy weights. None of this writes any files.
+
+The `.nam` files are missing, so I'll skip the full build and run a dry-run instead: rebuilding the five electric slots against the r24 bank and checking both acoustic records with placeholder weights, without writing anything to disk.
+
+[L27 ASSISTANT]
+I'm working out the dB step size from the gains index: one index step is 1 dB, so bass at 10 comes to −2 dB, mid at 11 to −1 dB, and treble at 12 to 0 dB. I've also confirmed that treble 54 changes nothing. Next I'll run the seed_r24 preflight to check that it exits cleanly and lists any missing files, then write DOWNLOAD_ACOUSTIC_NAMS.md.
+
+I'm noting that the TONE3000 pages hold several models, so I need the A2-Lite version, and I'll pick CLP5 for the parlor tone; the build will be run from the r24-build folder with seed_r24.py, followed by the level probe with the seeded payload and its symbols file. I can't check those downloads from here, so I'll leave them as they are and run the seed_r24 preflight next.
+
+The dry-run passed: electric slots 0, 1, 2, 3 and 6 match the current r24 bank, and both acoustic records validate. Next I'm checking that seed_r24.py fails cleanly on missing files, then writing the download instructions.
+
+[L28 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/DOWNLOAD_ACOUSTIC_NAMS.md]
+# Download the two acoustic NAM captures (r26 bank, slots 4 and 5)
+
+The r26 bank replaces slot 4 (Mesa Boogie IIC+) and slot 5 (AER Compact XL) with piezo-to-mic
+acoustic captures. The seed script will not build until both files are in place.
+
+## 1. Download
+
+| Firmware slot | Capture | TONE3000 page | Model to pick | Save as |
+|---|---|---|---|---|
+| 4 | Hotone OMNI AC | https://www.tone3000.com/tones/hotone-omni-ac-74904 | the **A2-Lite** model (ESR 0.0028) | `hotone_omni_ac.nam` |
+| 5 | Harley Benton CLP parlor | https://www.tone3000.com/tones/acoustic-guitar-parlor-piezo-to-microphone-models-59478 | model **CLP5**, **A2-Lite** (ESR 0.0288) | `harley_benton_clp5.nam` |
+
+Only A2-Lite (architecture version 2) files load. Standard, feather, and nano NAM files are
+rejected by the strict check in `v5/src/tools/a2_model.py`. A `SlimmableContainer` file that
+contains an A2-Lite submodel is also accepted. Do not rename a different model to these names.
+
+## 2. Place the files here
+
+```
+~/Guitar/mighty-tone/firmware/hotone_omni_ac.nam
+~/Guitar/mighty-tone/firmware/harley_benton_clp5.nam
+```
+
+That is the same folder as the existing `slot1_Fender_Twin_Reverb_1973.bin` ... `slot7_Vox_AC30.bin`.
+
+## 3. Build
+
+```
+cd ~/Guitar/mighty-tone/firmware/v5/out/r24-build
+python3 seed_r24.py
+```
+
+Outputs (the flashed r24 build files are not overwritten):
+
+- `spcnam01-v5-payload-seeded_r24_acoustic.bin`
+- `NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin` + `.sha256`
+
+The script checks that electric slots 0, 1, 2, 3 and 6 are byte-identical to the current r24 bank.
+
+## 4. Before flashing
+
+1. Calibrate loudness. Slots 4 and 5 ship with placeholder `level=50`, `out=48`. Run the offline
+   probe from `~/Guitar/mighty-tone/firmware/v5`:
+   `python3 probe_r5_levels.py out/r24-build/spcnam01-v5-payload-seeded_r24_acoustic.bin slots=0,1,2,3,4,5,6`
+   Then set `level` and `out` for slots 4 and 5 in `seed_v5_bank_r21.py` CAPTURES to match the
+   other slots, and rebuild.
+2. After the DFU flash, run `fw_check_usb.py`: model CRC is not 0, listen mode is 0, and the ready flag is 1.
+   Check NP page 8 ticks are below 150 on slots 4 and 5, because the cut EQ and cab are active there.
+3. Plug in the EJ-200CE, strum, and confirm sound on every slot.
+
+[L29 ASSISTANT]
+Checking the probe's default symbol file so the calibration command in the doc is actually correct for r24.
+
+I need to check the default for the syms argument, since the usage text lists it as optional but it might default to something else like r12. I'll look up the KV syms default quickly.
+
+[L30 ASSISTANT]
+The probe defaults to the old symbol file, so the doc needs the r24 symbols argument.
+
+[L30 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/DOWNLOAD_ACOUSTIC_NAMS.md]
+OLD:    `python3 probe_r5_levels.py out/r24-build/spcnam01-v5-payload-seeded_r24_acoustic.bin slots=0,1,2,3,4,5,6`
+NEW:    `python3 probe_r5_levels.py out/r24-build/spcnam01-v5-payload-seeded_r24_acoustic.bin slots=0,1,2,3,4,5,6 syms=out/r24-build/spcnam01-v5-symbols_r24.json`
+
+[L30 ASSISTANT FINAL_SUMMARY]
+Slots 4 and 5 are now set up for the two acoustic captures. Their cabs stay active, a cut EQ (high-pass at 89.8 Hz, no low-pass) runs before NAM, and NAM bass/mid/treble are set to 45/48/54. A dry-run showed the electric slots are byte-identical to the current r24 bank and both acoustic records pass V5 validation. The real build hasn't run because neither `.nam` file is downloaded yet. Treble 54 rounds to 0 dB on r24, so it gives no boost; 55 or higher is needed for +1 dB.
+
+[L31 ASSISTANT]
+I've set up slots 4 and 5 for the acoustic captures and added a cut EQ before NAM on both, but the build hasn't run because neither `.nam` file is on disk yet. A dry-run with placeholder weights produced valid records for both acoustic slots, and slots 0, 1, 2, 3 and 6 came out byte-identical to the current r24 bank. Following your correction, I made no compressor changes.
+
+**Cut EQ byte positions.** These come from the firmware source (`cut_eq.cpp`, `cut_eq_runtime.cpp`) and SPACE-PLATFORM-REFERENCE §2.1. The r24 build includes the cut EQ (`-DMPP_CUT_EQ`), and its chain code sends node 4 through the cut EQ.
+- `p[4]` = 4 turns on the V5 High/Low Cut type; bit 6 would bypass it.
+- `p[36]` is the low cut: 0 is off, 1–100 steps from 20 Hz to 1 kHz. It's a 12 dB/octave filter.
+- `p[37]` is the high cut: 0 is off, 1–100 steps from 1 kHz to 20 kHz.
+- **Baked in:** `p[36]=39` (89.8 Hz high-pass) and `p[37]=0` (no low-pass). `p[38..47]` stay at 50, which this EQ type ignores.
+- **EQ before NAM:** the chain bytes `p[89..99]` are reordered to `0,1,2,4,3,5,…,10`. The reference says the NAM node can be moved, and the FX A/B extra blocks are seeded disabled, so their fixed positions don't clash.
+
+**NAM EQ in slots 4 and 5.** Bass 45, mid 48, treble 54, with gain 48 and mix 100. On r24 the engine converts stored values with `v*24/100`, rounded down, and each step is 1 dB. That gives bass −2 dB, mid −1 dB and **treble 0 dB**, so 54 adds no air. Use 55 for +1 dB or 59 for +2 dB; it's a one-number change in CAPTURES.
+
+**Changes to `firmware/v5/seed_v5_bank_r21.py`.** The file is in `v5/`, not `firmware/` as the brief said.
+- **Slot 4:** "Hotone OMNI AC", file `hotone_omni_ac.nam`, cab 34 (M-D45 body), set active.
+- **Slot 5:** "Harley Benton CLP5 Parlor" (on-amp name "HB CLP5 Parlor"), file `harley_benton_clp5.nam`, cab 33 (G-J15 body), set active.
+- **New preset type** for these two slots: cab active, cut EQ on, EQ placed before NAM, reverb bypassed. The old AER slot had reverb on; you didn't ask for it here, so it's off.
+- **New loader** reads A2-Lite `.nam` files directly, using the strict check in `a2_model.py`.
+- **Safety checks:** `build_effects` now fails if NAM mix isn't 100 or any control is out of range.
+
+**`seed_r24.py` changes.**
+- It stops early and lists any missing files.
+- It checks the five electric slots are byte-identical to the current bank, and checks the acoustic slots' cut EQ, chain order, active cab and bytes 125–127.
+- Output files now end in `_r24_acoustic`, so the flashed r24 binaries aren't overwritten.
+
+**Download instructions** are in `firmware/DOWNLOAD_ACOUSTIC_NAMS.md`. Pick the A2-Lite model on each page and save both files into `~/Guitar/mighty-tone/firmware/`:
+- Slot 4: [Hotone OMNI AC](https://www.tone3000.com/tones/hotone-omni-ac-74904), saved as `hotone_omni_ac.nam`.
+- Slot 5: [acoustic parlor piezo-to-mic](https://www.tone3000.com/tones/acoustic-guitar-parlor-piezo-to-microphone-models-59478), model CLP5, saved as `harley_benton_clp5.nam`.
+- Then build with `cd ~/Guitar/mighty-tone/firmware/v5/out/r24-build && python3 seed_r24.py`.
+
+**Before the new binary is ready to flash:**
+1. **Loudness isn't calibrated.** Slots 4 and 5 use placeholders (`level=50`, `out=48`). Once the files exist, run the offline probe `probe_r5_levels.py` (exact command in the doc) and rebuild with matched values.
+2. **Your own acoustic IRs won't save.** User IRs are cab numbers 35–54, but V5 rejects any cab above 34 on save and recall. They'll play live, but won't stick after saving. Keeping them would need a firmware change.
+3. **Hardware checks after flashing.** Cut EQ and cab now run on slots 4 and 5, so check that the processing load (NP page 8) stays below 150 ticks there. Then run `fw_check_usb.py` and strum the EJ-200CE on every slot.
+
+I'm checking that I didn't leave any composition changes behind, since I never added comp. That checks out, so I'm moving on to the final response.
+

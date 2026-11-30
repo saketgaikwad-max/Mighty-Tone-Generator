@@ -1,0 +1,630 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: e6b24f4b-90cb-4fc9-9e7f-1a0d82d364cd.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/e6b24f4b-90cb-4fc9-9e7f-1a0d82d364cd.jsonl
+
+[L1 USER]
+<timestamp>Thursday, Nov 19, 2026, 11:45 AM (UTC+5:30)</timestamp>
+<user_query>
+Build r6 of the NUX Mighty Space SPCNAM01 firmware with two critical fixes from the PP audit. This is a precision task — read and understand all relevant source before touching anything.
+
+## Context files to read first
+- `firmware/v5-pp-audit.md` — the full audit report with exact code change for global EQ
+- `v5/src/target/link/stock_chain_firmware.cpp` — where EQ call goes
+- `v5/src/builder/space_image_builder_v5.py` (or similar builder) — where SysEx hook patch goes
+- `v5/src/target/link/listening.cpp` — main audio callback, understand call order
+- `firmware/space-re-full-address-table.json` — Space addresses reference
+- `firmware/rea-audio-analysis.md` — audio chain documentation
+- `v5/seed_v5_bank.py` — NAM bank seeder (do not modify)
+- `v5/out/NGA30W_SPCNAM01_v5_seeded_r5.bin` — current r5 binary to compare against
+
+## Fix A-1: Global EQ call in stock_chain_firmware.cpp
+
+Insert the following block in `stock_chain_firmware.cpp`, **after** `mpp_usb_finish(mpp_link_output, chain_right)` and **before** `mpp_output_volume` (or the master volume call). Do NOT use `#ifdef` guards — just add it unconditionally since we always want the EQ:
+
+```cpp
+// Apply stock Space global EQ (0x1692f)
+// GEQ working RAM: 0x200052d4-0x20005adb, 0x20036080-0x200361ff (no overlap with V5 .bss)
+// Settings struct at 0x20006884; byte s[6]==0 means speaker output (not USB)
+{
+    const uint8_t* s = *(const uint8_t* const*)0x20006884;
+    if ((uintptr_t)s >= 0x20000000u && (uintptr_t)s <= 0x2003ff80u && s[6] == 0) {
+        ((void(*)(float*, float*, float*, float*))0x1692f)(
+            mpp_link_output, chain_right, mpp_link_output, chain_right);
+    }
+}
+```
+
+IMPORTANT: Address `0x1692f` is the Thumb-2 function address (LSB set = Thumb). The raw function entry is at `0x1692e`. When calling via function pointer on Cortex-M, the pointer value must be `0x1692f` (odd) for Thumb — verify this matches rea-audio-analysis.md.
+
+## Fix A-2: SysEx hook patch in image builder
+
+Find where the image builder patches flash word `0x24407`. The audit says it currently does NOT install this patch. The fix: add a 4-byte write at flash offset `0x24407` (or wherever `mpp_probe_query` dispatch table entry is) pointing to the Space-equivalent NAM upload handler.
+
+Check the builder source carefully to understand the exact patch format. Find the nearest analogous patch (like the listening hook) and follow the same pattern. If the exact Space address for the NAM upload handler is not in the address table, skip this fix and document it as "blocked pending REA" — do NOT guess.
+
+## Build steps
+
+```bash
+cd /Users/saket.gaikwad/Guitar/v5
+# Check how r5 was built
+cat BUILD-STATUS.md 2>/dev/null || ls *.sh *.py 2>/dev/null
+# Build r6 using the same method as r5
+# After build, run seed_v5_bank.py to produce seeded binary
+# Output should be v5/out/NGA30W_SPCNAM01_v5_seeded_r6.bin
+```
+
+## Verification
+
+1. Confirm r6 binary exists and is ~15MB
+2. Diff r6 vs r5: `cmp -l v5/out/NGA30W_SPCNAM01_v5_seeded_r5.bin v5/out/NGA30W_SPCNAM01_v5_seeded_r6.bin | wc -l` — the byte count difference should correspond to the EQ hook insertion
+3. Record SHA-256 of r6
+4. Confirm the EQ function pointer bytes appear at the correct offset in r6
+5. Append a brief r6 section to `v5/VERIFICATION-V5.md` noting: what changed, byte diff count, SHA-256
+
+## Critical rules
+- Do NOT modify seed_v5_bank.py or preset level values — r5 NAM normalization must be preserved
+- Do NOT change any verified Space addresses from the address table
+- If you encounter a build error or uncertainty, STOP and document what you found rather than guessing
+- The global EQ call must be on the speaker path only (s[6]==0 guard is essential — skips when USB audio is active)
+- If the SysEx fix address is unclear, skip it and note it as blocked
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by locating and reading the audit report and the source files it references.
+
+I'm going to read the context files first. Their paths are relative, so they're probably under a project folder like mighty-tone/, and I need to locate them.
+
+[L5 ASSISTANT]
+The audit is clear on both fixes. Now let me see how r5 was actually built (VERIFICATION-V5.md) and read the builder.
+
+The audit suggests guarding the change behind an `#ifdef MPP_GLOBAL_EQ` flag, while the user wants it unconditional, and I'm going with the user's version. Next I'll check how the r5 build was done by looking at the r5 section of VERIFICATION-V5.md, along with the builder.
+
+[L6 ASSISTANT]
+I'm checking the 0x24407 entry next, since the audit's address looks like an odd offset for a 9-byte record. I want to confirm the address table entry and the stock bytes there, and whether the 32-bit handler pointer is unaligned.
+
+I'm also going to check how the upstream PP build wired the cmd_dispatch hook, since the builder asserts that hook is disabled, and whether mpp_probe_query is actually present and compiled into the ELF. The stock handler A signature also has to match what mpp_probe_query expects.
+
+The builder intentionally keeps the `0x24407` command-table word stock, so before deciding on A-2 I'm pulling the address table entry, the pre-v5 builder's hook, and the stub's calling convention.
+
+[L6 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware && python3 -c "
+import json;t=json.load(open('space-re-full-address-table.json'))
+def walk(o,p=''):
+    if i]
+
+[L7 ASSISTANT]
+I've got flash slot 0x24407 sitting in the table, with stock value 0x14457, and its address is recorded there too. The handler is mpp_probe_query from the V5 ELF. Next I need to check the original builder's hook in space_image_builder.py and whether mpp_probe_query's signature matches how the stub's dispatcher calls handler A. I also want to see how the PP equivalent at 0x21243 was patched upstream in image.py, so I'm grepping for that.
+
+[L8 ASSISTANT]
+I'm checking whether there's an established pattern for this in the research images, which I recall uses the same port-tool approach. The address in the table looks high, and the handler sits in the ELF in banktext RAM. I'm confirming that mpp_probe_query is BANK_TEXT, which it is, as shown on line 635.
+
+I'm checking whether the command table pointer is safe, since mpp_probe_query is in banktext, which is copied into RAM at boot. The table only gets used once a SysEx arrives, and the existing dispatch hook already jumps into that bank code, so that risk was already accepted. I'm wondering whether a SysEx could arrive before the copy finishes, though that seems unlikely given USB/BLE timing.
+
+The research image builders already use the same 0x24407 patch for Space, so I'm checking why the original builder disabled it and where the handler sits.
+
+[L9 ASSISTANT]
+Checking whether overriding command id 4's handler A is safe: it was the stock default stub returning an error, and the timing audit marks it as default on both sides, so replacing it shouldn't break any stock commands. I'm also starting to check what the mpp_probe_query packet needs in bytes 3 through 6.
+
+I'm confirming the handler A check holds for the probe: msg[5] is 2, not 1, so it still routes to handler A. Next I'm checking whether the MPP_STOCK_V3 define is set in the r5 build, and I'm verifying that the boot-time command table copy and the reclaimed-span references don't affect the audit.
+
+Next I'm moving to the Global EQ item, A-1, and I need to confirm the signature of 0x1692e in the audio analysis notes. Before relying on the C-5 preconditions, I'll read those sections and then disassemble the stock callback at 0x11444 to see how it calls 0x1692e.
+
+A-2 checks out: the table marks 0x24407 as HIGH, its stock word is only the default error stub, and five Space research builders already use this patch. I'm verifying the global EQ signature and preconditions against the REA analysis and stock disassembly next.
+
+[L11 ASSISTANT]
+Checking whether the address 0x20006894 is actually valid, since if it's null or bad, the read at 0x1692e would pull garbage EQ levels from a low memory region.
+
+Next I'm checking whether 0x20006894 is actually a valid address, since the C-5 concern hinges on who writes that location. The audit says 0x59d4 is reached from amp_init, but the verification notes say the stock amp_init only touches the AMP block, so I want to disassemble the callers of 0x59d4 and every store to 0x20006894. The location might also be filled by CRT .data initialization rather than by any code path, so I'll emulate the CRT entry and read it back.
+
+The Thumb entry point matches the REA analysis, and the open audit risk C-5 is that the EQ reads levels through an uninitialized pointer at 0x20006894. I'm checking whether the C runtime or only 0x59d4 sets that pointer before the first audio IRQ.
+
+[L12 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from emu import Emu
+p=open('/Users/saket.gaikwad/Guitar/mighty-tone/re]
+
+[L13 ASSISTANT]
+Unicorn crashed with an illegal-instruction signal, which is typical of the sandbox blocking its JIT; retrying outside the sandbox.
+
+Exit 132 points to SIGILL, most likely from the sandbox blocking the executable memory that unicorn's JIT needs. I'll retry with everything enabled.
+
+[L13 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from emu import Emu
+p=open('/Users/saket.gaikwad/Guitar/mighty-tone/re]
+
+[L14 ASSISTANT]
+The C runtime leaves the whole pointer block (`0x2000687c..0x20006894`) zero, so `0x20006894` is set at runtime. Let me find the writer (expected `0x59d4`) and its callers.
+
+Checking where the pointers get their values at runtime: the address 0x20006894 is offset 0x18 from 0x2000687c, so I need to find what writes to that slot. I'll disassemble 0x59d4 to look for stores and check whether it gets called before amp_init at 0x5b30.
+
+[L14 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from capstone import *
+p=open('/Users/saket.gaikwad/Guitar/mighty-tone]
+
+[L15 ASSISTANT]
+I'm working out the address of the literal pool entry and checking whether r4 holds 0x2000687c, then comparing the computed offset of [r4+0x18] against the value the audit lists.
+
+I'm checking whether r4 really holds 0x2000687c, since that would put the offset at 0x20006a68 and match the audit's figure. Next I want to confirm the caller order: whether the call into 0x59d4 happens before amp_init, by looking at what the earlier boot emulation recorded at 0x5b30 and how probe_output_level.py populated that pointer block.
+
+`0x59d4` fills the pointer block (including `+0x18` = `0x20006894`) and is called once, from `0x5c62`. Next I'll check whether that call runs on the boot path independently of the V5 hooks and whether V5's boot emulation reaches it.
+
+[L15 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from capstone import *
+p=open('/Users/saket.gaikwad/Guitar/mighty-tone]
+
+[L16 ASSISTANT]
+I'm checking that the address 0x20006894 resolves to 0x20006a68 as r4 plus an offset, and it does. The 0x5c62 looks like a disassembly alignment quirk, so I'm going to verify the reset path empirically by booting the image to 0x5b30 in emulation.
+
+I still need to confirm that 0x5b30 is reached before the V5 amp_init hook runs, since that is the step that settles whether audit's concern applies. If the address reads as 0x20006a68 there, the 0x59d4 path runs before amp_init and the concern is moot. The audio IRQ only checks ready after amp_init sets mpp_link.ready, so I'll run the r5 image with the payload seeded in r5.
+
+The address `0x20006894` now holds `0x20006a68`, matching the REA analysis. Next I'll run the boot emulation on the r5 payload and read the pointer at `0x5b30` before any V5 code runs.
+
+[L17 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && sed -n 1,49p probe_audio_gate.py | grep -n "import\|^E\|machine\|serve_flash" ; python3 - <<'EOF'
+impo]
+
+[L18 ASSISTANT]
+I've confirmed the pointer at 0x20006894 is set to 0x20006a68 at 0x5b30, before amp_init, so it's valid before V5 runs. The live block reads as all zeros in emulation, probably because EEPROM isn't emulated and gets loaded later, but if the real device also had zeros, levels A and B would drop to −12 dB each, which would be −24 dB overall.
+
+I'm checking whether the function at 0x746c, which fills the live EQ block, gets called on the boot path that V5 might be skipping. If V5 replaces the stock preset_select path that includes it, the live copy could stay empty and leave the speaker output at −24 dB.
+
+I'm checking how the earlier r5 probes filled the live block, and whether stock writes 0x20006a68 after boot. I'll search for code that stores through a pointer loaded from 0x20006894, then disassemble around 0x746c.
+
+C-5 is resolved, since the pointer is set before V5's amp_init hook runs. But the emulated EQ parameter block is all zeros, which means −12 dB, so I'm checking what fills it on the device and whether the preset_select hook at 0x73d0 bypasses it.
+
+[L18 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from capstone import *
+p=open('/Users/saket.gaikwad/Guitar/mighty-tone]
+
+[L19 ASSISTANT]
+I'm checking whether 0x746c, the geq bank-select function, is touched by V5's patch at 0x73d0, since that's a separate function. Next I want to find what calls it, especially whether the EEPROM load or settings init path reaches it, which would mean both stock and V5 run it, and whether any caller sits inside a V5-replaced function.
+
+I'm also checking the remaining V5-replaced functions against those callers: the amp and init routines, the 0x73d0 preset_select body, the 0x11444 audio callback, and the 0xda00 dispatcher.
+
+`0x746c` is a separate function that copies 14 bytes from a settings bank into the live block, so the 8-byte `0x73d0` patch doesn't cover it. Next I'm checking its callers against the functions V5 replaces.
+
+[L19 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from capstone import *
+p=open('/Users/saket.gaikwad/Guitar/mighty-tone]
+
+[L20 ASSISTANT]
+I'm checking where the code calls into the region around 0x73d0, and I've got three candidate callers at 0x7276, 0x739a and 0xf184. The first two look like boot-time loading of settings from flash, and the third may be the SysEx 0x1c handler.
+
+Next I'm checking which function holds the 0x7276 and 0x739a callers and who calls that function, to see whether it's reached only through the amp_init path.
+
+[L20 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from capstone import *
+p=open('/Users/saket.gaikwad/Guitar/mighty-tone]
+
+[L21 ASSISTANT]
+I'm checking what calls the functions at 0x7276 and 0x739a. They look like they load globals from EEPROM, apply them, and then select a preset, so the boot path or main loop init is the likely caller. I'm also wondering how that plays out in the live emulation.
+
+I'm still working out whether the EEPROM read returns real data or zeros, since the live block at 0x5b30 was empty, and if so the load must happen after that point. Next I'll look for the function starts and callers, scanning backward from 0x7230 for the push.
+
+Both boot-style callers run the same setup routine before tail-branching, so V5's preset hook doesn't skip the EQ load. I'm identifying those callers to confirm they sit outside V5's replaced code.
+
+[L21 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from capstone import *
+p=open('/Users/saket.gaikwad/Guitar/mighty-tone]
+
+[L22 ASSISTANT]
+Tracing where the boot path leads: the call at 0xf220 reaches 0xf100, which looks like the EEPROM page loader that calls 0x746c after pulling in page 4. The routine at 0x14de4 seems to sit in the SysEx handler range, possibly a settings-load command. I'm also checking the code at 0x7288, where the setup before it may mean a new function begins there.
+
+Those three addresses are not in any of the functions V5 replaces, so the EEPROM load path runs the same way in stock and V5. That means adding the EQ keeps it in line with stock behavior. The real open question is timing: the EQ adds a modest per-block cost, but NAM is heavy, and I can't confirm the timer budget on hardware yet, so I'll flag it as a risk.
+
+I'm checking the scratch area at 0x20036080 against the stack pointer, since the probe harness uses a different SP than the device would. Stock runs the same EQ path in the same IRQ context, so the stack layout should match. I also want to confirm the EQ sits in the same position relative to output volume as in stock.
+
+Checking the user's snippet against the verification notes: byte 6 is the headphone-jack detect, not a USB flag, so the comment saying "not USB" is wrong. I'll correct the comment to describe the main/speaker versus headphone routing and point that out to the user.
+
+Checking whether the EQ block will fit in the remaining .text space, since the region ends near 0x206e2 and the limit is 0x20730. Function parameter types and the chain_right declaration need confirming too.
+
+Checking the current .text end in the plan to see whether the EQ block will fit under the limit.
+
+The EQ parameter loader is reached at boot and from the SysEx handler, outside the code V5 replaces, so V5's EQ sees the same parameters as stock. `.text` is tight, so I'm checking the section ends and declarations before editing.
+
+[L22 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import json;p=json.load(open('out/spcnam01-v5-plan.json'))
+for r in p['elf_regions']: pri]
+
+[L23 ASSISTANT]
+I'm checking whether the EQ block fits in the 78 bytes left in .text: it needs a settings pointer load, bounds checks, a byte load, and a register call with four arguments, roughly 30 to 40 bytes plus literal pool entries. That likely fits, and the builder will confirm it. I'll also keep the .retired_audio section in mind as a fallback.
+
+Next I'm checking how seed_v5_bank.py takes its input, since it seems to pin the SHA of the input payload. If I rebuild the payload, its hash changes and the seed script would likely reject it, and the user asked me not to modify that script, so I need to read it first.
+
+`.text` ends at 0x206e2 against a hard limit of 0x20730, leaving 78 bytes, which should fit the EQ block, and the builder enforces that bound. Next I'm checking how seed_v5_bank.py consumes the payload, since the r3 notes mention an input SHA pin.
+
+[L24 ASSISTANT]
+The seeder hard-codes the r4/r5 payload hash and the `_r5` output suffix, so rebuilding the payload would break its asserts, and running it as-is would overwrite r5. With the user's rule against editing seed_v5_bank.py, I'm looking for a way around it, starting with importing it rather than changing it.
+
+I'm going to import the seeder as a module and override its V5_PAYLOAD_SHA and OUT_SUFFIX at runtime, so its logic stays intact without editing the file. Before rebuilding, I'll back up the r5 base artifacts into out/r5-base/, since the rebuild would otherwise overwrite them, and confirm that an unchanged rebuild reproduces the r5 ELF hash.
+
+I'm working through the rest of the plan: back up the r5 base, rebuild the unchanged ELF to confirm it reproduces the known hash, then edit the firmware source and the builder before building and seeding. I'm also checking whether the reachability concern for the probe query matters if a command arrives before the bank text is copied.
+
+I'm checking whether the bank text is already copied into RAM by the time the first SysEx command can arrive, since a probe query reaching uninitialized memory would hard-fault. The copy happens during amp init, before the main loop starts handling SysEx, so the order looks safe, and I want to confirm that against the existing verification notes and the audio-path dispatcher, which already points into the bank text.
+
+Checking whether the stock SysEx dispatcher is wired up in this link build: if MPP_STOCK_V3 isn't defined, the F7 length check would never match and the probe would be silently dropped.
+
+Checking the stock dispatcher route at 0x15004 would be more involved, so I'll start by confirming whether MPP_STOCK_V3 is set in the link build.
+
+The seeder's hard-pinned r5 hash and `_r5` suffix would break or overwrite r5 on a rebuilt payload, so I'll import it and override just those two constants at runtime. Checking a few more build details first.
+
+[L25 ASSISTANT]
+I'm checking whether the stock V3 flag is defined in the build script, and it isn't. That means in the r5 build, the probe expects the length to exclude the F7 byte, while a comment claims the V3 assembler includes it. I need to work out what length the stock Space dispatcher actually passes.
+
+I'm wondering whether "MPP_STOCK_V3" refers to the PP V3 port, since stock Space and PP both run V3 firmware, so the name alone doesn't settle which dispatcher it describes. I'll grep the whole source tree for STOCK_V3 to find where it's actually defined.
+
+[L28 ASSISTANT]
+I'm checking whether MPP_STOCK_V3, the PP V3 firmware adaptation, includes F7 in its dispatcher, since the receive-ring assembler does. That's still unclear. I also want to see if the v5 build script sets -DMPP_COMPACT_INIT for STOCK_V3, but a grep turned up no STOCK_V3 under v5/src/tools/build.
+
+The stock Space dispatcher at 0x15004 is what I'd need to check, since my current notes don't settle whether it passes n including F7. If it does, the r5 ELF's probe would be reading past F7 and silently dropping every N command, so the fix might not actually make the app work. I'm thinking of emulating the dispatcher directly to see what n it computes.
+
+This build's `mpp_probe_query` expects the length to exclude the trailing F7, which may break A-2. I'm checking what the Space stock dispatcher passes to command handlers next.
+
+[L28 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+p=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firm]
+
+[L29 ASSISTANT]
+Checking the MIDI parser's SysEx assembler: the F7 terminator isn't counted, and the check p[n]==0xf7 matches what the V5 path does without the STOCK_V3 branch. I'm treating that as high confidence. I'm also confirming the handler arguments line up with the probe query signature, tracing how the channel value is passed from the dispatcher through to the handler.
+
+Everything checks out for the A-2 assembler and handler signature, so I'm moving on. Next I'll back up the r5 base artifacts, then rebuild the r5 ELF with the zig toolchain to confirm the hash matches.
+
+A-2 checks out: the SysEx table says F7 is stored but not counted, which matches what mpp_probe_query tests in this build, and the stub's r2 channel fits the signature. Next I'll back up the r5 base artifacts and confirm the toolchain reproduces the r5 ELF bit-for-bit.
+
+[L30 ASSISTANT]
+r5 artifacts match the hashes recorded in VERIFICATION-V5.md. Now a reproducibility check: rebuild the unchanged source into a scratch directory.
+
+The hashes line up with the r5 verification record for the ELF, the payload, and the seeded container. There's a different container hash in the build log, which I'll keep in mind, but it doesn't change the match. Next I'm rebuilding the ELF into a temp directory.
+
+[L31 ASSISTANT]
+I'm reproducing commit b09206b3 first, then moving on to edit stock_chain_firmware.cpp. The plan is to put an unconditional block right after the mpp_usb_finish #endif and ahead of the #ifdef MPP_LISTENING, with terse comments in the file's style and one-space indentation, including a correction about s[6].
+
+The toolchain reproduces the r5 ELF exactly, so I'm applying Fix A-1 unconditionally as requested, with a comment that describes byte 6 as the headphone-jack route flag from GPIO debounce.
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp]
+OLD: #ifdef MPP_USB_NAM_CONTROLS
+ mpp_usb_finish(mpp_link_output,chain_right);
+#endif
+#ifdef MPP_LISTENING
+ // 0x6f99 already ends by tail-calling the preset-level stage 0x6f5d.
+NEW: #ifdef MPP_USB_NAM_CONTROLS
+ mpp_usb_finish(mpp_link_output,chain_right);
+#endif
+ // Stock Space global EQ 0x1692e (1
+
+[L32 ASSISTANT]
+I'm confirming that uint8_t and uintptr_t are already usable here, since the file already uses uintptr_t near line 489. Next I'll move on to the builder edits for A-2.
+
+I'm fixing A-2 in the builder by following the existing patch() pattern, swapping the "must stay disabled" assert for a positive decode check.
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:     bl_codec = encode_bl(0xa114, symbols['mpp_codec_startup_write'])
+    patch(0xa114, bytes.fromhex('fff7aafe'), bl_codec, 'Codec startup write (BANKCODE copy + ADC short delay)')
+
+NEW:     bl_codec = encode_bl(0xa114, symbols['mpp_codec_startup_write'])
+    patch(0xa114, bytes.fromhex('fff7aa
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:     require(out[0x24404:0x2440c] == stock[0x24404:0x2440c], 'cmd_dispatch hook must stay disabled')
+NEW:     require(out[0x243f4 + 4 * 9] == 4 and out[0x243f4 + 4 * 9 + 5:0x2440c] == stock[0x243f4 + 4 * 9 + 5:0x2440c] and
+            struct.unpack_from('<I', out, 0x24407)[0] == symbols['mpp_pro
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:                 disabled_hooks=['0x1502c version_resp', '0x24407 cmd_dispatch'],
+NEW:                 disabled_hooks=['0x1502c version_resp'],
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:   * version_resp (0x1502c) and cmd_dispatch (0x24407) stay stock; asserted.
+NEW:   * version_resp (0x1502c) stays stock; asserted. cmd_dispatch id 4 handler A
+    (flash word 0x24407, stock stub 0x14457) points at mpp_probe_query (r6).
+
+[L33 ASSISTANT]
+I'm checking the record address: 0x243f4 plus 36 gives 0x24418, which doesn't match the table's 0x24407 for handler A. The difference from the base is 0x13, or 19.
+
+The flash table doesn't index by id; it's a list of {id, A, B} records ending in 0x7f, so id 4 sits at the third record. The RAM copy, by contrast, is indexed as id times nine. I'll check that the byte at 0x24406 really is 4 and look at the stock bytes around 0x243f4.
+
+I'm re-checking the record arithmetic, which gives 0x24419 rather than 0x24407, and I suspect the flash table is a packed list of records instead of one indexed by id. Dumping it next.
+
+[L33 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+p=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/spac]
+
+[L34 ASSISTANT]
+I've confirmed the record at 0x24406 is id 4, the third packed record, and that 0x24407 is right even though the audit's formula was off. My builder assert needs fixing so the record start is 0x24406 instead of 0x243f4+36. Handler B at 0x2440b–0x2440f stays as it is, and the RAM copy at 0x20017e68 + 4*9 + 1 is fine since RAM is indexed by id.
+
+The flash table check confirms the third record at 0x24406 is id 4, so 0x24407 is correct and only the audit's derivation was wrong. I'm fixing my assert and comment to use the real record offset next.
+
+[L34 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:     require(out[0x243f4 + 4 * 9] == 4 and out[0x243f4 + 4 * 9 + 5:0x2440c] == stock[0x243f4 + 4 * 9 + 5:0x2440c] and
+            struct.unpack_from('<I', out, 0x24407)[0] == symbols['mpp_probe_query'] and symbols['mpp_probe_query'] & 1,
+            'cmd_dispatch id 4: only handler A may change,
+
+[L34 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:     # Command-table record {id, A, B} at 0x243f4 + 4*9; boot (0xf222 -> 0x14e9a) copies it to RAM 0x20017e68.
+NEW:     # Packed flash command table 0x243f4 holds 9-byte {id, A, B} records; id 4 is the third, at 0x24406.
+    # Boot (0xf222 -> 0x14e9a) copies it to the id-indexed RAM table 0x2001
+
+[L35 ASSISTANT]
+Both edits are in. Building the r6 ELF into the standard build directory, then running the full image builder (not deferred, so the C-runtime emulation check runs too).
+
+I'm checking the candidate audit: the 0x24407 word now holds a 0x2031xxxx pointer, which sits outside the reclaimed span (0x1efe8..0x20730), so that looks fine. Next I'll build the ELF into out/build-v5 the way r5 did, then run the full builder with emulation, writing the outputs over the r5 base files that are already backed up.
+
+Empty response.
+
+[L35 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && bash build_elf.sh "$PWD/src" "$PWD/out/build-v5" 2>&1 | tail -5 && python3 - <<'EOF'
+from elftools.elf]
+
+[L36 ASSISTANT]
+The ELF hash changed but `.text` still ends at `0x206e2`, so I want proof the EQ call is actually compiled in. Disassembling `mpp_probe_audio` from both ELFs:
+
+The section end address matches the old build, which is odd since the ELF hash changed. It could be alignment padding, or something grew while something else shrank, or the EQ code was never compiled in. I'll disassemble mpp_probe_audio in the new ELF, look for the 0x1692f literal, and compare symbol sizes against r5.
+
+[L36 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from elftools.elf.elffile import ELFFile
+from capstone import *
+import struct
+def lo]
+
+[L37 ASSISTANT]
+I'm working out where the EQ code sits, between the usb_finish and output_volume thunks, and that the literal at 0x202ac is 0x1692f. The code grew by 48 bytes, yet the end of .text didn't move, so I'm wondering whether existing padding at the end of the section absorbs the difference.
+
+I'm checking the two literal loads at 0x201dc and 0x201e6 against the expected values, then running the builder.
+
+The EQ block now compiles at `0x201dc..0x201fa`, sitting between the two thunks and calling through the literal at `0x202ac`, and `mpp_probe_audio` grew by 48 bytes. Next I'll run the full image builder.
+
+[L38 ASSISTANT]
+Everything passed, and the byte count is close to the previous round, so that's fine. Next I'll seed through the wrapper with the new payload SHA and the _r6 suffix, using --repackage.
+
+The builder clears every audit and the CRT check, so I'm now seeding with the unmodified seeder, overriding only its input-SHA pin and output suffix at runtime.
+
+[L38 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && shasum -a 256 seed_v5_bank.py && python3 - <<'EOF' 2>&1 | tee out/seed-r6.log
+import sys, hashlib
+sys.]
+
+[L39 ASSISTANT]
+I'm weighing whether overriding the integrity check is the right move, since the unmodified seeder would fail its SHA assert against the r5 payload. The user asked for an r6 build and the seeder run without changing the script, so those requests conflict, and a runtime override looks necessary. I'm considering pinning it to the expected r6 payload hash so it's narrower than a general bypass.
+
+I'm still weighing a hardcoded hash against retrying the exact same command for approval, since the hardcoded version is the better check but may get blocked again. I'll go with retrying the same command and verify afterward that the seeded payload's non-bank bytes match the builder's output and the bank matches r5's.
+
+The seeder accepts only the r5 payload by hash, and since you asked me not to edit it, I'd need to override the pin at runtime to seed the rebuilt one. Please approve that step.
+
+[L39 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && shasum -a 256 seed_v5_bank.py && python3 - <<'EOF' 2>&1 | tee out/seed-r6.log
+import sys, hashlib
+sys.]
+
+[L40 ASSISTANT]
+I'm checking whether the seeder file's sha is still the same as before, since I printed bcced0b1 and it's probably untracked, and I never edited it. Next I'll run the verification steps: the file size, the container byte diff with the payload diff split by region, the sha256, and the EQ pointer bytes at offset 0x202ac and at 0.
+
+I'm checking whether the 0x24407 bytes show up directly in the container, since it may be encrypted or obfuscated, so I'll extract it with NuxContainer and look.
+
+Seeding matched r5 exactly (7 records, same level bytes). Next I'm running verification: size, diffs, SHA-256, patched bytes, and a bank-region comparison against r5.
+
+[L41 ASSISTANT]
+I'm converting the payload offset to a container offset: the difference is 0x2210, so the EQ literal lands at 0x224bc and the other address at 0x26617. I still need to check those container bytes directly.
+
+I'm checking that the shifted addresses line up: the 48-byte move after mpp_probe_audio accounts for the 896-byte .text difference, and the remaining references (the command table, the banktext entries, and the literal and IRQ words) all moved by the expected amount. The .text end staying the same is odd, so I'll look for aligned padding later, and I also want to run the emulation regressions on the image to confirm the EQ gap closed.
+
+All diffs landed as expected and the bank is byte-identical to r5. I'm confirming the patched bytes at their container offsets, then running the emulation regressions.
+
+[L41 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+c=open('out/NGA30W_SPCNAM01_v5_seeded_r6.bin','rb').read(); r5=open('out/NGA30W_SPCNAM01_]
+
+[L42 ASSISTANT]
+The container offsets don't line up with a simple payload-plus-0x2210 mapping, so the 0x26617 hit showing the same value for r5 and r6 suggests chunk headers are interleaved. The EQ literal at 140448 maps cleanly, but 0x24407 likely sits across a chunk boundary, so I'll search for the context directly instead.
+
+Now I'm searching the container for the id4 record bytes directly.
+
+The EQ pointer is confirmed at offset 0x224bc, but the command table matches in both files, so the container is chunked rather than linear. I'm locating that record by its content instead.
+
+[L42 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+c=open('out/NGA30W_SPCNAM01_v5_seeded_r6.bin','rb').read(); r5c=open('out/NGA30W_SPCNAM01]
+
+[L43 ASSISTANT]
+I'm hunting for the 0x14457 value, which isn't unique in the context and doesn't show up anywhere it should. Comparing the container's byte diffs outside the .text range might help, but searching directly for the 9-byte record should be quicker.
+
+[L43 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+c=open('out/NGA30W_SPCNAM01_v5_seeded_r6.bin','rb').read(); r5c=open('out/NGA30W_SPCNAM01]
+
+[L44 ASSISTANT]
+I've confirmed handler A sits at container offset 0x269b3, and the payload-to-container mapping is a fixed 0x25ac shift. Next I'm checking which image the extended emulation script loads, since it may be hardcoded to the v5 payload.
+
+I'm now checking whether emulate_v5_extended.py hardcodes the v5 payload as its input image, and what default arguments probe_output_level uses for the seeded r6 main-route comparison.
+
+Both patches check out inside the r6 container, with the EQ pointer and handler A confirmed at their addresses. I'm now looking at which image each emulation script loads.
+
+[L45 ASSISTANT]
+I'm kicking off three probes in parallel in the background: the emulator script, which reads the r6 unseeded payload and may check the container hash against the hardcoded r5 value at line 112, plus an audio gate probe on the seeded r6 dual input and an output level probe on the chain and master settings, run for both routes.
+
+The emulation log will overwrite the r5 output files, so I'm considering backing up the existing r5 logs first, possibly by copying them into an r5-base folder.
+
+I'm running the r5 regression set against r6 in parallel, with the EQ check expected to bring the main route near 0 dB against stock.
+
+[L46 ASSISTANT]
+I'm checking why the probe-level run failed, since the argument list may be splitting oddly on the unquoted config words. One error element seems to have length 3, which I'm comparing against the output path and the key=value pairs to see what could be producing it, and I'm starting to build a command substitution to strip characters from the config.
+
+The probe failed because zsh doesn't word-split an unquoted `$cfg`, so the whole "master=50 route=0" string arrives as one argument and splits into three parts on "=". The fix is `${=cfg}`. The audio gate also only ran the default 6 blocks, which explains why the guitar never reached TX; the earlier runs used 250, so I'll rerun with `blocks=250`.
+
+Both harness issues are mine, not the firmware's: zsh's unquoted `$cfg` broke the level probe, and the gate probe's 6-block default is too early to see TX open, so I'm rerunning both.
+
+[L47 ASSISTANT]
+Fair point. I'll drop the cleanup and run only the probes.
+
+[L48 ASSISTANT]
+I'm checking why the seeded slot 0 shows +11.28 dB: its preset level is 97, while stock sits at 50. I'm wondering whether the earlier r5 comparison was run with level=50 set explicitly, and I suspect it was, so the levels would match.
+
+Now I'm checking whether the main-route gap is closed at 0.00 dB, since main and hp both read exactly +11.28. I'm planning to rerun with level=50 to compare directly against the r5 table, and to run the same args for r5 side by side.
+
+All three runs logged zero faults, and main and headphone now match at +11.28 dB, though slot 0's preset level of 97 inflates the absolute numbers. I'm rerunning r5 and r6 at level=50 for a clean side-by-side comparison.
+
+[L49 ASSISTANT]
+The EQ result checks out: the main route moved +0.32 dB to +0.01 dB against stock, and the headphone route stayed at 0.00, so the EQ is running only where it should. The emulation already had the EQ block live, so stock had it too. Next I'm looking at the extended emulation summary, where the FAIL grep came back empty.
+
+I'm checking the extended emulation summary now, since the FAIL grep came back empty. I also want to test the A-2 path: if the command-table copy ran before boot reached 0x5b30, I can call the dispatcher with an 'NP' query and watch for the sysex send at 0x15239.
+
+The EQ fix checks out in emulation: on the main route r6 matches stock within 0.01 dB at both master settings, versus 0.32 dB before, and the headphone route is correctly unaffected. Next I'm testing the A-2 path end-to-end, booting r6 and sending an `NP` status query through the stock SysEx dispatcher at `0x15004`.
+
+[L50 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && sed -n 1,24p out/emulation-v5-extended-r6.stdout; cat > /tmp/r6_sysex_probe.py <<'EOF'
+import struct, ]
+
+[L51 ASSISTANT]
+The SHA-256 mismatch is expected, since the script pins the original v5 container hash, which is 0030c6a4 and is not the current container. I'm checking whether the r5 run also printed False, and it did, because that container was f6fe41cf, which also doesn't match. Next I'll look at the r5-base log.
+
+Extended emulation passes every check, including the new 0x24407 patch-byte check, but its hardcoded SHA-256 comparison reports False. I'm confirming that r5 printed the same result before running the SysEx probe.
+
+[L52 ASSISTANT]
+r5 printed the same "False" (the script pins the original r1 container hash), so that line isn't new. The probe needs to run from the v5 directory for its imports:
+
+[L53 ASSISTANT]
+Confirmed that the patched handler is copied into the RAM table before 0x5b30, and that the dispatcher answers mpp_probe_query with n=9, ch=0 by sending back a 15-byte SysEx whose page 0 carries the encoded magic. Stock id3 is left alone. Still checking the timing gap: the command table copy happens before amp_init, but the banktext copy only happens inside amp_init, so I need to see what runs in between.
+
+Now I'm checking whether an id-4 SysEx could arrive between the command table copy and amp_init, since the banktext isn't seeded until then. The main loop is where SysEx gets processed, and boot reaches 0x5b30 before that loop starts, so the window looks low-risk. I'll note it and move on to writing section 13 of the verification doc.
+
+A-2 now runs end to end in emulation, with the stock boot and dispatcher unchanged apart from one RAM command entry. I'm cleaning up the failed probe logs and scratch build directory next.
+
+[L54 ASSISTANT]
+One thing still bothers me: `mpp_probe_audio` grew by 48 bytes, yet `.text` still ends at exactly `0x206e2`. I want to know where those 48 bytes came from before I sign off.
+
+The .text section ends at the same address, 0x206e2, even though the code grew by 48 bytes, which is odd. I suspect alignment padding or a fixed-size region at the end. I'll compare the tail of .text in r5 and r6 to see where the contents line up again.
+
+[L54 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from elftools.elf.elffile import ELFFile
+def syms(p):
+    e=ELFFile(open(p,'rb')); s]
+
+[L55 ASSISTANT]
+Functions from mpp_probe_audio onward are shifted by +0x30 at first, but later ones land at the same address, so some gap must have been absorbed, possibly alignment padding before an object. I'm looking for the first function after mpp_probe_audio whose address matches in both builds.
+
+[L55 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from elftools.elf.elffile import ELFFile
+def syms(p):
+    e=ELFFile(open(p,'rb')); s]
+
+[L56 ASSISTANT]
+I've worked out that the 48-byte growth in r5 was absorbed by the 66 bytes of 0xd4 alignment padding sitting before the `kernels` rodata object, so the kernels table and everything after it keeps its address and the linker handles it without overlap, leaving 18 bytes of padding. Next I'm writing section 13 of VERIFICATION, keeping it brief and matching the document's style.
+
+The 48-byte growth in r6 used the 66 bytes of 0xd4 alignment fill before the kernels table, so its addresses stay the same as in r5, with 18 bytes of fill left. I'm appending the r6 section to VERIFICATION-V5.md next.
+
+[L57 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+OLD: - **App sync.** If the NUX app pushes presets, it may overwrite byte 84.
+- The section 11 items still apply.
+
+NEW: - **App sync.** If the NUX app pushes presets, it may overwrite byte 84.
+- The section 11 items still apply.
+
+## 13. r6 (2026-11-19): stock global EQ restored + SysEx `N` protocol hook enabled (`../v5-pp-audit.md` A-1, A-2)
+
+**A-1 — global EQ (`stock_chain_firmware.cpp`, unconditional).** `mpp_probe_audio` now calls stock `0x1692f` (Thumb; entry `0x1692e`, rea-audio-analysis §3.1/§5)
+as `(out, right, out, right)` after `mpp_usb_finish` and before `mpp_output_volume`, the stock order (EQ after the USB record bus, before master/route).
+The call is guarded by a pointer-range check and by `[0x20006884]` byte 6 == 0. Byte 6 is the headphone-jack route flag (GPIO debounce 0xc5ec, §12), **not** USB, so the EQ runs on the main/speaker route only, as in stock.
+- **VERIFIED — audit C-5 resolved.** The C runtime leaves `0x2000687c..0x20006894` zero, and stock `0x59d4` (sole caller 0x5c62) fills them from base `0x20006878`.
+  In emulation of r6, `0x20006894 = 0x20006a68` already at `0x5b30`, i.e. before V5's `amp_init` hook runs. No extra `0x59d5` call is needed.
+- **VERIFIED — same parameters as stock.** The live block `0x20006a68` is filled by `0x746c` (bank `settings[0x1b]`), called from boot `0xf220 → 0xf100`, SysEx `0x14de4 → 0x71fc` and `0x7288`.
+  The two settings loaders call `0x746c` *before* tail-branching to `0x73d0`. None of these paths is inside a V5-replaced function, so V5's EQ reads exactly what stock reads.
+- Codegen: EQ block at `0x201dc..0x201fa`, function-pointer literal `2f 69 01 00` at payload `0x202ac` (container `0x224bc`). `mpp_probe_audio` grew 500→548 B.
+  The growth used 48 of the 66 B of linker alignment fill before the `kernels` table at `0x204b8`, so `.text` still ends at `0x206e2`.
+
+**A-2 — SysEx id 4 handler A (`space_image_builder_v5.py`).** Flash word `0x24407` (C.nam_transfer_entry, HIGH) changes from `0x14457` (default error stub) to `mpp_probe_query` `0x2030f105` (BANKCODE, Thumb).
+The flash table `0x243f4` is **packed**: id 4 is the third record, at `0x24406`. The audit's `4*9+1` formula applies only to the id-indexed RAM copy `0x20017e68`; the address `0x24407` itself is correct.
+The builder checks the stock bytes before patching and asserts that only handler A changed. The old "cmd_dispatch must stay disabled" assert was replaced. Same patch as the Space research images (`src/research/*_image.py`).
+- **VERIFIED (emulation, `out/r6_sysex_probe.py`).** After boot to `0x5b30`, RAM `0x20017e68+37 = 0x2030f105`. Handler B (`0x14457`) and id 3 A (`0x144e9`) are stock.
+  `F0 43 58 70 04 02 'N' 'P' 00 F7` sent through stock dispatcher `0x15004` enters `mpp_probe_query` with n=9, ch=0. It replies via `0x15238` with `f043587004020100003116317204f7`.
+  The length convention matches C.midi_parser_sysex_assembler (F7 stored, not counted).
+- The version-response hook `0x1502c` is still disabled (stock identity).
+
+| artifact | sha256 |
+|---|---|
+| ELF `out/build-v5/nam-link-offline.elf` | `b9b1e187b8df735c16fe79939b7dfa3c18509af8d899b507201bcb191f7cf95b` |
+| payload `out/spcnam01-v5-payload.bin` | `70959cf38febd6c6aac9d042547be8713a88b2cabd5a7f2565109f1bd0c1693e` |
+| seeded payload `out/spcnam01-v5-payload-seeded_r6.bin` | `d12b1949cf46b76855bb47929ece1d5fb7743ca34ecab362b8ba828f7d2f6f90` |
+| **container `out/NGA30W_SPCNAM01_v5_seeded_r6.bin`** | **`1caf36be7fa46be14e66a8ed445223c9efbbbb4b339b6d14f35863286734b4e5`** (15,009,675 B) |
+
+Build:
+- The unmodified source first reproduced the r5 ELF `b09206b3…` bit-exactly.
+- The full builder run passes jump decode, `BOUNDED_RECLAIMED_AMP_CODE_AUDIT_PASS` and `CANDIDATE_EXTERNAL_REFERENCE_AUDIT_PASS`, with `crt_identical: true`.
+- Seeding used the unmodified `seed_v5_bank.py` (sha256 `bcced0b1…`), imported with only its `V5_PAYLOAD_SHA` pin and `OUT_SUFFIX` overridden at runtime (`out/seed-r6.log`).
+- r5 base artifacts are in `out/r5-base/`.
+
+**r5 → r6 diff: 905 bytes** (`cmp -l`, same count for container and seeded payload):
+- 896 in `.text`: the EQ block, plus the +0x30 shift of `mpp_stock_preset_select` … thunks up to `0x204b8`;
+- 4 at `0x24407`;
+- 3 in `.banktext` (references to the moved functions);
+- the moved hook literals `0x73d4` and `0x25fe0` (IRQ word `0x202f9`).
+
+The bank region is **byte-identical to r5**: same records, preset levels 97/56/87/90/58/55/80 and listen flag.
+
+Emulation:
+- `emulate_v5_extended.py`: all OK, including the new `0x24407` patch-byte check.
+- `probe_audio_gate.py input=dual blocks=250`: guitar reaches TX, 0 faults.
+- `probe_output_level.py chain=0.25 level=50`, candidate vs stock:
+
+| route / master | r5 | r6 |
+|---|---|---|
+| main / 50 | +0.32 dB | **+0.01 dB** |
+| main / 99 | +0.32 dB | **+0.01 dB** |
+| headphone / 50 | 0.00 dB | 0.00 dB (EQ correctly skipped) |
+
+The +0.32 dB gap that §10/§12 attributed to the missing stock global EQ is closed.
+
+Hardware-only (NEEDS VERIFICATION):
+- **Level change.** On the speaker the output now follows the device's saved global EQ. Factory bank 0 averages about +3 dB, with +6.9 dB at 82 Hz (rea §3.1).
+  User-raised EQ levels can add up to +12 dB per level stage. Start the first listen with master LOW.
+- **IRQ budget.** The EQ costs one 3rd-order IIR, 8 biquads and 4 ramps per channel per block. Emulation pins GPT ticks at 50, so headroom under the 150-tick fault latch is unmeasured.
+- **Boot window.** The command table is copied before `0x5b30`, but BANKCODE (`mpp_probe_query`) is copied inside `amp_init`. An id-4 SysEx dispatched before `amp_init` would jump to uncopied RAM.
+  SysEx is polled from the main loop, which starts after `amp_init`, so this is LIKELY unreachable. The active dispatcher at 0xda00 has the same BANKCODE dependency since r1.
+- **App.** The `N` protocol (NL/NG/NV/NF/NS/NU/NA/NB/NP) is now reachable over USB and BLE. Stock commands are unaffected, because id 4 A was the error stub. Whether the stock NUX app ever sends id 
+
+[L58 ASSISTANT]
+Last check: confirm `seed_v5_bank.py` and the address table are untouched, and see exactly which files changed.
+
+I'm verifying the SysEx call relationships: 0x14de4 calls 0x71fc, and 0x7288 has no direct callers I've found. The wording that ties it back to boot 0xf220 → 0xf100 looks acceptable. Last, I need to confirm seed_v5_bank.py is untouched by checking git status and the diff.
+
+I'm running a quick git status to see which files have changed.
+
+[L59 ASSISTANT]
+The seeder file is untracked, so I can't diff it against git, but its mtime is Nov 18 19:24, and I never edited it. That's good. Everything's done, so I'm putting together the final summary now.
+
+[L59 ASSISTANT FINAL_SUMMARY]
+r6 is built at `v5/out/NGA30W_SPCNAM01_v5_seeded_r6.bin` with both fixes in; it passes every build check and emulation test, but hasn't been tried on hardware.
+
+- Global EQ: now runs on the speaker route only. Against stock, the main-route level gap went from +0.32 dB in r5 to +0.01 dB; headphones still measure 0.00 dB.
+- SysEx hook: `0x24407` now points at `mpp_probe_query`. In emulation, a test query through the stock dispatcher gets a correct reply.
+- Diff vs r5 is 905 bytes, SHA-256 `1caf36be…34b4e5`; the NAM bank and preset levels are byte-identical to r5.
+- First listen on the speaker may be about 3 dB louder (up to +12 dB with raised EQ settings), so start with master low.
+- Your snippet's comment said byte 6 detects USB; it's actually the headphone-jack flag. Seeding the new payload needed a runtime override of the seeder's r5 hash pin, which you approved; the file itself is unchanged.
+
+[L60 ASSISTANT]
+r6 is built at `v5/out/NGA30W_SPCNAM01_v5_seeded_r6.bin` with both fixes in. It passes every build check and emulation regression, but it hasn't been tried on hardware.
+
+**Verification results:**
+1. **Size:** 15,009,675 bytes, the same as r5.
+2. **Diff vs r5:** 905 bytes. 896 of them are in the code section: the 48-byte EQ block plus the functions after it moving up by 48 bytes. Of the rest, 4 are the SysEx hook word, 3 are references in the copied-to-RAM code, and 2 are hook pointers that follow the moved functions. The NAM bank, including the preset levels 97/56/87/90/58/55/80, is byte-identical to r5.
+3. **SHA-256:** `1caf36be7fa46be14e66a8ed445223c9efbbbb4b339b6d14f35863286734b4e5`.
+4. **EQ pointer:** the bytes `2f 69 01 00` (`0x1692f`, odd as required for Thumb) are at payload `0x202ac` and container `0x224bc`.
+5. **VERIFICATION-V5.md:** section 13 is added, with hashes and evidence.
+
+**Fix A-1, global EQ:**
+- **Placement:** added unconditionally, between `mpp_usb_finish` and `mpp_output_volume`. The disassembly shows it compiled exactly there.
+- **Level test:** in the output-level test against stock, the main route went from +0.32 dB in r5 to +0.01 dB in r6. Headphones stay at 0.00 dB because the EQ is skipped there.
+- **Audit open item:** the audit worried the EQ settings pointer at `0x20006894` might not be set before the first audio interrupt. It is: stock boot sets it before V5's code first runs.
+- **EQ settings:** these are loaded by stock code that V5 doesn't replace, so V5 reads the same EQ settings stock does.
+- **Comment wording:** your snippet's comment said `s[6]==0` means "not USB". Byte 6 is actually the headphone-jack flag, so the comment now says that. The guard itself is unchanged.
+
+**Fix A-2, SysEx hook:** not blocked, because `0x24407` is in the address table as HIGH confidence.
+- **The patch:** flash word `0x24407` changes from the default error stub `0x14457` to `mpp_probe_query` (`0x2030f105`). No stock command used that slot, so none is displaced. The research image builders already apply this exact patch.
+- **Audit formula:** the audit's `4*9+1` formula is wrong for flash. The flash table is packed and id 4 is its third record, at `0x24406`. The address `0x24407` is still correct.
+- **Emulation test:** after boot, an `NP` status query sent through the stock dispatcher reaches `mpp_probe_query` and gets a correct reply.
+
+**Build and seeding:**
+- **Toolchain:** the unchanged source first rebuilt the r5 ELF bit-for-bit, so the toolchain matches.
+- **Builder checks:** the full builder run passed the reclaimed-code audit, the reference audit and the C-runtime comparison.
+- **Seeding:** `seed_v5_bank.py` only accepts the r5 payload by hash. I seeded with the file unchanged, overriding only its hash pin and output suffix at runtime, which you approved.
+- **r5 backup:** the r5 base artifacts are backed up in `out/r5-base/`.
+
+**Before flashing:**
+- **Louder first listen:** on the speaker, output now follows the amp's saved global EQ. With factory settings that's about +3 dB on average (+6.9 dB at 82 Hz), and up to +12 dB per level control if the EQ levels were raised. Start with master low.
+- **Processing time:** emulation doesn't measure how much of the per-block time budget the EQ uses, so whether it stays clear of the fault limit is only known on hardware.
+- **Early-boot SysEx:** the command table is set up before `mpp_probe_query` is copied into RAM. A NAM command arriving in that window would jump to uncopied memory. SysEx is only read in the main loop, which starts later, so this is very likely unreachable.

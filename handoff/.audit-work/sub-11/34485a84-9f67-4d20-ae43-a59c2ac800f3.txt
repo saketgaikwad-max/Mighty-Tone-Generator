@@ -1,0 +1,433 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 34485a84-9f67-4d20-ae43-a59c2ac800f3.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/34485a84-9f67-4d20-ae43-a59c2ac800f3.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 20, 2026, 3:21 PM (UTC+5:30)</timestamp>
+<user_query>
+## Task: Build r13 with real NAM captures extracted from user's downloaded zip files
+
+## Context
+
+You are working on a NUX Mighty Space guitar amp firmware modification project. The firmware (V5) includes a NAM (Neural Amp Modeler) engine that replaces the stock amp model. Currently the firmware has placeholder/research NAM captures. The user has downloaded real high-quality NAM captures and we need to build r13 using those real captures.
+
+## Critical information
+
+**The build script** expects exactly `NAM_WEIGHTS = 1871` weights = `NAM_WEIGHT_BYTES = 7484` bytes of raw float32 weights per capture. This is the A2-Lite format sized for the Space hardware (NXP i.MX RT1176, 1GHz).
+
+**Downloaded captures** (zip files at `/Users/saket.gaikwad/Downloads/NAM Amp Captures/`):
+- `1973 Fender Twin Reverb.zip` → slot 0
+- `Dumble Steel String Singer.zip` → slot 1  
+- `Dumble ODS #102 Ford Hyper Accuracy+.zip` → slot 2
+- `Marshall JTM 45 [Hyper Accuracy+].zip` → slot 3
+- `Mesa Boogie Mark IIC+.zip` → slot 4
+- `Fishman Loudbox Mini Charge.zip` → slot 5
+- `VOX AC30 CH [Hyper Accuracy+].zip` → slot 6
+- `Fender Deluxe Reverb 1965 [Hyper Accuracy].zip` → NOT used (we have 7 slots, Fender Twin is preferred)
+
+**The .nam files** are `SlimmableContainer` format (NAM version 0.7.0, ~296KB each). These may be A2-Full models, A2-Lite models, or a container with multiple model widths.
+
+**The firmware** build script is at `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/build_space_starter_bank.py` and expects `slot1_Fender_Twin_Reverb_1973.bin` through `slot7_Vox_AC30.bin` files in a specific directory.
+
+The V5 seed script is at `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py` and also references `slot*.bin` files.
+
+## Task 1: Understand the NAM file format
+
+1. Extract one .nam file from a zip and parse it as JSON to understand the SlimmableContainer structure:
+   - What keys are in the JSON?
+   - Is there a `weights` or `model_data` or similar field?
+   - Is there an A2-Lite sub-model embedded (look for `1871` or `7484` or model width `32` or `hidden_size` fields)?
+   - What architecture variant is used?
+
+2. Read `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/build_space_starter_bank.py` FULLY to understand:
+   - How does it process the slot*.bin files?
+   - What format does it expect inside slot*.bin?
+   - Is there a function to convert .nam → slot*.bin?
+   - What exactly are `NAM_WEIGHTS = 1871` and `NAM_WEIGHT_BYTES = 7484`?
+
+3. Read `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py` FULLY to understand:
+   - How does it reference slot*.bin files?
+   - What path does it look for them in?
+   - Is there extraction/conversion logic?
+
+## Task 2: Extract weights from the .nam files
+
+Based on your understanding from Task 1:
+
+**Option A** (preferred): If the SlimmableContainer .nam files contain A2-Lite weights at 1871 params:
+- Write a Python script to extract those weights from the .nam JSON
+- The weights should be exactly 1871 float32 values = 7484 bytes
+- Create the `slot*.bin` files in the correct format expected by the seed script
+
+**Option B**: If the .nam files are A2-Full (too large for the hardware):
+- Check if the nam NAM library on the system can convert/slim to A2-Lite
+- Look in `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/.venv-midi/` or similar for the NAM Python package
+- If the library has a `Slimmable` class with configurable width, try to run inference at width=32 (A2-Lite)
+
+**Option C**: If neither works:
+- Document exactly what format the files are in and what extraction would be needed
+- Use the best available capture from each zip (pick the one with the right model size/format)
+- Try the Tone3000 A2-Lite format (check if the user has any files from Tone3000 at `/Users/saket.gaikwad/Downloads/`)
+
+For each slot, pick ONE .nam file from the zip that best represents the amp:
+- Slot 0 (Fender Twin): pick a medium gain/volume setting
+- Slot 1 (Dumble SSS): pick a clean/medium setting  
+- Slot 2 (Dumble ODS): pick a smooth OD setting
+- Slot 3 (Marshall JTM45): pick a crunch setting (medium volume)
+- Slot 4 (Mesa IIC+): pick a lead/high gain setting (not the extreme ones)
+- Slot 5 (Fishman): pick a neutral/medium setting
+- Slot 6 (Vox AC30): pick a medium brightness setting
+
+## Task 3: Build r13
+
+Once slot*.bin files are created:
+1. Place them where seed_v5_bank.py expects them
+2. Build using the same process as r12 (check `out/build-r10a.log` for commands)
+3. Verify CPU budget: check that the NAM model size (weights count) is still 1871 or similar — if it's larger, calculate if it fits in the 108µs budget (must stay under 150µs)
+4. Run verification checks
+5. Output: `out/NGA30W_SPCNAM01_v5_seeded_r13.bin`
+6. Record SHA-256
+7. Add Section 22 to `VERIFICATION-V5.md`
+
+**IMPORTANT CPU CHECK**: If models are larger than 1871 weights, you MUST check if they fit in the CPU budget. The current firmware runs at 108µs per 8-sample block at 48kHz (block rate = 48000/8 = 6000 blocks/sec, budget = 166µs/block, safety cutoff at 150µs). If NAM would add more than 42µs vs current 108µs, it's too slow.
+
+## Task 4: If slot*.bin files cannot be created
+
+If you cannot extract the right weights format, provide:
+1. Exact JSON structure of the .nam file (keys, shapes, sizes)
+2. What the firmware needs vs what the files contain
+3. What tool/command could do the conversion
+4. Whether Tone3000's A2-Lite download would solve it
+
+## Return:
+1. The .nam file format (architecture, weight count, can it be extracted?)
+2. Full path and SHA-256 of r13 binary (or explanation if couldn't build)
+3. Which specific .nam file was used for each slot and why
+4. CPU budget check: how many weights per model, estimated µs per block
+5. Verification pass/fail
+
+IMPORTANT: Run all shell commands with `required_permissions: ["all"]` to avoid sandbox restrictions.
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by inspecting the zip files and the build scripts.
+
+I'm reporting progress first, then opening the files to see what's there.
+
+[L3 ASSISTANT]
+Now let me inspect a .nam file's structure and see how the existing `extracted` slot files were produced.
+
+I'm going to check the existing extracted captures and how they were produced, and I'll also take a look at a .nam file.
+
+[L3 tool Shell: mkdir -p /tmp/namx && cd /tmp/namx && unzip -o -q "/Users/saket.gaikwad/Downloads/NAM Amp Captures/1973 Fender Twin Reverb.zip" -d twin && python3 - <<'EOF'
+imp]
+
+[L4 ASSISTANT]
+Submodel[0] has exactly 1871 weights across 3 channels, so the option A layout fits. There's already an extract_lite.py and some extracted files, which might mean the existing slots are real captures from these zips. I'll read the script to see which files it used.
+
+Submodel 0 in each container is a 3-channel WaveNet with 1871 weights, so Option A fits directly. I'm checking whether the current slot files already come from the existing extract_lite.py zips.
+
+[L5 ASSISTANT]
+I've noticed the slot files I extracted earlier might already be real captures from these zips, so I want to check which exact .nam each .bin matches by comparing the candidate sub0 weights. Slot 3's pick, SLAMMIN_DUMBLE_FORD_CLN_MAIN_S.nam, still needs to be confirmed as existing, and then I'll run the matches.
+
+The existing extracted/ slot files came from the same zips via extract_lite.py, so I'm checking which .nam each one matches and gathering metadata, loudness and gain for the tonal picks.
+
+[L5 tool Shell: cd /tmp/namx && python3 - <<'EOF'
+import json,struct,zipfile,glob,hashlib,os
+Z="/Users/saket.gaikwad/Downloads/NAM Amp Captures/"
+EX=os.path.expanduser("~/Guita]
+
+[L7 ASSISTANT]
+I'm realizing the earlier assumption was off: the existing builds already use real captures from these zips, so the "placeholder" idea doesn't hold. Since the task wants specific picks per slot, I'm going to compare those against the current choices, starting with slot 0, where the Twin pick is "V 555 DI" with medium gain and volume.
+
+I'm checking the remaining slots against the task's picks: Clean for slot 1, V5_BALANCED_P5 for slot 3, Solo for slot 4, the neutral Fishman setting for slot 5, and the medium-brightness Vox setting for slot 6 all stay as they are. Slot 2 is the one that changes, moving from CLN_MAIN to OD_SMOOTH_S. Since that capture is about 6 dB louder, the level calibration I did for slot 2 in r12 will need to be redone.
+
+Every V5 build so far, including r12, already uses real A2-Lite captures from these zips, so slot 2 (Dumble ODS) is the only pick that differs, since it uses the CLN_MAIN clean instead of the smooth OD you asked for. I'm reading the r12 build log and §21 to work out how to set a level for the louder OD capture.
+
+[L8 ASSISTANT]
+I'm going to switch slot 2's capture to OD_SMOOTH as requested and recalibrate its p[84] using probe_r5_levels.py, keeping firmware as is so this stays a seed-only build. I also want to confirm the r12 payload SHA still matches out/spcnam01-v5-payload.bin. Then I'm weighing whether to put the new extraction in a separate research/nam-captures/extracted-r13/ directory so the extracted/ originals don't get overwritten.
+
+I'm considering how to keep the r12 slot 3 file intact while re-extracting with the OD_SMOOTH pick, so I'm leaning toward archiving the old file before updating the extraction script. I'm also checking how the r12 level files were produced in out/r12-work so I can match that for probe_r5_levels.py.
+
+Firmware stays unchanged for r13, so only slot 2 needs re-measuring and recalibrating its p[84] for the louder SLAMMIN_DUMBLE_FORD_OD_SMOOTH_S capture. Next I'm checking the probe and the r12 work files.
+
+[L9 ASSISTANT]
+Let me check the sub-model 0 config across all picks (architecture, `head_scale`) and how the firmware's A2-Lite engine consumes weights, to make sure nothing besides the raw weights is per-capture.
+
+I'm going to check that the current payload still matches the pinned r12 hash, then re-extract slot 3 with OD_SMOOTH and archive the old copy. For the seed, I'll start p[84] at 51, measure slot 2 with a probe at p0.3, and work out a new level from the gap to -12.4 before re-seeding and measuring again.
+
+I'm checking whether the head_scale value is hardcoded in the firmware or carried in the weights, since it differs across captures. I'll also write a verification script for r13 against r12 and confirm the sub0 config matches the Twin config across the seven picks.
+
+[L9 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import json,zipfile,hashlib
+Z="/Users/saket.gaikwad/Downloads/NAM Amp Captures/"
+picks=[("1973 Fender T]
+
+[L10 ASSISTANT]
+`head_scale` differs per capture and lives in the config, not the weights array — I need to check whether the firmware uses it.
+
+I'm noticing that head_scale differs from one capture to the next, so I want to check whether it's actually part of the firmware. I'll grep the source for it.
+
+[L12 ASSISTANT]
+I'm confirming that head_scale comes from weights[-1] and the config value is just metadata, then validating all 7 picks with the strict extractor. Next I'll check the current payload SHA and verify that the seed-only change leaves the payload matching the r12 hash, without rebuilding the ELF.
+
+I'm weighing whether to rebuild the ELF and payload to confirm bit-exactness with r12, since the build overwrites the output directory and the toolchain should match today's r12 build. If the SHA comes out the same, it's a solid check; if not, I'd restore from the r12-base archive, so I'm going to look at what's in that archive first.
+
+The firmware validator confirms that `head_scale` is only metadata and the 1871 raw weights are the full payload, so I'm checking the r12 baseline next.
+
+[L13 ASSISTANT]
+r12 artifacts are intact and archived in `out/r12-base/`. I'll rebuild the firmware with the r12 commands to confirm it reproduces bit-exactly (r13 is firmware-unchanged).
+
+I've confirmed the r12 artifacts are intact and archived, and the out/r12-base directory exists, so it's safe to proceed. Next I'll rebuild the firmware the same way as r12, running build_elf.sh and then the image builder with output going to out/build-r13.log, and then compare the checksums to check reproducibility.
+
+[L14 ASSISTANT]
+I'm switching slot 3 to OD_SMOOTH in extract_lite.py and adding a validation check through a2_model.extract. The old slot 3 file gets archived first. After that, the seed changes: OUT_SUFFIX becomes r13, and slot 2 stays as 'crunch'. The level is still undecided.
+
+The firmware reproduces bit-exactly, so I'm updating the extractor for the slot-2 swap and adding the strict A2-Lite validator, then archiving the r12 slot-3 file.
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/research/nam-captures/extract_lite.py]
+OLD:         "pick": "SLAMMIN_DUMBLE_FORD_CLN_MAIN_S.nam",
+        "note": "Touch-sensitive clean-to-drive",
+NEW:         "pick": "SLAMMIN_DUMBLE_FORD_OD_SMOOTH_S.nam",
+        "note": "Smooth OD channel (r13; r12 used SLAMMIN_DUMBLE_FORD_CLN_MAIN_S.nam)",
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/research/nam-captures/extract_lite.py]
+OLD: def extract_lite_weights(nam_json: dict) -> bytes:
+    arch = nam_json.get("architecture", "")
+    if arch == "SlimmableContainer":
+        subs = nam_json["config"]["submodels"]
+        lite = subs[0]["model"]
+    else:
+        lite = nam_json
+
+    weights = lite["weights"]
+NEW: A2_TOOLS = CAP
+
+[L16 ASSISTANT]
+All seven picks pass the firmware's strict A2-Lite topology check; only slot 3's `.bin` changed. Now seeding a pre-calibration payload (slot 2 at its r12 level) so I can measure the new capture.
+
+All seven pass the strict validator now, and only slot 3 changed. Next I'm switching the output suffix to `_r13` and seeding with slot 2 at level 51 first, so I can measure the result before applying the repackage step.
+
+I'm checking how the r12 probe was run, so I'm looking at its command line in the log header to see which arguments to reuse.
+
+[L17 ASSISTANT]
+Now updating the seeder for r13 (suffix and slot-2 comment) and running a pre-calibration seed.
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: OUT_SUFFIX = '_r12'
+NEW: OUT_SUFFIX = '_r13'
+
+[L18 ASSISTANT]
+The 2.2-second run came back nearly identical to r12, which looks suspicious. I want to confirm the new model was actually loaded, so I'll compare the model_crc in the JSON against the new model slot's crc. The nam_out peak does differ, though, which suggests the model did change.
+
+I want to rule out the possibility that the model never loaded, so I'll check that the model_crc in the JSON matches the new model slot's crc. The 2.2-second runtime also seems too fast for 900 blocks, so I'll compare it against the r12 log to see whether it's the same.
+
+The OD capture reads −12.36 dBFS, almost identical to r12's −12.34 despite a different peak, so I'm checking the emulator's model_crc to confirm the new model actually loaded.
+
+[L18 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import json,struct,zlib
+for tag,p,j in [('r12','out/spcnam01-v5-payload-seeded_r12.bin','out/r12-work/r]
+
+[L19 ASSISTANT]
+The model loaded fine, and the matching CRC confirms it's the right one. The same level coming out is within 0.02 dB, so that's expected, and the calculation still lands on 51, so p[84] doesn't change. Next I want to check the off-reference levels at peak 0.1 and 1.0, and compare against an independent host NAM reference to confirm the emulated output tracks the real cap.
+
+I'm checking the off-reference levels at peaks 0.1 and 1.0, and considering an independent NAM cross-check, though that may be more than needed. The CLN_MAIN vs OD_SMOOTH crest factors (9.25 vs 8.3 dB) suggest the new model compresses more, which looks right. Next I'll run the 7-slot set at three peaks, then repackage with level 51 unchanged and run all 21 probes.
+
+The new model loaded and its lower crest factor fits the more compressed voice, so slot 2 stays at level 51. I'm recording that in the seeder and building the final container.
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:     dict(slot=2, name='Dumble ODS #102', label='Dumble ODS 102',
+         file='slot3_Dumble_ODS_102.bin', character='crunch', level=51, out=48,
+         cab=2),   # DR112 — same as SSS
+NEW:     # r13: capture is SLAMMIN_DUMBLE_FORD_OD_SMOOTH_S (r12: CLN_MAIN_S); measured
+    # -12.36 dBFS pre-
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: # Unseeded r12 payload: r11 (global-EQ call removed, cab enabled) plus the fixed NAM
+# makeup x2.5 in mpp_stock_amp_process and the narrowed listen-settle scan, VERIFICATION-V5.md §21.
+NEW: # Unseeded r12 payload: r11 (global-EQ call removed, cab enabled) plus the fixed NAM
+# makeup x2.5 in mpp
+
+[L20 ASSISTANT]
+r13 container built: `279ef8c1…`, 15,009,675 bytes. Now running emulation: levels for all 7 slots at three input levels, the audio gate, and the IRQ cost probe for the CPU budget.
+
+I'm now writing a verification script, verify_r13.py, to compare r13 against r12. The checks cover the container's size and magic, whether it extracts to the seeded payload, and whether the payload diff against r12 stays within the slot 2 pair.
+
+I'm checking the r13 record field by field against r12: the bank validity logic, the backup copy, the model header, and the weights against the extracted slot 3 bin and the OD_SMOOTH sub-model. The effects bytes, name and FX block should match r12, and only the model CRC, hash, model region and record CRC fields should differ. I'll also confirm the other six slots match r12 and that the unseeded region still matches the unseeded r12 payload, then run the emulation and CPU comparison.
+
+[L22 ASSISTANT]
+CPU cost is identical to r12 (74,164 instructions steady max, rerun of r12 matches), and the audio gate passes. Summarizing the 21 level runs:
+
+I'm checking the CPU numbers: the steady max is identical at 74,164 instructions in the GPT window, the same as r12. I'm also wondering which slot the probe runs on, likely the boot slot 0, and whether running it on slot 2 would change anything. Since the topology and weight count are fixed, I'm reasoning that the instruction count should be independent of the data.
+
+The 108 µs figure is a field number I'm keeping as is: the instruction count is unchanged, so it stays, leaving about 58 µs of headroom to 166 and 42 µs to the 150 cutoff. Next I'll summarize the levels.
+
+[L22 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF' | tee out/r13-work/r13-levels-summary.txt
+import json,statistics
+names=['Twin','Dumble SSS','Dumble ODS]
+
+[L23 ASSISTANT]
+The overdrive flattening against the input levels shows the more compressed version is more overdriven, which is solid evidence. Next I'm writing verify_r13.py with static checks, pulling the data through NuxContainer and adding emulation checks against the JSON results, keeping it compact.
+
+The new ODS capture holds level across a 20 dB input range, with the other six slots matching r12; I'm writing verify_r13.py next.
+
+[L23 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r13.py]
+#!/usr/bin/env python3
+"""r13 verification: seed-only change on the r12 payload (slot 2 capture -> Dumble ODS OD SMOOTH).
+
+Checks every slot's weights against sub-model 0 of its source .nam (strict A2 Lite
+topology via src/tools/a2_model.py), confines the r12 -> r13 diff to the slot-2
+record pair an
+
+[L24 ASSISTANT]
+83/83 checks pass. Writing the `.sha256` file, archiving the r13 inputs, then adding §22 to `VERIFICATION-V5.md`.
+
+Archiving the r13 artifacts next: the out/r13-base directory with the seed script, extract_lite, and the container's sha256 file, since earlier builds only had checksums for some items. Then on to section 22.
+
+[L26 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+OLD: - **Fishman.** Slot 5 still runs through JZ120 (r10 choice) at +5.3 dB `p[84]`. If the cab is bypassed in the app (CC 9 = 0x41), that slot will jump by about +4 dB.
+- §19.6 items (global/speaker EQ dead, app CC 112–123) still apply.
+
+NEW: - **Fishman.** Slot 5 still runs through JZ120 (r10 choice) at +5.3 dB `p[84]`. If the cab is bypassed in the app (CC 9 = 0x41), that slot will jump by about +4 dB.
+- §19.6 items (global/speaker EQ dead, app CC 112–123) still apply.
+
+## 22. r13 (2026-11-20): capture audit against the downloaded zips; Dumble ODS → OD SMOOTH (seed only)
+
+**Task premise (corrected).** The task assumed the seeded captures were placeholders. They are not. Every V5 build (r2–r12) already seeds sub-model 0 of real TONE3000 captures from these same zips (`~/Downloads/NAM Amp Captures/*.zip` are byte-identical to `research/nam-captures/*.zip`), extracted by `research/nam-captures/extract_lite.py`.
+
+### 22.1 `.nam` format
+
+- Top level: `architecture: "SlimmableContainer"`, `version: "0.7.0"`, `sample_rate: 48000`, empty `weights`, and `metadata` (name, `modeled_by`, `gear_*`, `tone_type`, `loudness`, `gain`, `t3k_id`, `weights_hash`, trainer `TONE3000`).
+- `config.submodels` holds two entries, each `{max_value, model}` with a full WaveNet `model`:
+
+| sub | `max_value` | channels / bottleneck | layers | kernels | weights | firmware |
+|---|---|---|---|---|---|---|
+| 0 | 0.5 | 3 / 3 | 23 (dilations 1…239, ×2, 1/13, 1…239) | 6 ×14, 15 ×2, 6 ×7 | **1,871** | **A2 Lite — exactly what V5 runs** |
+| 1 | 1.0 | 8 / 8 | 23 (same) | same | 12,146 | A2 Full, 6.5× the weights; not supported |
+
+- Activation is LeakyReLU(0.01) on every layer, with no gating, no FiLM and `head1x1` inactive.
+- All 105 `.nam` files across the 7 used zips have this layout, and all 7 picks pass the firmware's strict topology check (`src/tools/a2_model.py extract`).
+- `config.head_scale` differs per capture (0.0046–0.0124). It is metadata only: the official `WaveNet::set_weights_` takes the head scale from `weights[-1]`, so the 1,871 raw floats are the complete per-capture payload. No conversion, slimming or retraining is needed. A slot `.bin` is just `struct.pack('<1871f', *sub0.weights)` (7,484 B), wrapped by the seeder in the 32-byte `MAP2` header.
+
+### 22.2 Slot picks
+
+`extract_lite.py` was audited by matching every current `extracted/*.bin` against sub 0 of every `.nam` in the zips:
+
+| slot | pick (`.nam`) | requested | r13 |
+|---|---|---|---|
+| 0 | `73 Twin Reverb V 555 DI` (Vibrato ch., 5/5/5) | medium gain/volume | kept (user: "sounds good") |
+| 1 | `Dumble Steel SS Clean` | clean/medium | kept |
+| 2 | **`SLAMMIN_DUMBLE_FORD_OD_SMOOTH_S`** (r12: `…_CLN_MAIN_S`) | smooth OD | **changed** |
+| 3 | `SLAMMIN_MARSHALL_J45_V5_BALANCED_P5_S` (vol 5) | crunch, medium volume | kept |
+| 4 | `Mesa Boogie Mark IIC+ Solo` | lead, not extreme | kept (not `Deth Lead`/`Architects`) |
+| 5 | `Fishman LB Mini G5 L5 M5 H5` (all mid) | neutral/medium | kept (native capture, not an `A1 Conversion`) |
+| 6 | `SLAMMIN_VOX_AC30_TB_V5_TC7_B5_T5_NOON_S` | medium brightness | kept |
+
+- `extract_lite.py` now validates with `a2_model.extract` instead of taking `submodels[0]` blindly.
+- The r12 `.bin` set is archived in `research/nam-captures/r12-extracted/`. Only `slot3_Dumble_ODS_102.bin` changed: `0c176f57…` → `603d5e87…`.
+
+### 22.3 Firmware: unchanged, rebuilt bit-exactly
+
+- `build_elf.sh src out/build-v5` gives ELF `7caaa86a…`, and `space_image_builder_v5.py` (`out/build-r13.log`, identical to `build-r12.log`) gives payload `8a16ed60…` and unseeded container `3ea0ac50…`. All three equal r12.
+- The seeder keeps `V5_PAYLOAD_SHA = 8a16ed60…`; only `OUT_SUFFIX = '_r13'` and the slot-2 comment change.
+
+### 22.4 Slot-2 level
+
+- At r12's `p[84]` = 51, the new capture measures **−12.36 dBFS** pre-volume at the §21.3 reference (`out/r13-work/r13pre-p0.3-s2.json`). The runtime `model_crc` is `0x5eee7646`, matching the new record, so the new model is what ran.
+- r12 rule: `51 + round((−12.4 − (−12.36))/0.24) = 51`, so **`p[84]` stays 51**. The match with r12's −12.34 is a coincidence of the A2-Lite sub-model's output level. The trainer `loudness` (−18.19 vs −24.40) is measured at a different input level and through the full model.
+- The new capture is clearly more saturated than `CLN_MAIN`. Its crest factor at the reference is 8.3 dB (r12: 9.25 dB), and its level is flat over a 20 dB input range:
+
+| chain-in peak | r12 ODS (`CLN_MAIN`) | **r13 ODS (`OD_SMOOTH`)** | r13 7-slot spread / median |
+|---|---|---|---|
+| 0.1 | −13.44 | **−12.47** | 9.23 dB / −12.97 |
+| 0.3 (reference) | −12.34 | **−12.36** | **0.15 dB** / −12.36 |
+| 1.0 | −12.24 | **−12.51** | 11.36 dB / −12.37 |
+
+The other six slots measure exactly as r12 (Δ 0.00 dB at all three levels; `out/r13-work/r13-levels-summary.txt`). All 21 runs had 0 faults with `running` = 1.
+
+### 22.5 CPU budget
+
+- Weight count (1,871), topology and code are unchanged, and A2Lite's per-sample work does not depend on the weights' values.
+- `probe_irq_cost.py`: steady-max GPT window **74,164** instructions on r13. That equals r12 (§21.5), and a rerun on the r12 payload also gives 74,164 (`out/r13-work/cost-r13.log`, `cost-r12-rerun.log`).
+- The hardware per-block time is therefore unchanged from r12: **108 µs per 8-sample block**, against a 166.7 µs block period (48 kHz / 8). That leaves 42 µs to the 150 µs safety cutoff. No A2-Full (12,146-weight) model was considered: at about 6.5× the MACs it cannot fit.
+
+### 22.6 Build and verification
+
+**Build.**
+- `python3 research/nam-captures/extract_lite.py`;
+- `bash build_elf.sh src "$PWD/out/build-v5"`;
+- `python3 space_image_builder_v5.py > out/build-r13.log`;
+- `python3 seed_v5_bank.py --repackage` (`out/seed-r13.log`).
+
+Archive: `out/r13-base/` (scripts, logs, all 7 `.bin`).
+
+| artifact | sha256 |
+|---|---|
+| ELF / unseeded payload / unseeded container | = r12 (`7caaa86a…` / `8a16ed60…` / `3ea0ac50…`) |
+| `slot3_Dumble_ODS_102.bin` (OD SMOOTH sub 0) | `603d5e8
+
+[L27 ASSISTANT]
+Let me double-check the "all files share this layout" claim I wrote in §22.1 against the full scan output.
+
+I'm checking the claim that all 105 .nam files across the seven used zips share one layout, and I'm going to recount the 338 lines in the printed output, including the Deluxe zip's 11 files, to confirm that every file matches the expected tuples.
+
+[L28 ASSISTANT]
+The count is 327 files, not 105. Fixing that in §22.1.
+
+I need to correct the file count: it's 327 files across the 7 zips I used, not 105. I also want to tighten the wording, since the strict check was only run on those 7 picks and the text should say so.
+
+[L28 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+OLD: - All 105 `.nam` files across the 7 used zips have this layout,
+NEW: - All 327 `.nam` files across the 7 used zips (338 with the unused Deluxe Reverb) have this 1,871 / 12,146 layout,
+
+[L28 ASSISTANT FINAL_SUMMARY]
+r13 is built at `firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r13.bin` (SHA-256 `279ef8c15492b24324523080e60473dbffd99fe442e2718bfaa47b4cac564e66`) and passes 83/83 verification checks.
+
+- **The captures were never placeholders:** every V5 build, r12 included, already loaded the 1,871-weight lite sub-model of each capture straight from these same zips, which is exactly the size the firmware expects.
+- **One slot changed:** the Dumble ODS now uses its smooth overdrive capture instead of the clean one. The other six already matched what you asked for, so they're unchanged.
+- **Volume stays matched:** the new Dumble capture measured within 0.02 dB of the old one, so its level setting stays at 51 and all seven slots are within 0.15 dB of each other.
+- **CPU is unchanged:** same weight count and identical instruction count to r12, so it should still be about 108 µs per block, under the 150 µs limit.
+- **Still to test on the amp:** how the new Dumble overdrive sounds; everything else was checked in emulation. Section 22 is added to `VERIFICATION-V5.md`.
+
+[L29 ASSISTANT]
+r13 is built and passes all 83 verification checks. One thing the task assumed was wrong: the captures already in the firmware were never placeholders. Every V5 build, r12 included, already loaded real captures from these same zips (they're byte-identical to the copies in `research/nam-captures/`). So r13 changes only one slot.
+
+**1. The .nam format.** Each file is a container (`architecture: "SlimmableContainer"`, NAM version 0.7.0) whose top-level `weights` list is empty. `config.submodels` holds two complete WaveNet models:
+- **Sub-model 0:** 3 channels, 23 layers, LeakyReLU activations, **exactly 1,871 weights**. This is the A2-Lite model the firmware runs.
+- **Sub-model 1:** 8 channels, 12,146 weights. This is A2-Full, which the firmware can't run.
+
+All 327 files in the seven zips have this layout, and all seven picks pass the firmware's own strict check in `src/tools/a2_model.py`. The `head_scale` value in each file's config is only a label (the engine uses the last weight instead), so the raw weights are the whole payload. No conversion or slimming is needed: a slot file is just the 1,871 sub-model-0 weights packed as float32, 7,484 bytes.
+
+**2. The r13 binary**
+- Path: `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r13.bin`, 15,009,675 bytes.
+- SHA-256: **`279ef8c15492b24324523080e60473dbffd99fe442e2718bfaa47b4cac564e66`**
+- The firmware itself is unchanged. Rebuilding with the r12 commands reproduced the r12 firmware bit for bit, and only the preset bank differs.
+
+**3. Captures used per slot**
+
+| Slot | .nam file | Why |
+|---|---|---|
+| 0 | `73 Twin Reverb V 555 DI` | Vibrato channel, knobs at 5. Already in use, and you'd said it sounds good. |
+| 1 | `Dumble Steel SS Clean` | The clean option. |
+| 2 | **`SLAMMIN_DUMBLE_FORD_OD_SMOOTH_S`** | **Changed** from `…CLN_MAIN_S` (the clean channel) to get the smooth overdrive you asked for. |
+| 3 | `SLAMMIN_MARSHALL_J45_V5_BALANCED_P5_S` | Volume 5, balanced: crunch at medium volume. |
+| 4 | `Mesa Boogie Mark IIC+ Solo` | Lead tone, avoiding the extreme "Deth Lead" and "Architects" settings. |
+| 5 | `Fishman LB Mini G5 L5 M5 H5` | Every control at 5, and a native capture rather than one of the "A1 Conversion" files. |
+| 6 | `SLAMMIN_VOX_AC30_TB_V5_TC7_B5_T5_NOON_S` | Tone controls at noon: medium brightness. |
+
+The new Dumble capture measured −12.36 dBFS at the existing level setting of 51, against a −12.4 target. So I left the level at 51, and all seven slots are within 0.15 dB of each other at the reference input. It also holds a nearly flat level across a 20 dB range of playing strength, which is what you'd expect from an overdriven tone.
+
+**4. CPU budget.** Every model still has 1,871 weights and the same structure. In emulation the steady-state cost is 74,164 instructions per block, identical to r12 (I re-ran r12 to confirm). Hardware timing should therefore stay at about 108 µs per 8-sample block, against a 166.7 µs block period and the 150 µs cutoff, leaving 42 µs of margin.
+
+**5. Verification: pass**
+- **Bank contents:** each slot passes a copy of the firmware's preset validation, and its backup copy matches. Its weights equal sub-model 0 of the named file.
+- **Scope of change:** the six unchanged slots are byte-identical to r12. Slot 2 differs only in the model and its checksums.
+- **Emulation:** the container extracts correctly, guitar audio reaches the output, and 21 level runs completed with no faults.
+
+Section 22 is added to `VERIFICATION-V5.md`.
+
+To make the swap, I changed the slot-2 pick in `research/nam-captures/extract_lite.py`, which now also runs the strict check. The r12 slot files are saved in `research/nam-captures/r12-extracted/`. In `seed_v5_bank.py` I only changed the output suffix to `_r13` and edited comments. The new checker is `verify_r13.py`, and the r13 inputs and logs are archived in `out/r13-base/`.
+
+How the new Dumble overdrive sounds still needs a listen on the amp. If you'd rather keep a Dumble clean in slot 2, reverting the pick in `extract_lite.py` restores it, and the level of 51 suits either capture.
+
+I'm moving on to writing the final answer now.
+

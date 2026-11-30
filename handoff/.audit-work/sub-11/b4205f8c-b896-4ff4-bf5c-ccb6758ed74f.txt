@@ -1,0 +1,517 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: b4205f8c-b896-4ff4-bf5c-ccb6758ed74f.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/b4205f8c-b896-4ff4-bf5c-ccb6758ed74f.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 1:42 PM (UTC+5:30)</timestamp>
+<user_query>
+Deep strategic analysis: AI tone generation for the Space Tones app. This is an architecture planning task, not a coding task. No code to write.
+
+## Mandatory reading
+1. `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — authoritative platform spec
+2. `mighty-tone/docs/NORTH-STAR-VISION.md` — the project vision
+3. `mighty-tone/docs/TONE3000-API.md` — the TONE3000 NAM capture search API
+4. `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — current state
+5. `mighty-tone/app/lib/core/protocol/nam_protocol.dart` — current protocol layer
+
+## The user's core question
+
+The user wants: "I describe a guitar tone (e.g. 'John Mayer Stop This Train acoustic guitar tone') and the AI figures out what amp model and what effects were used, finds the right NAM capture on TONE3000, loads it, picks the right effects, and dials in the parameters."
+
+The critical sub-question: **What if the AI determines it needs an effect or amp that isn't currently available on the amp? What's the process to get it there, and can the AI do that automatically?**
+
+## What currently exists
+
+- **NAM captures**: TONE3000 has 100K+ captures. We have the TONE3000 API (search, browse, download). The app can already download a NAM capture and bake it into a slot on the amp (implemented in sprint 2).
+- **DSP effects**: Currently compiled into firmware (r22 has Tremolo/Phaser/AutoWah in Plan A, plus 7 FX A/B effects). These CANNOT be downloaded at runtime today. New effects require a firmware update.
+- **Bytecode VM**: Proposed concept where effects could be loaded at runtime from flash. NOT yet built.
+- **Preset system**: 7 preset slots, each with 128-byte configuration. Each preset independently picks NAM + effect types + parameters.
+- **CPU meter**: NP page 8 (`timer_max`) shows real-time CPU usage. App can read it.
+- **SDRAM**: 16MB confirmed present on the amp hardware.
+
+## The analysis to perform
+
+### Part 1: Can the AI tone matching work TODAY with current infrastructure?
+
+For a request like "John Mayer Stop This Train":
+1. What does the AI need to know about the gear used? (What does its training data or web search ability give it?)
+2. TONE3000 has 100K+ captures — can a search reliably find a Dumble ODS or the specific amp used?
+3. For the effects side — what effects from the current compiled set (Tremolo/Phaser/AutoWah/Chorus/Flanger/Vibrato/PitchShifter) are relevant to acoustic guitar tones?
+4. What parameters does the AI need to set? How does it determine the right values?
+5. What's missing that makes this impossible to do well today?
+
+### Part 2: The "missing piece" problem — what if the AI needs something not available?
+
+Scenario: AI determines John Mayer used a specific reverb type (spring reverb) that isn't compiled into the firmware yet.
+
+Options:
+1. **Suggestion only**: AI says "I'd recommend a spring reverb but it's not available. Here's the closest alternative."
+2. **Effects store + download**: AI searches an online effects store, downloads a bytecode file, loads it into the amp. Requires bytecode VM system (not yet built).
+3. **Trigger firmware request**: AI flags the missing effect as a "request," stores it, and when enough users request the same effect, a new firmware update includes it.
+4. **Firmware update flow**: AI identifies exactly which algorithm is needed and triggers a firmware update (like how NAM captures work, but for effects code). This would be possible if we could selectively update just the BANKCODE region.
+
+Scenario: AI determines the amp needs a specific NAM capture that doesn't exist on TONE3000.
+
+Options:
+1. **Closest match**: Find the nearest available capture by amp type/era/character
+2. **Community suggestion**: Flag it, alert user to upload or request one on TONE3000
+3. **AI-generated NAM**: Could an AI generate a synthetic NAM capture for an amp that isn't captured yet? (Research question)
+
+### Part 3: Recommended architecture for AI tone generation V1
+
+Design a concrete, implementable architecture for V1 of AI tone generation that:
+- Works with current firmware (no bytecode VM needed yet)
+- Has a clear upgrade path as more effects get compiled in
+- Handles the "missing piece" gracefully
+- Gives the AI maximum freedom within available effects
+- Is practical to build in the app (Flutter, Riverpod)
+
+Specifically answer:
+1. **What LLM/AI model should handle the tone matching?** (On-device? API call? Which model?)
+2. **What data does the AI have access to?** (What context is given to it in its prompt?)
+3. **What tools/actions can the AI call?** (Function calling: search TONE3000, load NAM, set params, etc.)
+4. **What's the user experience flow?** (Step by step: user types description → ... → amp dials in the tone)
+5. **How does it handle missing effects?** (What does the user see?)
+6. **How does the system get smarter over time?** (Learning from "close but not quite" feedback)
+
+### Part 4: Long-term — AI with full freedom (North Star)
+
+If we eventually build:
+- Bytecode VM for effects (downloadable effects from an effects store)
+- Large compiled effect library (20+ effects)
+- AI with tool-calling capability to search, download, and load both NAM captures and effects
+
+What does the AI tone generation look like then?
+- What tools would it call?
+- How would it handle parameter tuning (not just picking blocks but dialing them in)?
+- Could it iteratively refine? (User: "a bit warmer" → AI adjusts)
+- What feedback mechanism does it use to verify the tone?
+
+## Return format
+
+1. **V1 viability**: Can AI tone matching work meaningfully today? What's the realistic quality of a match?
+2. **Missing piece handling**: Recommended approach (pick one, explain why)
+3. **V1 architecture**: Concrete design (LLM model, context, function calls, UX flow, app code sketch)
+4. **The gap between V1 and North Star**: What's the delta, what enables it, honest timeline
+5. **Recommendation**: What to build first to deliver real value to the user quickly
+
+Be concrete. This should be a decision-ready architecture document, not a survey of options.
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the five mandatory docs and the protocol layer, then build the analysis from them.
+
+I need to go through the mandatory docs first, so I'll keep this efficient and start by calling UpdateCurrentStep along with the reads.
+
+[L4 ASSISTANT]
+I've found that TONE3000 offers no free-text search, and the A2-Lite strict signature only fits a subset of captures, with results limited to the first page of trending or latest. That's a real constraint. On the V5 side, stock amps are out, but stock effects like the compressor, drive, modulation, delay, reverb (including the spring), EQ and cab IRs are available, which covers the spring reverb the user asked for.
+
+I'm noting that the user's claim about spring reverb being left out is off: it's in the stock reverb list, so I need to correct that. The compiled set the user named only covers the FX A/B slots, and the stock node effects beyond those are also available.
+
+The TONE3000 doc rules out server-side text search, and the stock NUX blocks, including the Spring reverb, are still live on V5 alongside FX A/B. Next I'm reading the handoff and protocol code.
+
+[L5 ASSISTANT]
+The NG builder in nam_protocol.dart is still the simplified version with no nonce or CRC, so the AI write path hinges on fixing that, and NG writes also need the 5x7 model CRC. Next I'm going through the tone3000 client search, the catalog, the dsp_effect catalog, amp_state, and the rule engine under knowledge/.
+
+I'm also checking the tone3000 search client, the catalog files, and the rule engine JSON in the knowledge directory for any search endpoint.
+
+The handoff confirms the app has never been installed on hardware, and the NG write builder still omits nonce/CRC. Next I'll check the TONE3000 client, the DSP catalog, and the existing TypeScript tone engine that the vision says to port.
+
+[L6 ASSISTANT]
+Next I'm weighing whether TONE3000's search gap is real or just a limit of the reference code, since the site itself seems to offer search. I'm considering checking their public API docs with a web fetch to confirm.
+
+Checking whether A2-Lite strict signature limits how many captures convert, since the architecture=2 filter is key here. Next I'm pulling up the knowledge engine files and the dsp_effect catalog.
+
+The TONE3000 "search" only filters one page of trending or latest results, so the AI can't search the full 100K catalog yet. Next I'm checking the existing rule engine and Gemini adapter.
+
+[L6 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone && wc -l knowledge/engine/*.json src/engine/*.ts src/llm/*.ts src/contracts/*.ts 2>/dev/null; python3 -c "
+import jso]
+
+[L7 ASSISTANT]
+I'm going over the archetypes and rules, plus gemini.ts and the cab list in mighty-space.json, which feeds the Gemini prompt. Next I'll take a quick look at gemini.ts, the parse/solve heads, and one archetype sample.
+
+[L7 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone && python3 -c "
+import json
+a=json.load(open('knowledge/engine/archetypes.json'))
+print(json.dumps(a['archetypes'][:2]
+
+[L8 ASSISTANT]
+The stock amp targets in the existing rule engine don't exist on V5, so only part of the port can be reused: the effect parts, the reverb rules, and the vocabulary. Next I want to check whether TONE3000 offers a public API with search, so I'm looking at its docs.
+
+The existing TypeScript rule engine targets stock NUX models that V5 removed, so only its effects vocabulary carries over. I'm checking whether TONE3000 has a server-side search the docs leave out.
+
+[L10 ASSISTANT]
+I've got to correct my earlier assumption: TONE3000 does expose a /tones/search endpoint that accepts filters for makes, tags, sizes, and architecture, though it's heavily rate-limited. I'll grep the page for those filter options and for any mention of "lite."
+
+TONE3000 does have a server-side `/tones/search` endpoint with makes, tags, sizes and architecture filters, though it's heavily rate-limited. I'm pulling the size and architecture details next, since those decide which captures will run on the amp.
+
+[L11 ASSISTANT]
+I'm checking the NAM 0.7.0 A2 docs on whether the slimmable container comes in multiple sizes, since our amp needs the A2-Lite strict signature with 1871 weights. I'll read the relevant line ranges and the Tone object for makes and tags, and also see whether there's an IR format.
+
+The amp's 20 user IR slots (35–54) and its IR transfer protocol could carry downloaded IRs, which would suit acoustic tones. But V5 saves reject any cab above 34, so user IRs can't be saved as NS on V5. I'll note that limit.
+
+[L12 ASSISTANT]
+I'm working out which TONE3000 model size matches our strict 1871-weight A2-Lite signature, and I'm not sure yet. My guess is that A2 slimmable containers embed lite submodels, and our doc says exactly one submodel has to match, so the captures from their service probably ship that way.
+
+I'm now considering the capture-service side: a compatibility check really needs the download, so I'd measure the compatibility rate and filter to architecture 2 first. Separately, acoustic IRs from TONE3000 can't be saved to V5 slots, which is a gap. There's also no audio feedback over BLE, but the phone mic could record the amp output and I could compare its long-term spectrum against a reference to match EQ.
+
+Now I'm turning to John Mayer's "Stop This Train" and what gear it actually used. The record is a mic'd acoustic, fingerstyle and fairly dry with some room or plate reverb, so the Dumble ODS from the prompt doesn't fit; that's an electric-tone choice. For an acoustic target the key pieces are the body IR, EQ, compression and reverb, and the input guitar matters a lot too.
+
+Now I'm checking which parts of the Fishman Loudbox Mini NAM capture and the acoustic body IRs (BIRD, G-J15, M-D45) fit the user's EJ-200CE piezo signal. I'm weighing whether to bypass the NAM stage, use a body IR to tame piezo quack, then add compression, EQ, and a low-mix plate or room reverb.
+
+I'm dropping the FX A/B idea since Stop This Train doesn't use modulation, though a light chorus might suit some acoustic tones. I also want to check the user's instruments profile to see which guitars they have.
+
+TONE3000 tones carry structured makes and tags, and models carry size and architecture, so gear-targeted search is possible. Whether an A2 model truly matches the A2-Lite signature only shows after download, so I'm checking your instrument profile first.
+
+[L12 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone && python3 -c "
+import json
+d=json.load(open('knowledge/engine/instruments.json'))
+for i in d['instruments']:
+    pri]
+
+[L13 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone && python3 -c "
+import json
+d=json.load(open('knowledge/engine/instruments.json'))['instruments']
+for k,v in d.items(]
+
+[L14 ASSISTANT]
+The user has an EJ-200CE piezo acoustic, and the acoustic archetype relies on stock amps that the V5 doesn't have, so on the V5 the NAM block would either be bypassed or swapped for a Fishman Loudbox capture. Bypassing it is fine on the V5 since that just skips the node. Now I'm looking at the LLM choice, since the existing PWA keeps a Gemini API key in localStorage, which is a security concern for a
+
+I'm weighing a cloud model behind a small proxy so the Gemini key stays off the device. Gemini Flash with Search grounding looks like the practical pick, since it handles function calling and gives cited gear research, though I still need to confirm that grounding and function calling can run in the same request.
+
+I'm settling on a two-phase design so the grounded research call and the function-calling plan call never have to share a request: one search-grounded pass returns cited gear hypotheses, and a separate tool-calling pass builds the plan. I'll keep the model behind an interface so it can be swapped by config, and the LLM will output a semantic ToneSpec that a deterministic Dart compiler validates into presets.
+
+I'm deciding whether the ~100-unit abstract parameters can be tied to real physical values for the stock effects, which matters because the AI can't request something like a 2.1 s reverb decay if it only sees 0–100 scales. The plan is to measure each effect's knob-to-physical mapping, possibly using the existing firmware emulator and delay tables, and build a calibration table so the model's ToneSpec can be translated accurately.
+
+I'm noting that the NAM model can be auditioned in RAM through the COMMIT reload without touching a slot, since only the NS persist step overwrites one of the seven slots, though recall would replace it with the stored model.
+
+I'm checking which effects are actually on the V5 before accepting the user's premise that something is missing: the spring reverb is already there, and the stock set covers far more than they assumed, roughly 45 algorithms across compressors, drives, modulation, delays, reverbs, EQs, cabs and FX slots. That means a truly missing effect should be rare for common tones, and the real gaps are narrower, like pitch.
+
+I'm going through which stock effects the V5 lacks, and the list is shorter than it might seem: no shift harmonizer beyond the FX Pitch, no dedicated wah (only auto-wah through FX or Plan A), no octave fuzz since Mono Octave can't be saved, and no reverse delay, granular, ring mod, bitcrusher, or swell pedal. Rotary, U-Vibe, and Shimmer are present, so those don't count as gaps. Beyond effects, I'm noting limits on the V5 itself: user IR saving doesn't exist (cab slots stop at 34), there's no second NAM slot, and each node type appears once except the dual FX A/B, with only one reverb and one delay.
+
+I'm settling on a substitute-and-disclose approach for the gaps: suggest the closest stock effect and say so openly, while logging demand for missing effects to inform the firmware roadmap. Pushing a firmware update from inside the app isn't an option, since that path runs through DFU and the desktop updater, and the boot-flag erase is something I must never send.
+
+I'm deciding that firmware can't be changed automatically: flashing over BLE would need a new protocol and risks bricking the device, so any code install would have to wait for user confirmation and signed packages. For missing NAM captures, I'm looking at matching the closest amp family through a lineage graph and falling back to tags and descriptions when the make isn't listed, since a new capture would need reamping the real device.
+
+I'm ruling out training a NAM capture without the physical amp, since reamping the real device is the only proper route. Tone transfer from a recorded song is ill-posed, parametric modeling or blending captures in weight space don't hold up, and cloning a plugin's output raises licensing problems. So for now the practical answer is a nearby capture with EQ matching, and TONE3000's capture service still needs the actual device.
+
+Now I'm checking whether the realistic quality bar for a piezo-based "Stop This Train" tone is even reachable, and the honest answer looks like a mic'd-studio feel via an acoustic body IR, EQ, compression, and a room or plate reverb, not a true capture. On top of that, the BLE upload path for NAM models is still unresolved, so the AI's loading step may only work over USB for now.
+
+I'm weighing how realistic the quality targets are: an acoustic-body or electric tone through these captures and EQ would land in the right neighbourhood, but not match the reference recording. I'd rather give rough qualitative tiers than invent precise percentages.
+
+I'm working through how the model's knowledge of gear can go wrong: well-known tones are well documented, but obscure songs invite guessing, so the answer needs grounding, citations, and a confidence level. I also need to keep in mind that a recording's sound comes from more than the gear, since mixing, mic choice, and EQ all shape it. For learning over time, I'm considering storing the prompt, the gear guess, the ToneSpec, and whatever the user finally saved, since the gap between those is the useful signal, and possibly carrying forward per-user preference offsets.
+
+Next I'm working on how to refine the tone through the conversation: simple modifiers like "a bit warmer" can go through a fixed vocabulary map first, and the model only steps in for ambiguous requests. Parameter changes mute the audio for about 200 ms, so I'd batch adjustments into one update, and smooth tweaks should go through the faster CC path.
+
+I'm noting that the NAM block's CPU cost has to be checked against the meter reading, since going past roughly 90% of the budget means rolling back the heaviest block, and a hard fault would silence the output. Stock effect costs aren't documented, so I'd need to measure them before I can plan a budget. For the North Star feedback loop, I'm thinking about capturing the phone mic, comparing its spectrum to a reference spectrum from a stem-separated clip, and turning the difference into EQ adjustments.
+
+I'm noting that the USB audio record path could give a clean digital feedback signal from the amp's processed output, which would be a better reference than the phone mic, though that still needs a test on a phone. For the TONE3000 side, the auto-search would require user OAuth and has a rate limit of 100 requests per minute.
+
+I'm settling on a plan to find captures for the amp make: resolving the canonical make name first, then running a filtered search with a small budget of requests per query. I'm also considering a curated local index of known-good captures, checked for compatibility and level-matched, since loudness varies widely between captures and each one needs normalizing.
+
+I'm settling on the LLM side by going with a current Gemini Flash-tier model behind a server-side proxy, with a Claude Sonnet-tier model as the fallback.
+
+I'm noting that the LLM choice should go through the app's own lightweight proxy, so Gemini's built-in Google Search grounding can supply citations for gear research. I'm also flagging that the vision doc's on-device Gemini idea conflicts with the North Star, since on-device Gemini Nano is Android-only and weak at tool calling and web lookup, so an offline rule-engine fallback would still be needed. Finally, the plugin system's claim of about one second for 4 KB over BLE and its "sandboxed" label for native ARM Thumb code both look worth checking.
+
+I'm now weighing the risk that a bytecode VM could be too slow for audio-rate DSP at this block size, so I'm considering a parametric graph of native primitives instead.
+
+I'm treating the plugin idea as effects described as data, built from a fixed set of native DSP primitives, so a downloaded effect is a graph of those primitives rather than executable code. That avoids the sandboxing risk and keeps the audio running at native speed, and I can check the graph's CPU cost against the primitive cost table before it's ever uploaded.
+
+I'm settling on a design for the plugin system: effects would be data describing a graph of fixed native DSP primitives, rather than executable code. That sidesteps the sandboxing worry and keeps processing at native speed. The open items to verify are the stock effect CPU costs, the parameter-to-unit mappings, and the BLE multi-packet behaviour.
+
+I'm laying out the timeline as a dependency chain: flashing the device and running the BLE hardware tests come first, then the V1 app tasks, then the NAM library pipeline, and the AI component last.
+
+I'm sizing the effort now: roughly 35–50 agent-hours for the AI layer (schema, compiler, tool layer, LLM proxy, UX, recipe store, evals, and calibration), with the North Star firmware and audio feedback loop taking months on top of that.
+
+Now I'm checking whether the Plan A firmware is actually ready, since the handoff says r22 is built and verified, with Tremolo, Phaser, and AutoWah included, and I want to confirm the FX A/B slots map to the right chain positions.
+
+I'm checking the Stop This Train details against what I know: the track is from Continuum, and the acoustic fingerstyle sound is usually tied to a Martin OM-style guitar, with Mayer's OMJM signature as the common association. I'm not fully sure of that, and it was recorded with microphones rather than an amp, so the research phase will need citations before I treat it as fact.
+
+I'm checking whether a search can actually find a Dumble ODS, which it can since it's a popular amp with seeded captures. But for Stop This Train that's the wrong target, because the sound is acoustic with no amp, so the research step has to classify the signal path first (electric amp, acoustic mic, acoustic DI, or modeler). I'm also keeping in mind that the NAM block costs roughly 50–60 of the 150-tick budget, leaving about 90, while the stock effects' CPU costs are unmeasured and will need to be recorded in the manifest. And since the AI can't hear the result, the amp shouldn't be changed while the user is playing loudly.
+
+I'm noting that a slot-management policy would keep the AI's audition models in a scratch area, and only on "Keep" would it ask which slot to overwrite, offering the least-recently-used one first. Applying a change costs a brief mute, and a NAM swap mutes audio during the upload, so the phone has to keep its own copy of the slot bytes to restore later. I'm also seeing that IR captures above slot 34 can't be saved on the V5, so V1 shouldn't download TONE3000 IRs, and raising that cab limit would be a small firmware change I'd need to flag.
+
+I'm weighing how to lay out the answer: a short TL;DR, then the corrections to the brief, then the V1 viability section with the worked example and the gaps that still need filling in.
+
+Now I'm laying out the rest of the answer as five parts: the V1 viability and its gaps, how missing pieces get handled, the V1 architecture and its tools, the remaining distance to the North Star, and a final ordered build list.
+
+Now I'm laying out the tool layer for V1: read-only lookups first, starting with the live amp state, capability manifest, local library search, and TONE3000 search filtered by make and gear.
+
+I'm settling on the LLM's role: it only proposes a ToneSpec through propose_tone, and the app compiles and validates that proposal, then reports back any unavailable blocks, clamped values, or CPU cost. Every write to the amp, whether auditioning a model, applying the settings, or saving to a slot, is executed by the app only after the user taps Apply, so the model never touches the hardware directly.
+
+Now I'm writing out the ToneSpec schema, a semantic structure covering signal path type, the NAM amp target with its controls, the block settings, processing order, the two effect slots, and a list of anything unavailable.
+
+I'm laying out the ToneSpec compiler next: it maps the proposal to ops, checks the stock effect caps and parameter ranges, keeps CCs 29 and 30 off-limits, and estimates CPU cost before anything is sent, then I'll work out what goes into the prompt context.
+
+I'm working out the refinement loop next: simple modifiers like "warmer" or "more grit" get translated into small, deterministic nudges first, ideally on controls that don't cause a mute.
+
+Now I'm sketching the Dart side: a ToneSpec model, a CapabilityManifest, and a ToneCompiler that turns a spec into ops and diagnostics, all driven by an agent with states from researching through to saved. I'll keep the code minimal, and I also want to note the firmware claims and the effects-store idea, which needs a VM that doesn't exist yet. The in-app BANKCODE update path is missing entirely.
+
+The remaining piece is the binding constraint: code space. BANKCODE has only about 504 bytes of headroom on r22, so selective updates won't help much, and that pushes toward effects-as-data with a fixed primitive set. Timeline-wise, I'm keeping the estimate honest and moving on to the final build list.
+
+[L14 ASSISTANT FINAL_SUMMARY]
+AI tone matching can work today as a "right neighbourhood" tone designer. It can't produce a true match, and it can't run end to end until the V1 app and the NAM upload path work on real hardware.
+- The brief undercounts what's available: the stock compressor, drive, modulation, delay, reverb (Spring included) and EQ blocks still run on V5, alongside FX A/B and Plan A. TONE3000 also has a server-side search with make and tag filters that our own docs missed.
+- For missing pieces: substitute the closest available block, tell the user, and log the demand to shape the firmware roadmap. The AI should never install firmware or code on its own.
+- V1 architecture: a cloud LLM behind a small proxy, in two steps (a web-grounded gear research call, then a planning call). It outputs a semantic tone spec, and a deterministic Dart compiler is the only thing that ever writes to the amp. New NAM captures are auditioned in RAM before the user picks a slot to save them to.
+- North Star: build downloadable effects as data (graphs of built-in DSP blocks), not native code, and use USB or mic audio to measure the result. That's roughly 3–6 months part-time after V1.
+
+[L15 ASSISTANT]
+# AI tone generation for Space Tones: architecture decision
+
+**Bottom line:** AI tone matching can work with today's firmware as a "right neighbourhood" tone designer, not as a faithful copy of a recording. The bigger blocker isn't AI. Nothing runs end to end on hardware yet: the app has never been installed, and uploading a NAM capture over BLE depends on two untested hardware questions (U1 and U2 in the platform reference).
+
+The recommended design has four parts:
+- **Model:** a cloud LLM behind a small proxy.
+- **Two steps:** a web-grounded gear research call, then a planning call.
+- **Safety boundary:** the LLM outputs a semantic tone spec, and a deterministic Dart compiler is the only code that writes to the amp.
+- **Missing pieces:** substitute the closest available block, tell the user, and log the demand. The AI never installs code.
+
+## 0. Corrections to the brief that change the design
+
+1. **Far more effects are available than the brief assumes.** The six stock effect blocks still run on V5. That gives the AI about 50 algorithms, not 7:
+   - Compressor: 3 models.
+   - Drive: 13 models (Touch Wah excluded on V5).
+   - Modulation: 13 models (Mono Octave excluded).
+   - Delay: 5 models (Phi Delay excluded).
+   - Reverb: 6 models, including **Spring** (index 4), Plate and Shimmer.
+   - EQ: 6-band, 10-band and High/Low Cut.
+   - Noise gate.
+   - 34 cabinet IRs, including three acoustic body IRs: G-HBIRD, G-J15 and M-D45.
+   - FX A/B: 7 modes. Plan A adds Tremolo, Phaser and AutoWah.
+   
+   The spring reverb scenario in the brief isn't actually a gap.
+2. **TONE3000 does have server-side search.** Our `TONE3000-API.md` says it doesn't, and `tone3000_client.dart` only filters one page of trending/latest results on the phone. The public API has `/api/v1/tones/search` with `query`, `makes`, `tags`, `gears`, `sizes`, `architecture` and `sort`. It also has `/makes?query=` and `/tags?query=`. The limits: search is "heavily rate-limited" (100 requests/minute overall, less for search), every call needs a signed-in user, and results come 25 per page.
+3. **Stock amp models are gone on V5.** The existing TypeScript rule engine (`knowledge/engine/archetypes.json`) chooses `amp.twin-reverb`, `amp.optima-air` and so on, which no longer exist. Only its effects, vocabulary, instrument and rule knowledge carries over.
+4. **"Stop This Train" isn't an amp tone.** It's a fingerstyle acoustic recorded with microphones (an OM-style Martin is the usual association, and the research step must cite it). The right answer for that song is "no amp". A Dumble ODS is the wrong target. This is why the first thing the AI must do is classify the signal path (amp, mic'd acoustic, acoustic DI), not search for an amp.
+
+## 1. Can it work meaningfully today?
+
+**Yes, as a tone designer working within the amp's real catalog.** Expected quality depends on the kind of tone:
+
+| Tone type | Example | Realistic result | What limits it |
+|---|---|---|---|
+| Famous electric amp tone, capture exists | Mayer "Gravity" (Dumble/Two-Rock) | Recognisably the same family; a player would say "that's the vibe" | Guitar, pickups, the album mix, and playing |
+| Acoustic recording, user has a piezo acoustic | "Stop This Train" on the EJ-200CE | "Nice mic'd-ish acoustic"; clearly not the record | Piezo vs microphone, and Yamaha jumbo vs Martin OM |
+| Electric guitar asked to sound acoustic | Strat → "Stop This Train" | Poor | Physics: no body resonance to recover |
+| Obscure song | Deep cuts | Unreliable | LLM gear knowledge invents details; needs grounding plus a confidence score |
+
+**How the "Stop This Train" plan would look today** (user plays the EJ-200CE with a piezo pickup, per `instruments.json`):
+
+| Block | Setting |
+|---|---|
+| NAM | Bypass the amp node (CC 3 bit 6), or use the seeded Fishman Loudbox capture |
+| Cab | M-D45 or G-J15 body IR, to tame piezo "quack" |
+| Compressor | Studio Comp, gentle |
+| EQ | 10-band: cut around 200–400 Hz, small lift around 5–8 kHz |
+| Reverb | Room or Plate, low mix |
+| Modulation | None |
+
+FX A/B and Plan A effects have no role in this tone.
+
+**What the AI gets from training data plus web search:** the well-documented gear for famous artists, the signal-path type, rough settings, and a confidence level. It doesn't get the studio microphone, mix EQ or the player's hands.
+
+**Can TONE3000 search find a Dumble ODS?** Yes for popular amps. The search plan is:
+1. Resolve the canonical make name with `/makes?query=dumble`.
+2. Search with `makes=` + `gears=amp_amp-cab` + `architecture=2` + `sort=downloads-all-time`.
+
+Two catches:
+- **Compatibility:** our amp only accepts the strict A2-Lite signature (exactly 1,871 weights, §4.1). Whether a given A2 model passes is only known after downloading it, so results need a phone-side cache of "validated compatible" model IDs. What fraction of A2 models pass is unknown and must be measured.
+- **Loudness:** captures vary by roughly ±11 dB (see the r5/r8 level work). Every new capture needs automatic levelling, using the `.nam` loudness metadata and then p[84] or NAM output.
+
+**Which current effects matter for acoustic tones:** Compressor, EQ (10-band or cut), Room/Plate/Hall reverb, a light chorus (CE-2) for '90s acoustic sounds, and the three acoustic body IRs. Tremolo, Phaser, AutoWah, Flanger and Pitch are rarely useful for acoustic.
+
+**How it sets parameters:** most stock parameters are abstract 0–100 knobs, and their mapping to real units (ms, seconds, dB) is only medium confidence. The exceptions are known: EQ (50 = 0 dB), master level (0.24 dB/step), NAM controls, and delay time (via `src/engine/delay.ts`). An LLM saying "Plate decay 2.1 s" can't be honoured until we **calibrate the stock knobs in the existing firmware emulator**. That is a high-value, low-risk task.
+
+**What's missing today, in order of impact:**
+
+| Gap | Impact | What closes it |
+|---|---|---|
+| App never installed; NG write builder omits nonce/CRC; BLE stack not wired | Nothing can be applied | V1 app tasks T1–T12 (25–32 agent-hours) |
+| BLE multi-packet SysEx and the 65-byte reply (U1/U2) untested | NAM loading over BLE may be USB-only | One hardware test session |
+| Knob → unit calibration for stock effects | AI dials blind on reverb, comp and modulation | Emulator sweep (6–10 h) |
+| Per-block CPU cost unknown on V5 | Risk of the fault latch at ≥150 ticks, which silences the amp | Measure with NP 12–18 and NP 8 per block |
+| TONE3000 IRs can't be saved (V5 rejects cab > 34) | No downloadable acoustic body IRs | Small firmware change: raise the cab limit to 54 and reuse the stock IR upload (0x50–0x55) |
+| No audio feedback | AI can't check itself | North Star item (below) |
+
+## 2. Handling missing pieces: substitute and disclose, plus a demand log
+
+**Decision:** combine option 1 (suggest the closest alternative) with option 3 (record a request) as a background signal. Options 2 and 4 are rejected for V1.
+
+**Missing effect.** The compiler only accepts blocks listed in the amp's capability manifest. When the LLM wants something that isn't there:
+1. It must name the closest substitute, from a curated "nearest neighbour" table rather than the LLM's own invention. For example: "Leslie with ramp" becomes Rotary; "Klon" becomes RC Boost or Morning Drive at low gain.
+2. The plan card shows a grey "Not on your amp" line saying what was wanted, what was used instead, and why.
+3. The app logs `{wanted, substitute, prompt_hash}` (opt-in). That ranked list becomes the firmware roadmap.
+
+**Why not the other two options:**
+- **Effects store (option 2):** the downloadable effects runtime isn't built.
+- **AI-triggered firmware update (option 4):** there is no in-app flash path. Firmware updates go through the DFU bootloader with the desktop NUX updater, and the updater-entry SysEx is on the never-send list (§7 #8). BANKCODE also has only 504 bytes of headroom in r22, so a "selective BANKCODE update" has no room to land in. **An AI should never change firmware or install code without the user**; the risk is a silent or bricked amp.
+
+**Missing NAM capture.**
+1. **Closest match:** use an amp-lineage table (for example Dumble ODS → Two-Rock, Fuchs ODS, Ceriatone OTS, Bludotone, the "D-style" tag), then a tag match (clean / edge / crunch), then the NAM tone controls plus EQ to close the gap. The user sees: "No validated Dumble ODS capture fits your amp; using Two-Rock Classic Reverb (closest lineage)."
+2. **Community flag:** a "Request this capture" link to TONE3000 is a cheap add.
+3. **AI-generated NAM: no.** A capture is a model trained on audio recorded through the real device, so without the device there's nothing to train on. Blending WaveNet weights between two captures isn't meaningful. Pulling a tone out of a finished song is ill-posed (unknown guitar, mic and mix). Training on a plugin's output raises licensing problems. A nearby capture plus EQ matching gets most of the benefit.
+
+## 3. V1 architecture
+
+### 3.1 Model choice
+
+**Use a cloud LLM through a thin proxy we own** (for example a Cloudflare Worker that holds the API key, rate-limits, and logs anonymously). Default to the current Gemini Flash tier. The deciding feature is Google Search grounding with citations for the gear-research step; it's also cheap and matches the existing `src/llm/gemini.ts` adapter. Put the model behind an interface so it can be switched to a Claude Sonnet-tier model if function-calling reliability turns out to be better.
+
+- **Not on-device.** This departs from the North Star's "on-device Gemini" wording. Gemini Nano is Android-only, has no web access, and isn't reliable at tool calling.
+- **Offline fallback:** the ported deterministic rule engine.
+- **Never ship the API key in the app.** The current PWA keeps it in `localStorage`.
+
+### 3.2 Two LLM calls, with the app doing everything else
+
+1. **Research call** (search-grounded, no tools). Input: the prompt plus the user's rig. Output: a `GearBrief`:
+
+   ```json
+   {
+     "signalPath": "acoustic_mic",
+     "instrument": "...",
+     "amp": null,
+     "effects": ["..."],
+     "character": ["dry", "intimate", "bright-ish"],
+     "confidence": 0.0,
+     "citations": ["..."]
+   }
+   ```
+
+   It's cached per song, so a repeat request costs nothing.
+
+2. **Capture lookup** (app code, no LLM). For electric amp paths: resolve makes, search TONE3000, and cross-check against the phone library, the 7 amp slots and the compatible-ID cache. Return the top 5 candidates with their compatibility status.
+
+3. **Planning call** (function calling, no grounding). Input: the context below. Output: a `ToneSpec` through `propose_tone`. The app compiles it and returns diagnostics: what was clamped, what's unavailable, and the CPU estimate. The LLM gets **one repair turn**, then the plan is shown to the user.
+
+### 3.3 Context given to the planning call (about 4–6k tokens)
+
+- **Capability manifest**, generated from firmware detection: every block, model, parameter (name, range, unit if calibrated, does-it-mute flag), CPU cost, FX A/B modes and Plan A algorithms. When firmware adds effects, only the manifest grows; prompts and code paths stay the same.
+- **Rig profile:** guitar and pickup (from `instruments.json`), plus speaker or headphones.
+- **Amp state:** the 7 slot names and models, the current preset in semantic form, and the current CPU ticks.
+- **Phone NAM library** and the capture candidates from step 2.
+- **Digest of rules** from `knowledge/engine/rules.json` and the archetype knowledge, with stock-amp references removed.
+- **The 3 nearest accepted "recipes"** from the user's history or the shared recipe store (retrieval, not fine-tuning).
+
+### 3.4 Tools
+
+The LLM proposes; it never writes to the amp. Writes happen when the user taps buttons.
+
+| Tool | Called by | Effect |
+|---|---|---|
+| `get_capabilities`, `get_amp_state` | LLM (usually pre-filled in context) | Read only |
+| `search_captures(makes, tags, gears, query)` | LLM, at most 2 calls | Phone library first, then the TONE3000 search budget |
+| `propose_tone(ToneSpec)` | LLM | Compile and validate; returns diagnostics, no device I/O |
+| `audition_capture(model_id)` | App, on user tap | Download → A2-Lite check → NL upload → `NA 01` re-arm → auto-level. Loads to **RAM only** (§4.3: COMMIT loads the model immediately, nothing persists) |
+| `apply_plan(ops)` | App | Batched CC / NG / NF / chain-order (0x0D) writes |
+| `save_to_slot(slot)` | App, after explicit confirmation | NS op2 (overwrites the slot; there's no delete and no model read-back, so the phone keeps the slot bytes) |
+
+### 3.5 The compiler: the safety boundary, in Dart
+
+- Enforces `valid_effects` limits: drive ≤ 13, modulation ≤ 13, delay ≤ 5, cab ≤ 34, parameters ≤ 100.
+- Enforces NAM control ranges: 96/24/24/24/100/96.
+- Never emits CC 29/30, chain-order writes with anything other than 9 IDs, or the 0x0B write / 0x75 30 save.
+- Keeps FX A and FX B at different chain positions.
+- Attaches the model CRC (from NP 5) to NG and NF writes.
+- **Batches every change into one transaction.** Changing bytes 1–98 (other than 27–35 and 84) mutes the amp for 200 ms (§3.3). One batch means one mute instead of ten.
+- Rejects a plan whose estimated CPU exceeds 135 ticks. After applying, it reads NP 8 and rolls back if the measured value is too high.
+
+### 3.6 User experience
+
+1. The user types or dictates a request in the AI sheet.
+2. About 3–8 s later a **plan card** appears:
+   - The signal-path badge ("Acoustic, mic'd — no amp").
+   - A chain preview.
+   - Each block with a one-line reason.
+   - A confidence score with citations.
+   - Grey "Not on your amp → using X" lines.
+   - Capture choice, with a download size and estimate ("downloads 5–15 s").
+3. **Apply:**
+   - If the needed capture is already loaded, the change is instant.
+   - Otherwise the app runs an audition: progress bar, amp muted during upload, then re-armed and levelled.
+4. **Refine** with chips ("warmer", "more grit", "less reverb", "brighter") or free text.
+   - Chips map deterministically through `vocabulary.json`, preferring controls that don't mute: NAM bass/mid/treble/gain (p[27..32]) and master level (p[84]).
+   - The LLM is only called for phrases with no mapping.
+5. **Keep:** the user picks which of the 7 slots to replace (the least recently used is suggested). The app saves with NS op2.
+6. **Rate it** with 👍/👎 plus an optional "closer to…" note.
+
+### 3.7 Getting smarter over time
+
+- **Per-user taste offsets:** the difference between what the AI applied and what the user finally saved. For example, "always cuts treble 2 dB" becomes a prior applied to future plans.
+- **Recipe store** (opt-in, server side): `{normalized song/artist, GearBrief, final ToneSpec, capture IDs, rig kind, rating}`. Recipes feed back as retrieval examples. When several users land on similar specs for the same song, it becomes a curated recipe.
+- **Demand log:** missing effects and missing captures, feeding the firmware roadmap.
+- **Eval suite:** 40 well-known tones checked in CI. Each case asserts the expected signal path, the capture family, and that every block is legal.
+
+### 3.8 App code sketch (Riverpod)
+
+```dart
+sealed class ToneAgentState {}
+class Researching extends ToneAgentState {}
+class PlanReady extends ToneAgentState { PlanReady(this.plan); final CompiledPlan plan; }
+class Applying extends ToneAgentState { Applying(this.step, this.progress); final String step; final double progress; }
+class Auditioning extends ToneAgentState { Auditioning(this.plan); final CompiledPlan plan; }
+
+class ToneSpec {                       // LLM output, semantic units only
+  final SignalPath path;               // electricAmp | acousticMic | acousticDi
+  final NamChoice? nam;                // modelId + gainDb/bassDb/midDb/trebleDb/outDb, or bypass
+  final List<BlockSpec> blocks;        // node, model key, params (0..100 or unit values)
+  final List<FxSpec> fx;               // FX A/B and Plan A slot algorithms
+  final List<Substitution> unavailable;
+  final double confidence;
+  final List<String> citations;
+}
+
+class ToneCompiler {
+  ToneCompiler(this.caps, this.calibration, this.costs);
+  final CapabilityManifest caps; final KnobCalibration calibration; final CpuCostTable costs;
+
+  CompileResult compile(ToneSpec spec, PresetBytes live) {
+    // copy live 128 B -> edit specific bytes -> validFx() -> diff -> one batched OpList
+    // diagnostics: clamped, unavailable, cpuTicksEstimate
+  }
+}
+
+class ToneAgent extends AsyncNotifier<ToneAgentState> {
+  Future<void> request(String prompt) async {
+    state = AsyncData(Researching());
+    final brief = await ref.read(llmProvider).research(prompt, ref.read(rigProvider));
+    final candidates = await ref.read(captureSearchProvider).find(brief);
+    var result = await _plan(brief, candidates);
+    if (result.hasErrors) result = await _plan(brief, candidates, repair: result.diagnostics);
+    state = AsyncData(PlanReady(result.plan));
+  }
+  Future<void> apply() async { /* audition capture if needed, then device.applyBatch(ops); verify NP 8 */ }
+  Future<void> keep(int slot) async { /* NS op2 with crc32 of live bytes re-read via 0C */ }
+}
+```
+
+## 4. From V1 to the North Star
+
+| Capability | What enables it | Recommendation |
+|---|---|---|
+| Downloadable effects | A runtime for loadable effects | **Make effects data, not code.** Build native block-level primitives into firmware once: biquad, delay line, allpass, LFO, envelope follower, waveshaper, mixer. A downloadable "effect" is then a small graph of those primitives. Overhead is per 8-sample block, not per sample, so it runs at native speed. CPU cost can be checked before upload. There's no code-execution risk, and it avoids the BANKCODE space limit. Delay memory comes from idle stock arenas or the 16 MB SDRAM. This replaces both the "native ARM code blob" store and an arithmetic-level bytecode VM, which would be too slow with about 90 ticks of headroom. |
+| A 20+ effect library | The primitive-graph engine plus a curated store | The AI chooses from the store; it can draft graphs, but only curated ones ship |
+| Fine parameter tuning | Calibrated units plus parametric EQ (type 5) | The AI works in Hz, dB and seconds; the compiler maps to bytes |
+| Iterative refinement | Already in V1 | Same chips plus LLM; add A/B "this or that" variants |
+| **Checking the result** | An audio feedback path | Best: the amp's USB record output (clean digital; works on Mac, untested on phones). Fallback: the phone mic with a room-correction step. Compare against a reference: the user's clip with the guitar isolated server-side. The difference drives the EQ, reusing the planned IR-prep "residual → EQ suggestion" DSP. |
+| AI loads anything automatically | Signed packages plus user confirmation | Automatic for NAM captures and data-only effects; **never** automatic for firmware |
+
+**Honest timeline (part-time, agent-assisted):**
+
+| Stage | Contents | Estimate |
+|---|---|---|
+| Prerequisites | Flash r22, install the app, run the U1/U2 hardware test, finish V1 tasks T1–T12, finish the V2 NAM library | ~40–50 agent-hours plus hardware debugging |
+| AI V1 | Manifest, compiler, proxy, two-step pipeline, UX, recipes, eval suite, knob calibration | ~35–50 agent-hours |
+| North Star | Primitive-graph firmware engine (firmware-grade, emulator-verified), store backend, audio feedback loop | ~3–6 months |
+
+## 5. What to build first
+
+1. **Get the base working on hardware:** finish V1 tasks T1–T12 with a compliant NG write builder, run the U1/U2 BLE test, then finish the NAM download → validate → upload → level → save pipeline. Without this, no AI output can reach the amp.
+2. **Capability manifest plus the `ToneSpec` compiler.** These are valuable even without AI: presets, sharing and undo all benefit.
+3. **Calibrate the stock knobs in the emulator** and **measure per-block CPU cost** on the amp.
+4. **Rewrite the TONE3000 search** to use the real `/tones/search` + `/makes` endpoints, plus the compatible-ID cache and automatic levelling. Also email TONE3000 support about production rate limits.
+5. **AI V1:** the research + planning pipeline, plan card, audition, refine chips and "Keep to slot". Launch with acoustic and clean/edge electric tones, where the current catalog is strongest.
+6. **Cheap firmware win:** allow user IRs 35–54 to be saved on V5. TONE3000 acoustic body IRs would improve piezo tones more than any new effect.
+7. **Only after the demand log shows real gaps:** start the primitive-graph effects engine.
+
+I'm now drafting the final answer.
+

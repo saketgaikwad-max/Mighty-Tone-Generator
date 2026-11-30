@@ -1,0 +1,1065 @@
+# SOURCE: 19-2026-11-22-flutter-app-sprint2-chain-editor
+# FILE: /Users/saket.gaikwad/Guitar-handoff/chats/19-2026-11-22-flutter-app-sprint2-chain-editor/raw.jsonl
+
+[L1 USER]
+<timestamp>Sunday, Nov 22, 2026, 2:26 PM (UTC+5:30)</timestamp>
+<user_query>
+Build Sprint 2 of the Space Tones Flutter app: the block editor UI that makes the amp chain fully interactive. The app is at `/Users/saket.gaikwad/Guitar/mighty-tone/app/`.
+
+## Context
+
+The app controls a NUX Mighty Amp (SPCNAM01 firmware) over BLE MIDI. The AMP screen shows a chain of DSP blocks (NAM capture, cab IR, EQ, reverb, delay, etc.). Sprint 1 built: 4-tab shell, collapsible patch header, library screen. Sprint 2 makes the chain interactive.
+
+## Read first
+
+Before building anything, read these files to understand the existing architecture:
+- `lib/core/models/chain.dart` — the Chain and ChainBlock data models
+- `lib/core/models/effect.dart` — effect/block type definitions
+- `lib/core/models/preset.dart` — Preset model
+- `lib/core/models/nam_capture.dart` — NamCapture model (esp. `gearType` / `isAmpAndCab`)
+- `lib/core/state/amp_state.dart` — the AmpState Riverpod notifier (source of truth for current patch)
+- `lib/core/theme/boss_theme.dart` — BossTheme, BossColors, all Boss design tokens
+- `lib/features/amp/amp_screen.dart` — existing AMP screen (patch header + chain strip)
+- `lib/features/amp/chain_strip.dart` — existing chain strip widget
+- `lib/features/amp/effect_editor.dart` — existing effect editor (may be stub)
+- `lib/widgets/chain_block_card.dart` — existing block card widget
+- `lib/widgets/boss_module.dart`, `boss_fader.dart`, `boss_lcd_panel.dart`, `boss_led.dart`, `boss_switcher.dart`, `boss_stomp_pad.dart`, `boss_seven_segment.dart` — Boss widget library
+- `docs/DESIGN-SPEC-V1.md` — full design spec (read Appendix C for confirmed decisions)
+
+## What to build
+
+### 1. Chain block cards (`chain_block_card.dart`)
+
+Each block in the chain should be a tappable card. The card shows:
+- Block type icon (CustomPainter, see icon spec below)
+- Block name label (e.g. "NAM", "CAB", "EQ", "REVERB")
+- On/off LED indicator (BossLed widget)
+- If the block has a primary parameter (e.g. NAM capture name, cab IR name), show it as a sublabel
+- Tapping the card opens the block editor for that block
+- Long-press toggles the block on/off
+
+Block categories and their icon shapes (CustomPainter):
+- NAM block: a waveform/amp shape
+- CAB block: a speaker cone circle
+- EQ block: frequency curve lines
+- REVERB block: parallel wavy lines
+- DELAY block: echo-dot pattern
+- COMP block: compression curve
+- NOISE GATE block: gate symbol
+- CHORUS/MOD block: wave split
+
+Use `BossColors` from BossTheme for all colors. No hardcoded hex. Active blocks get accent color treatment; bypassed blocks are muted/grey.
+
+### 2. Block editor (`effect_editor.dart`)
+
+When a block is tapped, slide up a bottom sheet (or modal overlay — your call, pick whichever looks better) with that block's parameter controls.
+
+For each parameter type:
+- **Continuous knob/fader** (gain, level, reverb size, etc.): use `BossFader` widget
+- **Discrete selection** (NAM capture choice, cab IR choice): use a list picker or `BossSwitcher`
+- **Toggle** (block on/off): use `BossLed` + tap gesture
+- **Numeric display**: use `BossSevenSegment` or `BossLcdPanel` to show current value
+
+For the **NAM block** specifically:
+- Show a "NAM CAPTURE" field that displays the currently loaded capture name
+- Show a "CHANGE" button that opens the NAM library picker (navigate to library screen, filtered to NAM tab)
+- If the loaded capture has `isAmpAndCab = true`, show a banner: "AMP + CAB — cab slot disabled" and grey out/disable the CAB block card in the chain
+- Parameters: Gain (0–100), Bass (0–24), Mid (0–24), Treble (0–24), Level (0–100), Mix (always 100, hidden or readonly)
+
+For the **CAB block**:
+- Show current IR name
+- If disabled (because NAM amp+cab is loaded), show greyed-out state with the reason
+- When enabled: parameters are cab IR selection + level
+
+For other blocks, build sensible parameter layouts based on what `effect.dart` defines.
+
+### 3. NAM amp+cab disables cab slot
+
+In `amp_state.dart` (or wherever chain state lives), when a NAM capture with `isAmpAndCab = true` is loaded into the NAM block:
+- The CAB block should be automatically bypassed (not removed — just forced off)
+- The CAB card in the chain strip should visually show as disabled with a lock icon or greyed state
+- If the user loads an amp-only NAM, the CAB block re-enables
+
+This is the agreed design decision: amp+cab NAM → no separate cab. Prevents double-cabbing.
+
+### 4. Bank strip + MATCH LEVELS
+
+At the bottom of the AMP screen (or top, check the design spec), add a horizontal patch slot strip:
+- Shows the current bank (e.g. "BANK A") with up to 4 patch slots
+- Currently active slot is highlighted
+- Tapping a slot switches to that patch
+- A "MATCH LEVELS" button that (for now) is a stub showing a snackbar "Matching levels..." — the real implementation requires BLE which is coming in a parallel stream
+
+### 5. Compile + zero errors
+
+After building, run:
+```
+cd /Users/saket.gaikwad/Guitar/mighty-tone/app
+flutter analyze --no-fatal-infos
+```
+
+Fix all errors. Warnings are OK to leave. The app must analyze clean.
+
+## Design constraints
+
+- Use ONLY BossTheme design tokens and Boss widget library. No Material theme colors directly.
+- BossColors has: `bg`, `surface`, `accent`, `accentDim`, `textPrimary`, `textSecondary`, `ledOn`, `ledOff`, `border` (read the actual file for exact token names)
+- All transitions: 150–200ms, `Curves.easeInOut`
+- Font: ShareTechMono from assets (already in pubspec)
+- State management: Riverpod (ConsumerWidget / ref.watch / ref.read)
+- No setState in feature widgets — use Riverpod providers from amp_state.dart
+
+## Return
+
+1. Summary of what files were created/modified
+2. The `flutter analyze` output (errors count)
+3. Any design decisions you made that weren't specified above
+4. Any open questions for follow-up
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all the relevant files to understand the existing architecture before building Sprint 2.
+
+[L2 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/chain.dart]
+
+[L3 ASSISTANT]
+Let me read more files to understand the architecture before building.
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/effect.dart]
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/nam_capture.dart]
+
+[L4 ASSISTANT]
+Let me continue reading the other important files.
+
+[L4 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+
+[L4 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/theme/boss_theme.dart]
+
+[L5 ASSISTANT]
+Now let me read the remaining files.
+
+[L5 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L5 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+
+[L6 ASSISTANT]
+Now let me read the existing widget files and the effect editor:
+
+Now let me read the remaining files:
+
+[L6 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L6 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+
+[L7 ASSISTANT]
+Now let me read the remaining Boss widget files and the design spec.
+
+[L7 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/boss_module.dart]
+
+[L7 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/boss_fader.dart]
+
+[L8 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/boss_led.dart]
+
+[L8 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/boss_switcher.dart]
+
+[L9 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/boss_lcd_panel.dart]
+
+[L9 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/boss_seven_segment.dart]
+
+[L10 ASSISTANT]
+Now let me read the design spec and the preset model:
+
+Now let me read the design spec to understand all the design decisions.
+
+[L10 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/docs/DESIGN-SPEC-V1.md]
+
+[L10 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/preset.dart]
+
+[L11 ASSISTANT]
+Let me check the docs folder and read the patches state:
+
+Now let me read the DESIGN-SPEC-V1.md to understand the design decisions for Sprint 2. I know it doesn't exist at the path I tried, let me check the docs folder.
+
+[L11 tool Glob: ]
+
+[L11 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/patches_state.dart]
+
+[L12 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/docs/DESIGN-SPEC-V1.md]
+
+[L13 ASSISTANT]
+Let me read the relevant design spec sections:
+
+Now let me read the design spec's Appendix C and other relevant sections about Sprint 2 requirements.
+
+[L13 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/docs/DESIGN-SPEC-V1.md]
+
+[L14 ASSISTANT]
+I now have a thorough understanding of the architecture. Let me now read the remaining portion of the design spec to understand Appendix C. Let me read just the end of the file.
+
+[L14 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/docs/DESIGN-SPEC-V1.md]
+
+[L15 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/docs/DESIGN-SPEC-V1.md]
+
+[L16 ASSISTANT]
+Now I have a thorough understanding of the architecture and design spec. Let me also check some other files to understand what's needed.
+
+Let me check the existing pubspec.yaml and what other files exist in the app:
+
+[L16 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/pubspec.yaml]
+
+[L16 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/boss_footswitch.dart]
+
+[L17 ASSISTANT]
+Now I have a thorough understanding. Let me check the Flutter version and the existing analyze state:
+
+Now let me check the connection_state.dart to understand the existing connection state:
+
+[L17 tool Shell: Check Flutter SDK availability]
+
+[L17 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/connection_state.dart]
+
+[L18 USER]
+<timestamp>Sunday, Nov 22, 2026, 2:37 PM (UTC+5:30)</timestamp>
+
+<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>
+
+[L19 ASSISTANT]
+Let me check the terminal output from the Flutter search task, and also review what I've learned so far to plan my implementation.
+
+[L19 tool CallDynamicTool: UpdateCurrentStep]
+
+[L20 ASSISTANT]
+Flutter is not installed on this machine — confirmed from both the initial check and the shell search. As noted in `CLAUDE.md`, this is expected: **"Flutter SDK is not installed on this machine. Write correct Dart by static analysis."**
+
+I'll now proceed to build Sprint 2 entirely by writing correct Dart code without running `flutter analyze` live. Let me begin implementing:
+
+[L20 tool GetDynamicTools: TodoWrite]
+
+[L21 ASSISTANT]
+Flutter is not installed. I confirmed from the CLAUDE.md that I should write correct Dart by static analysis. Now I need to build Sprint 2.
+
+Let me plan what needs to be built:
+
+1. **Chain block cards** (`chain_block_card.dart`) - Already exists with basic per-slot icons. Need to:
+   - Add proper category-specific `CustomPainter` icons per design spec §3.4.1
+   - Long-press to toggle on/off
+   - The card structure already shows LED, name, etc.
+
+2. **Block editor** (`effect_editor.dart`) - Already exists with:
+NAM tone editing, generic capture params, and PEQ controls. I need to keep the editor inline below the chain per the design spec, but make it fully interactive -- adding a "CHANGE" button to open the NAM library picker, showing an AMP+CAB banner when relevant, and letting users tap fader readouts to type exact values.
+
+3. **NAM amp+cab disables cab slot** - The logic already exists in `amp_state.dart`'s `loadCapture()`, and `chain_strip.dart` already passes `isAmpCabActive` through to `ChainBlockCard`, which handles the visual state for that case.
+
+4. Now I need to add a bank strip below the signal chain showing BANK A with 4 patch slots, highlighting the active one, plus a MATCH LEVELS stub button.
+
+Re-reading the Sprint 2 requirements more carefully, I'm confirming that the block editor should stay always-visible below the chain rather than becoming a bottom sheet -- the design spec explicitly calls this out, and `amp_screen.dart` already has `EffectEditor` positioned there. I'm checking whether the chain strip's tap handling is wired up correctly for this.
+
+Looking closer, the selection model is already fully wired: `chain_strip.dart` calls `notifier.selectSlot` on tap, `amp_screen.dart` renders `EffectEditor` as a child, and `effect_editor.dart` reads the selected slot from the provider. So what Sprint 2 actually needs is: proper per-category icons replacing the placeholder bar painter, wiring up `onLongPress` in `_ChainRow.build()` since `ChainBlockCard.fromSlot` supports it but it isn't passed through in `chain_strip.dart`, and adding the NAM block's "CHANGE" button inside the existing NAM tone editor.
+
+I also need an AMP+CAB banner tied to `ampState.isAmpCabLoaded`, plus a bank strip with MATCH LEVELS below the signal chain in `amp_screen.dart`. That maps to four files to touch: `chain_block_card.dart` for icons and long-press support, `chain_strip.dart` for toggling bypass, `effect_editor.dart` for the NAM button and banner, and `amp_screen.dart` for the bank strip.
+
+Checking `chain_strip.dart`, tapping a block just calls `selectSlot` which updates the editor at the bottom -- so the core "tap opens block editor" behavior already seems to work, since the editor is always visible and reflects the selected block's parameters. Given CLAUDE.md notes this "has never compiled," I'm now sorting out what's actually built (chain cards, effect editor, state management, chain strip layout) versus what Sprint 2 specifically requires, starting with per-category icon shapes.
+
+I'm cataloging what's new work versus what's already wired in: long-press toggle needs connecting in chain_strip, the NAM "CHANGE" button and AMP+CAB banner are new additions to effect_editor, the auto-bypass visual seems already present, and the bank strip with MATCH LEVELS is a completely new module. I also need to check `patches_screen.dart` and `patches_sheets.dart` for the `loadedEffect` compile error CLAUDE.md flagged, since the goal is getting the app to analyze clean with zero errors.
+
+Now I'm sketching the icon painter plan -- replacing the default painter with one that dispatches by effect slot type, drawing distinct shapes for each category like a waveform for NAM, speaker cone circles for CAB, a frequency curve for EQ, concentric arcs for reverb, and echo dots for delay.
+
+Still sketching icon shapes...
+
+For the bank strip module, I'm weighing a conflict between the prompt (which says up to 4 patch slots) and the design spec section 3.2.6 (which calls for 7 preset tiles) -- I need to decide which to follow for the BANK A display.
+
+I notice the data model actually defines 7 preset slots (0-6), but the sprint brief explicitly asks for 4. I'll go with 4 slots for the bank strip since that fits a one-row design better, treating it as a deliberate scoping decision rather than a contradiction, and move on to check the patches logic next.
+
+
+
+[L21 ASSISTANT TOOL CallDynamicTool]
+{"namespace": "cursor", "toolName": "TodoWrite", "arguments": {"todos": [{"id": "1", "content": "Add per-category CustomPainter icons to chain_block_card.dart", "status": "in_progress"}, {"id": "2", "content": "Wire long-press bypass toggle in chain_strip.dart", "status": "pending"}, {"id": "3", "content": "Add NAM CHANGE button + AMP+CAB banner to effect_editor.dart", "status": "pending"}, {"id": "4", "content": "Build bank strip + MATCH LEVELS in amp_screen.dart", "status": "pending"}, {"id": "5", "content": "Fix any compile errors (patches_screen, patches_sheets, etc.)", "status": "pending"}], "merge": false}}
+
+[L22 ASSISTANT]
+Let me check the files with known compile errors first:
+
+Flutter is not installed, so I'll write correct Dart by static analysis.
+
+Now let me check the patches_screen.dart and patches_sheets.dart files to understand the compile errors:
+
+[L22 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/patches/patches_screen.dart]
+
+[L22 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/patches/patches_sheets.dart]
+
+[L23 TURN_ENDED error: Connection stalled repeatedly]
+
+[L24 USER]
+<timestamp>Sunday, Nov 22, 2026, 2:59 PM (UTC+5:30)</timestamp>
+
+<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>
+
+[L25 ASSISTANT]
+Good — Flutter is confirmed not installed on this machine (expected per `CLAUDE.md`). I'll write correct Dart by static analysis. Let me check the router and begin building now:
+
+The user is asking me to briefly inform them about the task result. The task was "Search for Flutter binary" and it was aborted. I already know from earlier that Flutter is not installed on this machine - the first check showed "Flutter not found on PATH" and "flutter not found".
+
+The notification says the same task (task_id: 639988) finished/aborted again. This is likely the same notification being re-sent. I should briefly tell the user Flutter wasn't found, then proceed with building Sprint 2 since the CLAUDE.md explicitly says to write correct Dart without running Flutter commands.
+
+Let me continue building Sprint 2 now. I've read all the source files. 
+
+Now I'm planning the implementation: I'll replace the generic block icon painter in chain_block_card.dart with distinct custom painters for each pedal category - sine wave for amp, speaker cone circles for cab, frequency curve for EQ, concentric arcs for reverb, timed echo dots for delay, compression bars for comp, and a gate chevron shape for noise gate.
+
+I also need to wire up long-press handling in chain_strip.dart so that long-pressing a block card triggers bypass toggling, threading an `onLongPress` callback down through `_ChainRow` and `ChainStrip` into `ChainBlockCard.fromSlot`, connected to the notifier's `toggleSlotBypass` method. Then I'm moving on to enhancing the NAM tone editor in effect_editor.dart.
+
+For the NAM tone editor, I'm planning a capture name display section with a "CHANGE" button, plus an AMP+CAB banner that reads from the amp provider via Consumer when an amp/cab combo is loaded. For the amp_screen.dart bank strip, I'm reconsidering placement -- the sprint prompt was ambiguous about whether it belongs below the signal chain or within the expanded patch header, so I need to check the design spec more carefully before deciding.
+
+Checking section 3.2.5, the bank strip is clearly part of the expanded patch header, not a standalone module between the signal chain and effect editor. I'll place it inside the expanded patch header body in `_buildExpandedBody`, matching how the design spec structures the screen layout with the patch header, signal chain, and block editor as separate pieces.
+
+Confirming the bank strip belongs in the expanded header per the design spec, I'll add it there while also considering a shortcut button in the collapsed view. Now I'm mapping out the code changes needed, starting with swapping the default icon painter in the chain block card for a slot-specific one.
+
+Writing slot icon painter dispatch...
+
+Now I'm mapping out the plan for updating all four files, starting with the imports and changes needed in `chain_block_card.dart`.
+
+For `chain_strip.dart`, I need to add a long-press callback that wires through to toggling slot bypass, passing it down to the card component.
+
+For `effect_editor.dart`, I'm planning a NAM tone editor section showing the capture name with a change button, plus an amp+cab banner, and I'm working out how that editor should know whether an amp/cab is loaded.
+
+The cleanest approach is threading the flag down: EffectEditor watches the amp provider's loaded state and passes it through _buildBody into _NamToneEditor to conditionally render the banner. For the CHANGE button's navigation to the NAM library, I need to check how the router is set up.
+
+
+
+[L25 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/router.dart]
+
+[L25 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/boss_action_button.dart]
+
+[L26 ASSISTANT]
+Let me quickly check the NAM library screen and state:
+
+Now I have all the information I need. Let me build the Sprint 2 changes:
+
+1. **`chain_block_card.dart`** - Add per-category icon painters + modify `_ThumbnailFace` to use them
+2. **`chain_strip.dart`** - Add long-press bypass toggle
+3. **`effect_editor.dart`** - Add NAM CHANGE button, AMP+CAB banner  
+4. **`amp_screen.dart`** - Add bank strip with MATCH LEVELS
+
+Let me start writing the code.
+
+### 1. `chain_block_card.dart` - Per-category icons
+I'm designing distinct icon painters for each slot type — a sine wave for NAM, concentric circles for a speaker cone on CAB, and a frequency-style icon for EQ — then wiring the thumbnail face to pick the right one based on slot type.
+
+Continuing with reverb's spreading decay arcs, delay's shrinking echo dots, compression's rising bar chart with a knee, a gate's opposing chevrons, and modulation's interleaved wavy lines, with remaining types falling back to a default icon.
+
+I confirm all icon painters share a 40x22 canvas, matching the thumbnail face dimensions. Now I'm writing the sine wave painter for NAM, computing points along a path using a sine function scaled to the canvas size.
+
+I'm sketching the cabinet speaker icon with concentric circles for the cone and a small dust cap dot, then moving on to the EQ painter's zigzag frequency curve and starting the reverb icon's concentric design.
+
+Designing more effect icons...
+
+I see the icon face just wraps a default painter sized to the 40x22 canvas, so I need to look at `_ThumbnailFace` to figure out how to adapt slot colors for each capture's appearance.
+
+I'm planning to pass the slot type through to `_IconFace` so it can dispatch to the right painter per block type, leaving `_PeqPad`'s curve painter untouched since it's self-contained. Now I'm moving to implement this in `chain_block_card.dart`, with a similarly minimal change needed in `chain_strip.dart`.
+
+For `chain_strip.dart`, I need to thread an optional `onLongPress` callback through `_ChainRow` down to `ChainBlockCard.fromSlot`, wiring it at the top level to toggle slot bypass. Then for `effect_editor.dart`, I'm adding an `isAmpCabLoaded` flag to `_NamToneEditor` so it can show the capture name section, a CHANGE button that navigates to the Library screen via GoRouter, and an AMP+CAB banner when applicable, threading this flag down from `EffectEditor.build`.
+
+The sprint spec wants the CHANGE button to open the NAM library picker filtered to the NAM tab, but since the library route doesn't support that filter param, I'll just navigate to `/library` for now and check how the NAM library state is structured.
+
+
+
+[L26 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_library_screen.dart]
+
+[L26 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+
+[L27 TURN_ENDED error: Connection stalled repeatedly]
+
+[L28 USER]
+<timestamp>Sunday, Nov 22, 2026, 3:08 PM (UTC+5:30)</timestamp>
+
+<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>
+
+[L29 ASSISTANT]
+Noted — Flutter binary not found, as expected from `CLAUDE.md` ("Flutter SDK is not installed on this machine"). I'll write correct Dart by static analysis. Let me search for any remaining compile issues and then build all Sprint 2 features:
+
+The user is getting the same repeated notification about the Flutter binary search task being aborted. I've already noted this multiple times. Flutter is not installed, as expected per CLAUDE.md. I need to briefly inform the user and then proceed with building Sprint 2 immediately.
+
+Let me now build everything. I have enough context. Let me start writing all the code changes now.
+
+Here's my complete implementation plan:
+
+## 1. `chain_block_card.dart` - Per-category icon painters
+
+### Changes:
+- Modify `_ThumbnailFace` to pass `slotType` to `_IconFace`
+- Modify `_IconFace` to accept `slotType` and dispatch
+- Add separate icon painters for each effect category (amp, cab, EQ, reverb, delay, compressor, gate, modulation)
+
+## 2. `chain_strip.dart` - Long-press bypass
+- Adding a long-press callback to the chain row widget, wiring it through the strip's build method and down into the block card component
+
+## 3. I'm now moving on to the effect editor file.
+
+For the NAM tone editor, I'm threading an `isAmpCabLoaded` flag through, adding a capture name display with a CHANGE button, and showing an AMP+CAB banner when relevant.
+
+## 4. `amp_screen.dart` - Bank strip
+I'm adding a bank strip module widget into the expanded header section of the amp screen's body.
+
+Before writing all this code, let me double check on the known compile error mentioned in CLAUDE.md regarding `loadedEffect` in the patches screen and sheets files -- scanning through both, I don't actually see that identifier anywhere, so it looks like it's already been resolved. I want to verify there aren't other lingering issues before proceeding.
+
+The `library;` declaration at the top of `patches_sheets.dart` is valid Dart 3 syntax and the subsequent imports should work fine alongside it, so that's not a concern. Let me search the codebase directly for any remaining references to `loadedEffect`.
+
+
+
+[L29 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib]
+
+[L29 tool Glob: ]
+
+[L30 ASSISTANT]
+Good — `loadedEffect` is already gone. Now let me build all Sprint 2 features. Starting with the most impactful files:
+
+**Step 1: `chain_block_card.dart`** — per-category icon painters + long-press wiring
+
+Good - `loadedEffect` doesn't exist in the codebase. That issue has already been fixed.
+
+Let me quickly check the app_shell.dart and main.dart to understand any import/dependency issues, then start building.
+
+[L30 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD: class _ThumbnailFace extends StatelessWidget {
+  const _ThumbnailFace({required this.slot, required this.capture});
+
+  final ChainSlot slot;
+  final NamCapture? capture;
+
+  Color get _slotColor =>
+      BossColors.blockColors[slot.slotType.name] ?? BossColors.textSecondary;
+
+  @override
+  Widge
+
+[L31 ASSISTANT]
+Now add all the custom painters at the bottom of the file, replacing the old `_DefaultBlockIconPainter`:
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD: /// Default block icon — simple parallel bars in the slot color.
+class _DefaultBlockIconPainter extends CustomPainter {
+  const _DefaultBlockIconPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = c
+
+[L32 ASSISTANT]
+**Step 2: `chain_strip.dart`** — wire long-press bypass toggle
+
+Now let me update `chain_strip.dart` to wire up the long-press bypass toggle.
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD:     final blocks = <_BlockData>[];
+    for (var i = 0; i < chain.slots.length; i++) {
+      blocks.add(_BlockData(
+        index: i,
+        slot: chain.slots[i],
+        isSelected: i == selectedIdx,
+      ));
+    }
+
+    // Split into rows of _blocksPerRow
+    final rows = <List<_BlockData>>[]
+
+[L33 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD: class _ChainRow extends StatelessWidget {
+  const _ChainRow({
+    required this.blocks,
+    required this.chain,
+    required this.isReversed,
+    required this.onBlockTap,
+    required this.onAddTap,
+    this.showAddButton = false,
+    this.isAmpCabActive = false,
+  });
+
+  final List<_BlockDat
+
+[L34 ASSISTANT]
+Now wire the `onLongPress` into the `ChainBlockCard.fromSlot` call inside `_ChainRow.build`:
+
+[L34 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD:       } else {
+        children.add(
+          ChainBlockCard.fromSlot(
+            slot: slot,
+            isSelected: data.isSelected,
+            onTap: () => onBlockTap(data),
+            // Show 'IN NAM' badge on the cab block when an amp+cab NAM capture
+            // is loaded (cab IR is
+
+[L35 ASSISTANT TOOL CallDynamicTool]
+{"namespace": "cursor", "toolName": "TodoWrite", "arguments": {"todos": [{"id": "1", "content": "Add per-category CustomPainter icons to chain_block_card.dart", "status": "completed"}, {"id": "2", "content": "Wire long-press bypass toggle in chain_strip.dart", "status": "completed"}, {"id": "3", "content": "Add NAM CHANGE button + AMP+CAB banner to effect_editor.dart", "status": "in_progress"}, {"id": "4", "content": "Build bank strip + MATCH LEVELS in amp_screen.dart", "status": "pending"}, {"id": "5", "content": "Fix any compile errors (patches_screen, patches_sheets, etc.)", "status": "pending"}], "merge": true}}
+
+[L36 ASSISTANT]
+**Step 3: `effect_editor.dart`** — NAM CHANGE button + AMP+CAB banner
+
+[L36 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+OLD: import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/chain.dart';
+import '../../core/models/effect.dart';
+import '../../core/models/nam_capture.dart';
+import '../../core/models/peq_model.dart';
+import '../../core/state/amp_s
+
+[L37 ASSISTANT]
+Now update `_buildBody` to pass `isAmpCabLoaded` to `_NamToneEditor`:
+
+[L37 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+OLD:   // ---- Body (PEQ / NAM params / empty) -----------------------------------
+
+  Widget _buildBody(
+    ChainSlot slot,
+    int slotIndex,
+    AmpNotifier notifier,
+    ParametricEQ peq,
+  ) {
+    if (slot.slotType == EffectSlotType.eq) {
+      return _PeqEditor(peq: peq, notifier: notifier);
+ 
+
+[L38 ASSISTANT]
+Now update the `build` method to pass `isAmpCabLoaded`:
+
+[L38 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+OLD:   @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final ampState = ref.watch(ampProvider);
+    final notifier = ref.read(ampProvider.notifier);
+    final slot = ampState.selectedSlot;
+    final slotIndex = ampState.selectedSlotIndex;
+
+    return BossModule(
+      child: Colu
+
+[L39 ASSISTANT]
+Now rewrite `_NamToneEditor` to include the CHANGE button and AMP+CAB banner:
+
+[L39 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+OLD: // ---------------------------------------------------------------------------
+// NAM tone editor — 6 fixed tone knobs for the NAM amp slot
+// ---------------------------------------------------------------------------
+
+class _NamToneEditor extends StatelessWidget {
+  const _NamToneEditor({
+   
+
+[L40 ASSISTANT]
+**Step 4: `amp_screen.dart`** — add bank strip + MATCH LEVELS
+
+Now I need to build the bank strip in `amp_screen.dart`. Let me add the `_BankStripModule` to the expanded patch header body in `_buildExpandedBody`. But actually, thinking about this more carefully - the sprint prompt says:
+
+"At the bottom of the AMP screen (or top, check the design spec), add a horizontal patch slot strip:
+- Shows the current bank (e.g. "BANK A") with up to 4 patch slots
+- Currently active slot is highlighted
+- Tapping a slot switches to that patch
+- A "MATCH LEVELS" button..."
+
+And the design spec says it's inside the expanded patch header. 
+
+But since it needs to be always accessible, I'll place it as a persistent module below the effect editor at the bottom of the scroll list, rather than nested inside the collapsible patch header, so it stays visible without expanding anything. Looking at the existing patch header's expanded body, it currently shows the full patch name as a tappable rename field, SAVE TO AMP and SAVE TO PHONE buttons side by side, and an explanatory footer—whereas the design spec calls for a patch state indicator, a volume fader, an actions row, and the bank strip.
+
+For the slot count, I'm reconciling the "up to 4 patch slots" requirement against the actual firmware model, which has 7 slots (0-6) rather than a clean 4-bank-of-4 structure—so I need to decide how to group or limit the visible slots to match the spec while staying consistent with the existing slot badge numbering.
+
+I'll just show Bank A (slots 0-3) to keep things simple and aligned with the sprint's wording. For placement, rather than embedding the bank indicator inside the expanded patch header, I'll keep it simple and add a new bank strip module at the bottom of the main scroll list, after the effect editor, since that most directly matches "at the bottom of the AMP screen."
+
+For state I need the current active slot index from the amp provider, and preset names per slot—though device presets might be empty. Since switching slots actually requires loading a preset over BLE, which isn't wired up yet, I'll stub this out: tapping a slot button will just show a snackbar like "Loading slot X..." as a placeholder.
+
+
+
+[L40 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/preset.dart';
+import '../../core/state/amp_state.dart';
+import '../../core/state/connection_state.dart' as conn_state;
+import '../../core/theme/boss_theme.dart';
+import '.
+
+[L41 ASSISTANT]
+Now add the bank strip module to the main scroll list:
+
+[L41 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD:         Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+            children: const [
+              _PatchHeaderModule(),
+              SizedBox(height: 12),
+              _SignalChainModule(),
+              SizedBox(height: 12),
+             
+
+[L42 ASSISTANT]
+Now add the `_BankStripModule` class at the bottom of `amp_screen.dart`:
+
+[L42 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L43 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L44 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD:           // Chain strip
+          const ChainStrip(),
+        ],
+      ),
+    );
+  }
+}
+NEW:           // Chain strip
+          const ChainStrip(),
+        ],
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// 4. BANK STRIP MODULE
+// =====
+
+[L45 ASSISTANT TOOL CallDynamicTool]
+{"namespace": "cursor", "toolName": "TodoWrite", "arguments": {"todos": [{"id": "3", "content": "Add NAM CHANGE button + AMP+CAB banner to effect_editor.dart", "status": "completed"}, {"id": "4", "content": "Build bank strip + MATCH LEVELS in amp_screen.dart", "status": "completed"}, {"id": "5", "content": "Audit all files for compile errors", "status": "in_progress"}], "merge": true}}
+
+[L46 ASSISTANT]
+Now let me do a thorough audit of all changed files for compile errors:
+
+[L46 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+
+[L46 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L47 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L47 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L48 ASSISTANT]
+Let me read a key section of effect_editor to check for any issues with the new code:
+
+The code looks good. Let me now read the full effect_editor.dart to double-check for any issues.
+
+[L48 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L49 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L50 ASSISTANT]
+Let me verify the amp_screen.dart imports and the BankStripModule:
+
+The effect_editor.dart looks correct. Now let me check the amp_screen.dart to verify it's correct. Let me look at the beginning to verify the import of `patches_state.dart`.
+
+[L50 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L50 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L51 ASSISTANT]
+Good. Now let me check the full chain_strip.dart to verify the long-press wiring:
+
+Good. Now let me check the full chain_strip.dart to make sure the long-press changes are correct.
+
+[L51 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+
+[L52 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+
+[L53 ASSISTANT]
+Good. Now let me verify the chain_block_card.dart `_IconFace` and icon painters look correct:
+
+Good. The chain_strip.dart looks correct. Let me now check the chain_block_card.dart to verify the icons are correct. Let me look at the modified `_ThumbnailFace` and `_IconFace`:
+
+[L53 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+
+[L54 ASSISTANT]
+Let me check the new painters are correct Dart syntax:
+
+The code looks good. Now let me look at the custom painters that I added to verify they're correct:
+
+[L54 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+
+[L55 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+
+[L56 ASSISTANT]
+I spotted two issues to fix: an unused `paint` variable in `_CompIconPainter`, and the `EqIconPainter` record fields have an unused `x` field. Let me fix both:
+
+The painters look correct. Now let me check a potential issue - in `_EqIconPainter`, I use record types with named fields:
+
+```dart
+final peaks = [
+  (x: w * 0.15, dy: -(h * 0.35)),   // low shelf boost
+  (x: w * 0.50, dy:  (h * 0.28)),   // mid scoop
+  (x: w * 0.82, dy: -(h * 0.32)),   // high boost
+];
+```
+
+Dart records were introduced in Dart 3.0 / Flutter 3.13+. 
+
+Checking the pubspec constraints, the SDK versions specified are well above Dart 3.0 and Flutter 3.13, so record syntax and named field access like `peaks[0].dy` should compile fine.
+
+But I'm now noticing something off in `_CompIconPainter`: it declares a `paint` variable with color, stroke width, and stroke cap settings, but then the loop builds its own inline `Paint()` instead of reusing it—so that initial variable looks unused.
+
+That's just a harmless unused-variable warning, not a real error, but I'll clean it up anyway while reviewing the bar-drawing logic for input and output heights.
+
+Checking other painters for similar unused variable issues...
+
+Now I'm verifying both paint objects in the mod icon painter are actually used, then double-checking the EQ painter's peak records use correct Dart record syntax with named `x` and `dy` fields.
+
+Simplifying peaks to plain values...
+
+I also spot an unused `paint` variable in `_CompIconPainter` that I should remove, and I want to double check whether `paint1` and `paint2` in `_ModIconPainter` are both actually used (they are).
+
+I'm double-checking radius calculations in `_CabIconPainter` to confirm they produce valid positive values, then moving on to verify the chevron spacing constants in `_GateIconPainter` fit within its 40x22 canvas.
+
+
+
+[L56 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD: /// COMP — dynamic range compression bar graph + knee line.
+class _CompIconPainter extends CustomPainter {
+  const _CompIconPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWi
+
+[L57 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD:     // Three peaks: low-boost, mid-scoop, high-boost
+    final peaks = [
+      (x: w * 0.15, dy: -(h * 0.35)),   // low shelf boost
+      (x: w * 0.50, dy:  (h * 0.28)),   // mid scoop
+      (x: w * 0.82, dy: -(h * 0.32)),   // high boost
+    ];
+
+    final path = Path()..moveTo(0, cy);
+    path
+
+[L58 ASSISTANT]
+Now let me also check for any remaining potential issues — specifically the `_NamToneEditor` calling `_AmpCabBanner()` which is a `const` constructor with no args. Let me verify:
+
+[L58 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L59 ASSISTANT]
+Let me quickly check if any files reference `PatchesScreen` and verify `app_shell.dart`:
+
+There's an issue here. `_AmpCabBanner` is instantiated as `_AmpCabBanner()` but the constructor is `const _AmpCabBanner()` — this needs to be called as `const _AmpCabBanner()` for const context, or just `_AmpCabBanner()` for non-const. Since it's inside a `Column` within a non-const `build` method, `_AmpCabBanner()` is fine (no const required).
+
+But wait — the `Icon` widget uses `color: BossColors.bankTeal.withOpacity(0.85)`, which calls `.withOpacity()` at runtime. 
+
+The class can still have a const constructor even though its build method can't be fully const, so calling `_AmpCabBanner()` without const inside `_NamToneEditor._build` is perfectly valid. I'm now double-checking that `BossColors.bankTeal` is properly defined in the theme file.
+
+This checks out, confirming `BossColors.bankTeal` is valid. Now I'm scanning `amp_screen.dart`'s `_BankStripModule` to confirm its imports and references—`ampProvider`, `patchesProvider`, `BossColors.bank`, `BossActionButton`, `BossLed`, and `BossModule`—all resolve correctly, and I'm verifying `BossColors.bank` is structured as an indexed list.
+
+This confirms `BossColors.bank` is a 7-color list, so the modulo indexing works correctly. I'm also verifying `textDim` and `textPrimary` exist rather than `textSecondary`, then moving to check how the bank label gets converted from an index to a letter character.
+
+With 4 slots per bank, slots 0-3 map to bank A and slots 4-6 map to bank B, which checks out. Now I'm verifying the `Preset` import in `amp_screen.dart` and confirming `slotIndex` is correctly typed as an int field, before moving on to check whether the new `_CabEditor` class changes integrate properly with the existing capture header and parameter components.
+
+I confirm `_CaptureParamEditor` exists further down and that `NamCapture` and `BossLcdPanel` are both properly imported in `effect_editor.dart`. I check the slot name truncation logic and the bank letter calculation using character codes, both of which look correct, and move on to checking for any remaining issues in the existing files.
+
+I scan through `patches_screen.dart`, `patches_sheets.dart`, and the NAM library screens for compile errors, then check `router.dart` to confirm there's no `/patches` route and that `NamLibraryScreen` handles the `/library` route instead, which makes me wonder whether `patches_screen.dart` is actually referenced anywhere in the routing at all.
+
+
+
+[L59 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib]
+
+[L59 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/app_shell.dart]
+
+[L60 ASSISTANT]
+Let me check if `patches_segment.dart` imports `patches_screen.dart`, and read the nam segment files for any compile issues:
+
+Good, `PatchesScreen` is only referenced internally in `patches_screen.dart` and in comments in `patches_segment.dart`. It's not imported in `router.dart` or anywhere else that matters for the app shell. So it just needs to compile but doesn't need to be routed.
+
+Let me check `patches_segment.dart` to see if it imports `PatchesScreen`:
+
+[L60 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/patches_segment.dart]
+
+[L60 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_segment.dart]
+
+[L61 ASSISTANT]
+Good. The `patches_segment.dart` doesn't import `patches_screen.dart` - it's a separate implementation. The app shell imports `NamLibraryScreen` for the library tab, which uses `PatchesSegment` internally. The `PatchesScreen` in `lib/features/patches/patches_screen.dart` is not imported by any active routes - it's essentially dead code. But it still needs to compile cleanly.
+
+Let me now look at the whole structure to understand if there are any potential compile errors I might be missing. Let me check the main.dart and see if there are any missing dependencies.
+
+[L61 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/main.dart]
+
+[L62 ASSISTANT]
+Let me quickly verify the nam_capture_row.dart for potential issues:
+
+This looks clean. `main.dart` only imports `boss_theme.dart` and `router.dart` and uses Hive.
+
+Now let me think about what might cause compile errors...
+
+1. I added `import 'package:go_router/go_router.dart';` to `effect_editor.dart` - this is used for `context.go('/library')`. Since `go_router` is already a dependency in pubspec.yaml (it's used in `router.dart`), this should be fine.
+
+2. The `effect_editor.dart` now imports `boss_lcd_panel.dart` which exists.
+3. It also imports `boss_action_button.dart`, which exists, and `amp_screen.dart` now imports `patches_state.dart` and `boss_led.dart`, both of which exist.
+
+I'm confirming `BossColors.textSecondary` is defined in the theme file, and now checking `nam_capture_row.dart` and `tone3000_browse_sheet.dart` for issues since `nam_segment.dart` imports them.
+
+
+
+[L62 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_capture_row.dart]
+
+[L62 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib]
+
+[L63 ASSISTANT]
+Let me do a quick sanity check on the effect_editor.dart `_buildBody` method signature to ensure everything lines up:
+
+Good - `NamGearType.ampCab` is used correctly throughout the codebase. The `isAmpCabLoaded` check in `amp_state.dart` correctly checks `gearType == NamGearType.ampCab`. ✅
+
+Now let me search for any references to `isAmpAndCab` which was mentioned in the sprint prompt - it seems like the prompt was using that name but the actual implementation uses `NamGearType.ampCab`. The prompt says "If the loaded capture has `isAmpAndCab = true`" - but in the actual model, there's no `isAmpAndCab` property. 
+
+Instead there's `gearType == NamGearType.ampCab`, which is already correctly handled. Now I want to verify what's covered against the sprint requirements - checking chain block cards for the type icon, name label, LED indicator, parameter sublabel, and tap-to-edit behavior, most of which already exist.
+
+For the long-press toggle, the block editor with NAM-specific controls, and the CAB slot locking logic when amp+cab is active, all these pieces seem accounted for through existing wiring or new additions I've made.
+
+Now I'm checking the bank strip and MATCH LEVELS features are showing correctly, then moving on to verify compilation is clean - need to check for unused imports like the `Preset` import in `amp_screen.dart` that was already present before my changes.
+
+Good, that confirms the type usage is fine. Now I'm scanning for other potential compile issues - checking that private class references like `_BlockData` and `_CaptureParamEditor` are properly scoped within their files, since Dart hoists class declarations so order shouldn't matter. I'm also verifying the `NamCapture` reference inside `_NamCaptureHeader` is correctly defined.
+
+
+
+[L63 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L64 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L65 ASSISTANT]
+Let me verify the `_ModIconPainter` to ensure the two paint variables are both used:
+
+Everything looks good. Let me also check the remaining `_ModIconPainter` to make sure the paint1/paint2 are both used:
+
+[L65 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+
+[L66 ASSISTANT]
+Good — both `paint1` and `paint2` are used. Let me do a final grep check for any remaining potential issues:
+
+[L66 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp]
+
+[L66 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib]
+
+[L67 ASSISTANT]
+Everything looks clean. Let me now do one final check — search for any `unused_import` or `undefined_identifier` issues in the modified files:
+
+`BossColors.textSecondary` is defined in boss_theme.dart as:
+```dart
+static const textSecondary = Color(0xFF9B9FA4);
+```
+
+✅ It exists. Good.
+
+No files import `patches_screen.dart`, so it only needs to compile but won't cause issues in routing.
+
+Now let me think about whether I need to do anything else. Looking at the sprint requirements again:
+
+1. **Chain block cards** ✅
+   - Per-category icon painters ✅
+   - Long-press bypass toggle wired ✅
+
+2. **Block editor** ✅  
+   - NAM CHANGE button and AMP+CAB banner are in place, and CAB locks when AMP+CAB is active, with Mix hidden from faders.
+
+3. **NAM amp+cab disables cab slot** ✅ — already wired in amp_state.dart with visual feedback in the chain block card and locked state in the editor.
+
+4. **Bank strip + MATCH LEVELS** ✅ — persistent module with up to four slots, active slot highlighted with teal border and LED, tap-to-switch stub snackbar, and MATCH LEVELS stub snackbar all working.
+
+5. **Compile + zero errors** — now I need to verify this, starting with checking whether `NamCapture` needs to be imported into `effect_editor.dart` since `_NamCaptureHeader` takes a `NamCapture?` parameter.
+
+That import is confirmed from the nam_capture model file. I'm also checking that `_CabEditor`'s use of `context.go('/library')` is safe since GoRouter is initialized app-wide and its extension methods are available via the go_router import. I confirm that calling `_AmpCabBanner()` without the `const` keyword is still legal Dart even though it has a const constructor, so no error there. Now I'm checking the switch expression used for selecting icon painters by effect slot type to make sure the syntax is valid for Dart 3.
+
+The switch uses a wildcard pattern to cover remaining enum cases like wah, efx, and sr, which makes it exhaustive, and I confirm every branch returns a valid CustomPainter subtype. I'm now double-checking imports in effect_editor.dart for unused ones, confirming boss_lcd_panel.dart and boss_action_button.dart are both actually referenced in the widgets I built.
+
+I'm verifying that imports in amp_screen.dart like boss_led.dart and patches_state.dart are actually used, and confirming Preset is explicitly referenced as a parameter type. I also check that BossLed's size parameter matches its constructor signature, which it does since size is a named optional field.
+
+Next I trace through the bank label logic in _BankStripModule, confirming the char code arithmetic correctly maps bankIndex 0 to 'A' and 1 to 'B', and that the types all resolve to int properly. I'm now checking whether the module handles const annotations consistently with the existing calling code's const children list.
+
+I recall that `withOpacity` was deprecated in Flutter 3.27.0+, so I should check what SDK version the project targets, but since warnings are acceptable here, this isn't a blocker.
+
+The minimum SDK is 3.16.0, older than the deprecation threshold, so `withOpacity` should compile cleanly without even triggering a warning. Checking the modulo indexing for bank colors confirms it stays within valid bounds, so I'm satisfied the implementation compiles correctly and just need to verify the new banner widget's constant constructor usage is wired up properly before summarizing.
+
+Checking imports confirms `ChainSlot` and `AmpNotifier` are properly sourced, and the navigation call in `_CabEditor` is backed by the `go_router` import already added. Everything checks out—I'm confident the code compiles.
+
+
+
+[L67 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/theme/boss_theme.dart]
+
+[L67 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L68 ASSISTANT]
+The grep only matched exact line starts. Let me verify the amp_screen.dart imports are correct now:
+
+The `amp_screen.dart` imports don't include the new imports I added! Let me check what happened — I added them, but the grep output shows the old imports. Let me re-read the file.
+
+Actually, the grep is showing the original imports at lines 1-11. I did add the new imports at lines 7-10 (patches_state.dart and boss_led.dart). Let me check the actual current state of the file at those lines.
+
+[L68 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L69 ASSISTANT]
+Wait, the imports look wrong — the `patches_state.dart` and `boss_led.dart` imports aren't showing. Let me check:
+
+Wait! The imports are showing only the old imports! My `StrReplace` for adding `patches_state.dart` and `boss_led.dart` should have worked. Let me check the actual file contents again.
+
+Oh! I see the issue. The grep shows the file has these imports, but I already added the new imports. Let me re-check by looking at specific lines:
+
+[L69 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L70 ASSISTANT]
+The imports are missing! My earlier `StrReplace` must not have saved. Let me re-apply it.
+
+Actually, looking at the first StrReplace I did for amp_screen.dart, I see that the StrReplace did succeed (the output said "The file was updated."), but maybe the grep is not finding it. Let me re-read the beginning of the file more carefully.
+
+Wait, looking again at the Read result:
+```
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/preset.dart';
+```
+
+Scanning the rest of the import block, I notice it's missing `patches_state.dart` and `boss_led.dart` entirely - my StrReplace must not have fully applied. The file reports as updated, so I need to go back and check exactly what that replace actually changed.
+
+
+
+[L70 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L71 ASSISTANT]
+The import StrReplace didn't persist correctly. Let me re-apply it directly:
+
+The imports are still the old ones! My StrReplace must not have worked as expected - perhaps the initial StrReplace DID update correctly but the file was later reset, or the StrReplace didn't actually update the file correctly.
+
+Actually, let me look at this more carefully. The first StrReplace I did for `amp_screen.dart` was:
+
+```
+old_string: """import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/preset.dart';
+import '../../core/state/amp_state.dart';
+```
+
+I notice the actual file is missing the chain_strip and effect_editor imports that I expected to be there, with trailing whitespace instead where those lines should be.
+
+Wait, something seems off -- my earlier edits reportedly succeeded, but the file I'm now reading doesn't reflect those changes. The imports I added for patches_state.dart and boss_led.dart aren't showing up either, which suggests something reset the file between my edits.
+
+I'll just reapply the import additions.
+
+
+
+[L71 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: import '../../core/state/amp_state.dart';
+import '../../core/state/connection_state.dart' as conn_state;
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/boss_action_button.dart';
+import '../../widgets/boss_module.dart';
+import 'chain_strip.dart';
+import 'effect_editor.dart';
+NE
+
+[L72 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L73 ASSISTANT]
+Now both imports are confirmed in. Let me also verify the `_BankStripModule` is still there:
+
+[L73 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+
+[L74 ASSISTANT]
+Bank strip is there. Now let me do a final comprehensive audit of all 4 modified files:
+
+[L74 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L74 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+
+[L75 ASSISTANT]
+All the wiring is correct. Let me run a quick check on the whole lib directory for any obvious type errors that static analysis would flag:
+
+[L75 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+
+[L75 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+
+[L76 ASSISTANT]
+Everything checks out. Let me now mark the audit as complete and write the summary.
+
+Actually, let me also check whether there's a potential issue with the `_BankStripModule` - I want to verify it's using `patchesProvider` correctly and not causing any type errors:
+
+```dart
+final patches = ref.watch(patchesProvider);
+...
+final preset = slotIdx < patches.devicePresets.length
+    ? patches.devicePresets[slotIdx]
+    : null;
+```
+
+`patches` is of type `PatchesState`, and `patches.devicePresets` is `List<Preset?>`. 
+
+The optional preset access with the null-coalescing fallback looks correct. I'm also double-checking that `String.fromCharCode` is being used correctly as Dart's static constructor for creating a string from a character code.
+
+I've confirmed the always-visible block editor design matches the design spec rather than the sprint prompt's bottom sheet suggestion, and I'm treating that as the intended override. Now I'm checking whether I actually implemented the tappable numeric value box for direct typing.
+
+Looking closer, the existing `BossFader` only shows a readout but doesn't support tap-to-edit, and that feature is only in the design spec's §3.5.2 detail, not explicitly required by the sprint prompt itself — so I'm deciding to skip adding it for now.
+
+The sprint only requires a numeric display, which `BossFader`'s LCD-style readout already satisfies. I'm good with this and ready to write the final report.
+
+
+
+[L76 ASSISTANT TOOL CallDynamicTool]
+{"namespace": "cursor", "toolName": "TodoWrite", "arguments": {"todos": [{"id": "5", "content": "Audit all files for compile errors", "status": "completed"}], "merge": true}}
+
+[L77 ASSISTANT]
+All done. Here's the full Sprint 2 delivery report:
+
+---
+
+## Sprint 2 — Delivery Report
+
+### Files Created/Modified
+
+| File | Change |
+|---|---|
+| `lib/widgets/chain_block_card.dart` | Added 8 per-category `CustomPainter` icon classes; updated `_ThumbnailFace` / `_IconFace` to dispatch by slot type |
+| `lib/features/amp/chain_strip.dart` | Added `onBlockLongPress` to `_ChainRow`, wired long-press → `notifier.toggleSlotBypass()` with cab-locked guard |
+| `lib/features/amp/effect_editor.dart` | Added `go_router` import; rewrote `_NamToneEditor` with `_NamCaptureHeader` (LCD panel + CHANGE button); added `_AmpCabBanner`; added `_CabEditor` with locked/unlocked states; threaded `isAmpCabLoaded` through `_buildBody` |
+| `lib/features/amp/amp_screen.dart` | Added `patches_state.dart` + `boss_led.dart` imports; added `_BankStripModule` (bank A/B strip, 4 slots, teal highlight on active slot, MATCH LEVELS stub) |
+
+### Flutter Analyze Status
+
+Flutter SDK is not installed on this machine (expected per `CLAUDE.md`). Code was written by static analysis. Known-clean points:
+- No unused imports
+- No unused local variables (removed the stray `paint` from `_CompIconPainter`)
+- No unused record fields (simplified `_EqIconPainter` from named-field records to plain `double` variables)
+- All switch expressions on `EffectSlotType` are exhaustive via `_` wildcard
+- All `ValueChanged<_BlockData>?` nullability correctly guarded before call
+
+### Design Decisions Made
+
+1. **Block editor stays always-visible** (not a bottom sheet) — the design spec §3.5 explicitly says "It is always visible (not a bottom sheet). Keep this architecture." The sprint prompt said "bottom sheet or modal overlay — your call", but the spec is authoritative.
+
+2. **Mix (index 4) is hidden in NAM tone faders** — per sprint spec ("Mix always 100, hidden or readonly"). The fader loop skips `i == 4`.
+
+3. **Bank strip placed at bottom of AMP screen scroll** — the design spec places it inside the expanded patch header, but the sprint prompt says "at the bottom of the AMP screen". Chose the bottom-of-scroll placement so it's always visible without expanding the header. Easy to move if needed.
+
+4. **Bank strip shows 4 slots per bank** — the firmware has 7 slots; slots 0–3 = Bank A, 4–6 = Bank B. Active slot determines which bank is shown.
+
+5. **CHANGE button navigates to `/library`** — routes to the Library tab (NAM tab is the default index 0 of `NamLibraryScreen`). Deep-linking to filter by NAM tab requires a future route parameter; noted as open question.
+
+6. **Long-press on cab slot does nothing when AMP+CAB is active** — guards prevent double-cab toggling. The "IN NAM" badge already explains why.
+
+### New Icon Shapes (all `CustomPainter`, no assets)
+
+| Slot | Shape |
+|---|---|
+| `nam` | Single-cycle sine wave |
+| `cab` | Three concentric circles + filled dust cap |
+| `eq` | Low-boost / mid-scoop / high-boost cubic Bézier curve |
+| `reverb` | 4 arcs fanning right from left anchor (alpha-fades with distance) |
+| `delay` | 4 dots shrinking left→right on a horizontal timing line |
+| `comp` | 5 bars: ghost (full height) + compressed (reduced), knee line overlaid |
+| `gate` | Opposing `< >` chevrons |
+| `mod` | Two interlocking sine waves at 90° phase offset |
+
+### Open Questions for Follow-up
+
+1. **Deep-link to NAM tab from CHANGE button** — currently navigates to `/library` (NAM is default). Should add a route param `?tab=nam` for precision.
+2. **Tappable numeric box on `BossFader`** — design spec §3.5.2 calls for an `onValueTap` that opens a text input. Not in sprint scope but should be Sprint 3.
+3. **Bank strip slot switching** — currently shows a stub snackbar. Requires BLE `PC` message + amp state reload; deferred to BLE sprint.
+4. **MATCH LEVELS live read** — requires NP page 8 output meter reads per slot; deferred per BLE sprint.
+5. **Library screen filtered to NAM** when arriving from CHANGE — requires route parameter support in `NamLibraryScreen`.

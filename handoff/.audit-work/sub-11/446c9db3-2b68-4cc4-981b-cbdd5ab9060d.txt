@@ -1,0 +1,674 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 446c9db3-2b68-4cc4-981b-cbdd5ab9060d.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/446c9db3-2b68-4cc4-981b-cbdd5ab9060d.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 10:17 AM (UTC+5:30)</timestamp>
+<user_query>
+Deep technical feasibility analysis: can the NUX Mighty Space (SPCNAM01 firmware) support a truly dynamic signal chain where the user can start with an empty chain and add any number of blocks of any type, in any order?
+
+This is a research/analysis task only. No code to write.
+
+## Context
+
+The current firmware has a fixed 11-node chain baked into the stock NUX audio engine. SPCNAM01 V5 patches node 3 (AMP/NAM) with custom NAM inference. The user's north star vision:
+
+1. Start with an empty chain (no blocks)
+2. Add any effect block in any position
+3. Have multiple instances of the same effect (e.g., two chorus blocks)
+4. Rearrange blocks freely in signal order
+5. Remove blocks
+6. No hard limit on block count (within CPU/RAM reason)
+
+## Read these files first
+
+- `mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp` — the main audio engine. Understand: how are nodes called? is it a function pointer table? is it a loop? how does chain ordering work?
+- `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — §3 (chain architecture), §1.6 (CC dispatch), §1.7 (SysEx protocol)
+- `mighty-tone/firmware/v5/src/target/link/` — any other relevant .cpp or .hpp files that show the audio callback and dispatch tables
+
+## Questions to answer
+
+### 1. How rigid is the current chain architecture?
+
+- Is the 11-node chain implemented as a fixed sequence of function calls, or is it data-driven (e.g., a function pointer array)?
+- If function pointer array: how hard is it to make it dynamic (resize, reorder)?
+- If fixed sequence: what would it cost to replace it?
+- Does the existing `0x0D` module-link SysEx already support arbitrary chain ordering, or only ordering within the fixed 11 slots?
+
+### 2. What would a dynamic chain require?
+
+To support "empty chain + add any block":
+
+**Option A: Dynamic dispatch table** — keep the 11-slot architecture but make the dispatch generic (any algorithm can go in any slot, not type-bound). This is NOT truly dynamic (still 11 max) but gives most of the user experience benefit.
+
+**Option B: Custom audio engine** — replace the NUX audio callback with a custom implementation that maintains an array of effect units, can resize 0–N, calls them in sequence. The NUX engine is bypassed entirely.
+
+**Option C: Hybrid** — keep the NUX engine for effects we don't touch, intercept with BANKCODE to add extra units before/after the chain.
+
+For each option:
+- What specifically changes in the firmware source?
+- Memory impact (SRAM, flash)
+- Protocol changes (new CC/SysEx messages needed for block add/remove)
+- NUX app coexistence: does the NUX stock app still work alongside this?
+- Effort estimate (days of firmware work)
+- Risk level
+
+### 3. CPU constraints for N blocks
+
+If we support up to N blocks:
+- NAM uses 30-40% of M7 cycles
+- Each DaisySP effect: estimate 2-15% depending on complexity
+- What is the practical maximum number of active blocks before audio glitches?
+- Is there a CPU governor / watchdog that kicks in?
+
+### 4. Memory constraints
+
+- How much SRAM is available for per-block state/buffers?
+- Current allocation: NAM working set = 74.5 KB. Delay lines, reverb buffers, etc. add more.
+- Is there SDRAM available? (The firmware docs mention SDRAM probing in V3 plans)
+- Practical maximum given memory: how many effects can be live simultaneously?
+
+### 5. Protocol: how would "add/remove block" work?
+
+- Currently there's no SysEx command for adding/removing nodes dynamically
+- What new N-family commands would be needed? (e.g., `NX` for chain edit?)
+- Backward compatibility with preset format (currently 128 bytes, only describes 11 fixed slots)
+- New preset format requirements
+
+### 6. Feasibility verdict
+
+Score each option on:
+- **Effort**: Low (days) / Medium (weeks) / High (months)
+- **Fidelity to north star vision**: Partial / Good / Full
+- **NUX app coexistence**: Yes / Degraded / Broken
+- **Risk**: Low / Medium / High
+
+## Return
+
+1. Chain architecture description (rigid vs data-driven, from source reading)
+2. Option A/B/C feasibility table (effort, fidelity, coexistence, risk)
+3. Practical N-block limits (CPU + RAM bounds)
+4. Protocol changes needed for dynamic chain
+5. Recommended path: which option to pursue and in what order
+6. Honest effort estimate: what does V3 (6 months) realistically get the user?
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the relevant files to understand the firmware architecture before providing my analysis.
+
+[L3 ASSISTANT]
+Let me read the key files in parallel to get a comprehensive picture.
+
+[L4 ASSISTANT]
+Excellent! Now I have a very detailed picture of the firmware. Let me read the remaining key files to complete my analysis.
+
+[L5 ASSISTANT]
+Now let me read a few more files to get the full memory picture:
+
+Now I have a very comprehensive picture of the system. Let me also read the `link_firmware.cpp` to understand the full architecture and then the `preset_runtime.cpp` to understand memory layout.
+
+[L6 ASSISTANT]
+Now I have everything I need. Let me compile the full analysis:
+
+Now I have a comprehensive view of the firmware architecture. Let me compile all the evidence into a thorough technical analysis. Let me also check the linker script to understand memory layout.
+
+[L7 ASSISTANT]
+Now I have a comprehensive picture. Let me analyze everything systematically:
+
+## 1. Chain Architecture
+
+The chain is **partially data-driven but structurally constrained to 11 slots**.
+
+From the sources:
+
+### Stock dispatcher (NUX firmware, `0xda00`)
+The stock dispatcher at `0xda00` runs a simple loop:
+- `for i in 0..10: node = p[0x59+i]; table[node].fn(...)`
+- It's a 12-byte callback table at `0x20000520 + id * 12`
+- The callback table is indexed by node id (0..10)
+V5 replaces this with its own dispatcher that reads bypass bits, chain order, and FX config from the preset, then calls a compile step to build a Plan with a node list and fade steps, still capped at 11 nodes. The compile function validates preset and FX bytes before assembling that plan, checking bounds on FX slot indices and bypass flags.
+
+Looking at the loop logic, it walks through 11 positions, inserting FX A or B at their designated slots and filling the rest with the 9 stock node IDs pulled from the preset, then verifies it got exactly 9 stock nodes and a seen-mask matching 0x3fe. So nodes 0 (WAH) and 10 (SR) are hardcoded endpoints, only the 9 middle slots are reorderable, and FX A/B get absolute position bytes letting them sit anywhere in the 11-slot chain -- meaning the chain's flexibility is more constrained than it first appears.
+
+This confirms it's really just a data-driven arrangement of a fixed 11-node palette, with hard constraints: a strict 11-slot cap everywhere in the code, WAH always first and SR always last, 9 permutable middle nodes with no duplicates allowed (enforced by the seen bitmask), the option to bypass but never remove nodes, and only two FX insert slots despite seven possible effect types. Now I want to check what the 0x0D SysEx command actually writes to confirm this model against the reference documentation.
+
+Checking the CPU budget numbers too - the fault threshold sits at 150 GPT ticks per 8-sample block out of a 166.7 µs window, with NAM A2-Lite eating roughly 30-40% of that budget and current usage running around 50-60 ticks per the reference doc.
+
+So after NAM there's maybe 100-117 ticks left, and estimating DaisySP effect costs (simple ones at 2-5 ticks, moderate ones like chorus/flanger at 5-15, pitch effects running heavier at 15-30 due to the sample-scanning loop, delay/reverb at 5-15), the full set of seven effects from fx_blocks.cpp likely consumes 35-70 ticks, leaving roughly 40-80 ticks of headroom for custom additions.
+
+Practically that means with NAM active I could probably fit 5-8 simple effects or 2-4 complex ones before things start glitching, though this is unverified without real hardware testing -- the current V5 build with FX A+B already stacks about 2 DaisySP effects atop NAM. I'm also checking whether there's a CPU watchdog, and I find `mpp_probe_audio` monitoring tick counts against a 150-tick threshold and flagging faults if timing or a status register check fails.
+
+That watchdog isn't a governor so much as a panic stop -- it silences the amp entirely if any processing block exceeds 150 ticks, so the app needs to poll the fault and timer_max counters to catch overruns before they happen.
+
+Now I'm turning to memory constraints, looking at the linker script's SRAM layout and the reference docs, which point to only about 644 bytes of free SRAM remaining for any new mod work -- a tight budget once I account for the LinkStatus struct and the NAM model's own memory footprint.
+
+Tallying the other consumers: the scratch buffers, packet/response/wire arrays, the preset runtime's record/scratch/model_slot buffers at 8KB each, plus headers and saved_fx arrays, and the FX engine's delay lines which alone eat over 16KB. I'm rechecking the linker's STATE region size against where it starts in RAM to make sure my free-space estimate is accurate.
+
+I'm trying to figure out the chip's actual memory layout by tracing DMA buffer and preset mirror addresses to confirm whether this is the iMXRT1062 with its 512KB DTCM/ITCM split, so I can pin down how much headroom actually remains.
+
+The custom STATE at 0x202e4020 likely sits in the iMXRT1062's OCRAM region, with the fx_blocks bss limited to about 179KB and roughly 644 bytes free remaining according to the reference doc. I'm now trying to estimate how the A2Lite model's weights and internal buffers factor into that budget.
+
+Tallying up the major consumers — the model weights, load scratch, record/scratch/model_slot buffers in preset_runtime, headers, and the FX engine's delay lines — I'm getting a total around 135-145 KB used, leaving perhaps 35-45 KB free rather than the documented 644 bytes, which suggests either my size estimates are off or there's additional allocation I haven't accounted for yet.
+
+But the reference doc is authoritative: only 644 B of SRAM is actually free, confirming the budget is far tighter than my math suggests. The doc also notes a second NAM instance needs ~84 KB, which would require SDRAM via SEMC at 0x80000000 (seemingly present per boot test) or a RAM remap, so I should factor SDRAM into any plan for additional memory.
+
+Realistically, with 644 B free, only small biquad-based effects (EQs, compressors needing a few hundred bytes) could fit without SDRAM, while any delay-based effect (chorus, reverb, flanger) needing 16-32 KB of buffer space would require accessing SDRAM despite its real-time latency tradeoffs.
+
+Looking at the 0x0D SysEx handler, it rewrites the 9-byte ordering array directly into live preset copies and triggers V5 to recompile the chain on the next block, but it's limited to reordering the 9 existing reorderable node types -- it can't add new node types, remove nodes outright (only bypass them), create duplicates, or reposition the fixed WAH/SR nodes. So arbitrary ordering is already supported within those constraints.
+
+For Option A, making all 11 slots generic rather than type-bound would require giving each reorderable node a selectable "type" byte, similar to how FX A/B uses a mode byte to pick effect type at runtime, which would mean modifying how active_chain.cpp compiles the chain.
+
+The slot count stays fixed at 11 though—this doesn't become a true dynamic 0-N chain, and the 128-byte preset format would need restructuring so each of the 9 reorderable slots carries a type selector instead of being hardwired. Effort is moderate, fidelity is only partial since nodes can't be truly removed or reduced to zero, and NUX app compatibility would likely suffer.
+
+For the custom audio engine option, I'm looking at how V5 already replaces the stock audio callback via `mpp_active_dispatch` in `active_chain.cpp`, and examining `mpp_probe_audio` to understand how the mono-input/master-volume wrapper and dispatcher work with the movable chain slot for NAM.
+
+A full custom engine would skip the stock dispatcher entirely and maintain its own dynamic array of effect units with type, enabled state, params, and processing state, replacing the stock routing call with custom routing logic and removing that dependency altogether.
+
+I'd need to allocate DSP state per effect dynamically, likely using SDRAM since SRAM is already exhausted, and introduce new SysEx commands for chain add/remove/reorder operations. Front-end ADC reading, output mixing, and NAM model loading would stay untouched. Memory-wise, the effect headers would be tiny, but the DSP state (delay lines, etc.) and new SysEx handlers would need a modest SDRAM and code footprint.
+
+This full dynamic chain breaks the stock NUX app's preset format entirely, since 128 bytes can't encode more than 9 reorderable effects — a new binary format would be required and NUX coexistence would be lost. This is a high-effort (months), high-risk option, though it offers full fidelity with a true dynamic chain.
+
+As an alternative, I'm considering a hybrid approach: building on how V5 already inserts FX A and FX B at fixed positions via `mpp_fx_before()`, I could add more "extra unit" slots (FX C, D, E...) at different chain positions while keeping the core NUX 9-effect engine intact, inserting custom effects before it.
+
+This hybrid would extend the fx_blocks Engine to support N slots instead of just two, each with its own type, position, and parameters, and extend the NF protocol accordingly. The downsides are that the core 9 effects still can't be replaced or disabled, each extra slot costs ~16 KB of SRAM for delay buffers, and simultaneous positions need sequencing — but it's low-medium effort, low risk, and preserves NUX app coexistence since the core effects remain visible as normal.
+
+Now I'm working out practical limits on how many extra blocks are feasible, starting from the CPU budget of 166.7 µs per 8-sample block at 48 kHz, with a fault threshold around 150 µs and NAM itself already consuming roughly 30-36% of that budget.
+
+I'm estimating tick costs per effect type based on inspecting fx_blocks.cpp (tremolo, phasers, chorus/flanger, pitch shift, autowah) alongside stock DaisySP-equivalent costs for compressor, EQ, gate, mod, delay, reverb, and cab IR, then combining these into representative chains to see what's safe versus risky versus likely to exceed budget. This points to a practical ceiling of roughly 3-5 total active effect blocks when running alongside NAM.
+
+On the RAM side, with only 644 bytes free in SRAM, there's essentially no room for more delay-based effects, maybe one or two more EQ instances, or a few small-state effects like gates or compressors — without SDRAM, only 1-2 small additions are feasible, though the confirmed SDRAM region at that address offers much more headroom if cache coherency for real-time use can be managed.
+
+Now I'm thinking through what a dynamic effect chain protocol would require, since no SysEx command currently supports adding, removing, or reordering effects dynamically.
+
+I'm sketching new N-family SysEx commands under a specific command prefix — an NC command for setting the full chain configuration with a count and array of unit structs, an NA command for inserting a block at a position, and noting that NR would conflict with the existing reply-page command and need a different letter. I'm also outlining a new, larger preset format with a dynamic unit count and per-unit type, enabled flag, params, and state.
+
+The 128-byte legacy format hardcodes 11 fixed slots, so any dynamic chain system needs either to extend the preset record where there's spare room, or run a parallel "chain v2" structure alongside it, since the stock NUX app reads specific byte ranges for block types and ordering that must stay synthetically maintained for compatibility. I'm now thinking through a realistic six-month roadmap, starting with a low-risk first phase that extends the existing FX A/B slots.
+
+Months three and four would tackle generic dispatch across all eleven slots, letting each reorderable slot accept any effect type through a type selector byte, though this requires a new protocol and dispatch table and would cost the NUX app its ability to control individual effect types. The final two months would focus on protocol and memory groundwork—SDRAM detection, a new preset format capable of encoding dynamic chains, and prototyping the more ambitious option.
+
+But a true unlimited empty chain or multiple instances of the same effect would stay out of reach within six months without that deeper dynamic-chain work being fully deployed.
+
+Now I want to reconsider how I'm structuring this analysis, since there's a lot of dense technical detail to organize. I'm thinking through the chain architecture: the eleven-node chain is semi-data-driven but structurally constrained, with the stock dispatcher looping over a parameter range using a callback table, while a newer implementation already replaces this with a compiled plan—though that plan is still capped at eleven nodes, and the SysEx command supports arbitrary ordering.
+
+The nine middle slots can be reordered, but the WAH and SR nodes at either end are permanently fixed in position. For what making the chain truly dynamic would cost, I see three options: a medium-effort path to make all eleven slots type-generic but degrading the companion app, a high-effort path to fully replace the engine which would break the app entirely, or a low-effort path to extend just the FX A/B slots further without affecting the app at all.
+
+On resources, I'm noting the CPU budget leaves roughly 100 ticks after NAM processing, with each effect costing 2-30 ticks and a practical ceiling of about 5-8 effects before hitting the 150-microsecond watchdog fault; RAM is tighter still, with only 644 bytes free in the custom state region, though SDRAM might offer more room. The protocol currently lacks any add/remove node command, so that would need to be built from scratch, and I'm landing on a recommended sequence of the low-effort option first, then the medium one, then laying groundwork for the high-effort replacement—getting six months of work to roughly the medium-effort milestone with some progress toward the full replacement. Now I'm ready to write this up as a complete analysis.
+
+[L8 ASSISTANT]
+---
+
+# Dynamic Signal Chain Feasibility Analysis — NUX Mighty Space / SPCNAM01 V5
+
+---
+
+## 1. How Rigid Is the Current Chain Architecture?
+
+### 1.1 The Stock Dispatcher (NUX V3.0.4)
+
+The stock dispatcher lives at `0xda00` and is a **fixed-sequence loop over 11 slots driven by the preset byte array**. Pseudocode from `stock_chain_firmware.cpp` (the `mpp_fast_dispatch` naked ASM) and cross-referenced with the reference doc §3.3:
+
+```
+for pos in 0..10:
+    node_id = preset[0x59 + pos]           // p[89..99]
+    callback = table[node_id * 12 + 0x20000520]
+    callback(in_l, in_r, out_l, out_r)
+```
+
+The callback table at `0x20000520` has 12-byte entries (one per node ID 0..10). It is a **function pointer array**, not a hard-coded sequence of `BL` instructions — so it is data-driven at the per-node level. But the loop itself is fixed to exactly 11 iterations, and the preset bytes `p[89]` and `p[99]` are immutably pinned to `0` (WAH) and `10` (SR) by the hardware validator.
+
+### 1.2 The V5 Dispatcher (`active_chain.cpp`)
+
+V5 replaces the stock per-block dispatch with `mpp_active_dispatch` (compiled into BANKCODE at `0x2030f000`). It builds a `Plan` from the preset every time bypass bits or chain order changes:
+
+```1:28:mighty-tone/firmware/v5/src/target/link/active_chain.hpp
+#pragma once
+#include <stdint.h>
+namespace mpp::graph {
+// Stock IDs 1..9; custom FX A/B use 11/12. No audio work for absent nodes.
+struct Plan { uint8_t count=0, nodes[11]={}, fade_steps[11]={}; };
+__attribute__((always_inline)) inline bool compile(const uint8_t* preset,const uint8_t* fx,Plan& out){
+ Plan next; unsigned seen=0;
+ if(preset[89]!=0||preset[99]!=10)return false;
+ if(fx[2]>10||fx[18]>10||fx[2]==fx[18]||fx[1]>1||fx[17]>1)return false;
+ unsigned stock=0;
+ for(unsigned pos=0;pos<11;++pos){
+  if(pos==fx[2]||pos==fx[18]){
+   unsigned slot=pos==fx[2]?0:1;
+   if(fx[slot*16+1]){next.fade_steps[next.count]=2*stock+3;next.nodes[next.count++]=11+slot;}
+  }else{
+   unsigned id=preset[90+stock++];
+   if(id<1||id>9||(seen&(1u<<id)))return false;
+   seen|=1u<<id;
+   if(!(preset[id]&64)){next.fade_steps[next.count]=2*stock+1;next.nodes[next.count++]=id;}
+  }
+ }
+ if(stock!=9||seen!=0x3fe)return false;
+```
+
+The `Plan` struct's arrays are **statically sized at 11** (`nodes[11]`, `fade_steps[11]`). The compile function enforces:
+- Exactly 9 reorderable stock nodes (IDs 1–9)
+- Nodes 0 and 10 immovably fixed
+- No duplicates (`seen` bitmask)
+- FX A/B inserted at their `position` byte but cannot both share the same slot
+
+The runtime dispatcher in `active_chain.cpp` then loops over `plan.count` entries, calling each node's callback:
+
+```73:88:mighty-tone/firmware/v5/src/target/link/active_chain.cpp
+ for(unsigned n=0;n<plan.count;++n){
+  const unsigned id=plan.nodes[n];
+  if(fading){
+   mpp_graph_fades(audio[at][0],audio[at][1],gain,plan.fade_steps[n]-fades);fades=plan.fade_steps[n];
+  }
+  if(id>=11){mpp_fx_graph_process(id-11,audio[at][0],audio[at][1]);++mpp_graph_stats[3];}
+  else{
+   auto callback=(void(*)(const float*,const float*,float*,float*))(uintptr_t)word(0x20000520+id*12);
+   if(id==4)callback=mpp_cut_eq_process;
+   callback(audio[at][0],audio[at][1],audio[at^1][0],audio[at^1][1]);
+   at^=1;++mpp_graph_stats[2];
+  }
+ }
+```
+
+**This is data-driven at the loop level but bounded at compile-time to 11 entries.**
+
+### 1.3 What `0x0D` SysEx Does (and Doesn't Do)
+
+From the reference doc §1.6.3 and §2.1:
+- `0x0D` B writes only `p[0x5A..0x62]` — the **9 middle LINK bytes** (90–98)
+- `p[89]` = 0 (WAH, always first) and `p[99]` = 10 (SR, always last) are immutable
+- It reorders the existing 9 slots; it cannot add, remove, or type-swap them
+- The 9 slots **must be a permutation of IDs 1–9** — no duplicates, no gaps, no new IDs
+
+**Verdict on chain rigidity:**
+
+| Dimension | Reality |
+|---|---|
+| Dispatch mechanism | Data-driven function pointer table |
+| Chain count | Hard-wired 11 (Plan struct, compile loop) |
+| Node ordering | Fully flexible for the 9 middle slots |
+| Node type per slot | Type-bound: ID 1 = Compressor, ID 3 = AMP/NAM, etc. |
+| Bypass | Yes (bit 6), but the slot is still present in the LINK array |
+| Removal | Not possible without replacing the engine |
+| Duplication | Not possible (bitmask rejects) |
+| FX A/B | 2 extra custom blocks, any position, 7 modes — the existing "escape hatch" |
+
+---
+
+## 2. What a Dynamic Chain Would Require
+
+### Option A — Generic Dispatch Table (11-slot type-free)
+
+**Concept:** Keep 11 slots; remove the type-binding. Each slot gets a "type selector" byte that picks any DSP algorithm at runtime — like how FX A/B already work with their `mode` byte (1–7).
+
+**What specifically changes in firmware:**
+
+1. **`active_chain.cpp`**: Extend Plan to track a "type" alongside each node ID. The dispatch in the loop becomes: `type_dispatch_table[unit.type](in_l, in_r, out_l, out_r)` instead of the current stock callback table lookup.
+2. **`fx_blocks.cpp/hpp`**: The FX engine already does exactly this for the 2 extra slots. Extend the same `Engine::process()` switch statement to cover all effect types (compressor, EQ, gate, reverb, delay, etc.) — but that's a massive DSP consolidation effort.
+3. **`preset format`**: New preset "version 2" needs a type-selector byte per slot. The current format encodes effect type implicitly by node ID (`p[0]` = WAH head, `p[1]` = CMP head). A new format needs a separate `type[]` array. The 128-byte preset is already full; this requires the V5Record extension bytes (`@7844+`).
+4. **`sysex_codec / NF-extension`**: New letter `NC` (chain config) to set the type per slot.
+5. **`active_chain.hpp compile()`**: Relax the `id ∈ 1..9` and no-duplicate constraints; slots can hold any type.
+
+**What doesn't change:** Still 11 max. Still must have all 11 slots present (can't have 0 blocks). "Empty" slots would be forced-bypass.
+
+**Memory impact:** The Plan struct stays the same size (~36 bytes). No new DSP buffers unless new effect types add them. Net SRAM change: near zero if consolidating existing DSP state.
+
+**Protocol changes:**
+- New `NC` letter: `F0 43 58 70 04 02 'N' 'C' 01 ... F7` — sends the type assignment for all 9 reorderable slots
+- No add/remove command needed (slots are always present, just typed and bypass-controlled)
+
+**NUX app coexistence:** Degraded — the NUX app writes CC 1–10 to control node types, and those map to stock type codes (e.g., CC 2 = EFX type 1–14). If a slot is now a "generic" reverb where the NUX app expects compressor, the app's preset view is wrong. It won't crash or corrupt audio; it will just display garbage effect names.
+
+**Effort:** Medium — 3–4 weeks firmware, 2 weeks protocol/app integration. The main challenge is the DSP consolidation (implementing all effect algorithms in a single generic dispatch).
+
+**Risk:** Medium — the type-dispatch consolidation is a significant DSP refactor; every effect type needs to work correctly in every slot position.
+
+---
+
+### Option B — Custom Audio Engine (full replacement)
+
+**Concept:** Replace `0xda00`/`mpp_active_dispatch` entirely with a custom engine that holds a dynamically-sized array `EffectUnit effects[0..N]` and processes them in sequence.
+
+**V5 already intercepts the right place.** Looking at `mpp_probe_audio`:
+
+```606:610:mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp
+ // Use the unmodified stock mono-input/master-volume wrapper and dispatcher.
+ // The replacement AMP entry supplies NAM at its current movable chain slot.
+ ((void(*)(const float*,float*,float*))0x6f99)(x,mpp_link_output,chain_right);
+```
+
+And `mpp_active_dispatch` already intercepts:
+```63:67:mighty-tone/firmware/v5/src/target/link/active_chain.cpp
+ // Validate before the stock manager can index its stage descriptor table.
+ // Keep that routing-state manager/loaders; replace its audio dispatcher.
+ ((void(*)())0xd909)();
+```
+
+So the hook point exists. The custom engine would:
+1. NOT call `0xd909` (the stock routing state manager) — this means NUX preset slot management is also abandoned
+2. Maintain `EffectUnit effects[MAX_N]` in SDRAM
+3. Process them in order, dynamically skipping removed slots
+4. Have a "chain is empty" case (output = silence or dry bypass)
+
+**What specifically changes:**
+1. **Core audio callback**: Replace `0xd909`+stock dispatch with custom process loop
+2. **New `EffectUnit` struct**: type, enabled, position, 32-byte params, pointer to DSP state in SDRAM
+3. **SDRAM allocator**: Simple pool allocator at `0x80000000` for per-unit DSP state (delay lines etc.)
+4. **New preset V2**: The 128-byte format cannot encode N units of arbitrary type. V5Record extension bytes (@7844+) can hold maybe 3–4 units of 32 bytes each, but for true N blocks you need a new format.
+5. **New SysEx family**: `NA` (add), `NX` (remove), `NC` (configure), `NQ` (query chain) with chain versioning so app stays in sync
+
+**Memory impact:**
+- SRAM: Small change (replace Plan[11] with pointer to SDRAM chain array) — frees ~36 bytes actually
+- SDRAM (if confirmed): Each effect needs: header (~64 bytes) + DSP state (delay-based: 16–32 KB; biquad-based: 200 bytes). At 10 effects: ~350 KB worst case in SDRAM, negligible.
+- Flash (BANKCODE): New engine code ~2–4 KB. BANKCODE has ~4 KB left (`0x303ac000 - 0x2030f000` minus current used).
+
+**Protocol changes required:**
+- `NA`: Add a new block at position N — `'A' slot pos type nonce crc`
+- `NX`: Remove block at index — `'X' slot index nonce crc`  
+- `NQ`: Query current chain — returns count + all unit configs
+- `NC`: Configure block params — same as now but indexed by position not node ID
+- New preset format V2 (extend magic from 'FX13' pattern): `'CH01'` at record@7844, up to 308 bytes free, can encode ~8 extra custom units beyond the stock layer
+
+**NUX app coexistence:** Broken. The NUX app reads `0x0C` (live preset) and interprets the 128-byte format. If V5 stops maintaining the stock preset layout, the NUX app shows garbage. If V5 maintains a "shadow copy" of the 128-byte preset (approximating the dynamic chain in the fixed format), the NUX app continues to show *something*, but it won't be accurate.
+
+**Effort:** High — 2–3 months firmware. SDRAM must be validated first (§8 unknown U12 is relevant; SDRAM at `0x80000000` noted but not confirmed). New preset format design and migration, new protocol spec, re-testing all effect combinations.
+
+**Risk:** High. The stock NUX routing manager (`0xd909`) does things beyond just audio dispatch (bypass state, preset lock, LED/MIDI feedback). Replacing it entirely means reverse-engineering and reimplementing all its side effects. One missed side effect = preset corruption or silenced amp.
+
+---
+
+### Option C — Hybrid BANKCODE (extend FX A/B to FX A/B/C/D/…)
+
+**Concept:** V5 already inserts FX A and FX B via `mpp_fx_before()` at positions before specific stock nodes. This is "extra units injected around the fixed chain." Extend to N extra slots.
+
+Looking at the current FX engine (each slot):
+
+```6:28:mighty-tone/firmware/v5/src/target/link/fx_blocks.hpp
+constexpr unsigned config_bytes=32, delay_size=2048;
+// Each independent slot: mode, enabled, absolute position in 11-block chain,
+// semitones+12, mix, rate, depth, feedback, sensitivity, resonance; six zeros.
+...
+struct Engine {
+#ifdef MPP_DAISY_WAH
+ mighty_wah::State wah;
+#endif
+ float delay[2][delay_size], allpass[2][4], feedback[2];
+...
+ float phase, pitch_phase, envelope, wet, ratio;
+```
+
+Each Engine instance requires `delay[2][2048]` = 16,384 bytes of floats. With 2 engines today (FX A and B), that's 32 KB of delay storage already allocated. A third Engine would need another 16 KB — this is the SRAM constraint.
+
+**What specifically changes:**
+- Extend `mpp_fx_*` to support N slots instead of 2
+- Each additional Engine instance needs its own state — only possible if SDRAM is confirmed
+- New NF-compatible `NF2` or extended `NF` with a count prefix for N configs
+- `active_chain.hpp compile()`: loop for `N_FX` instead of hardcoded 2
+
+**Memory impact:** 16 KB per extra Engine slot in SRAM (or SDRAM if confirmed). With SRAM only: impossible for delay/reverb/pitch FX. With SDRAM: unconstrained.
+
+**Protocol changes:** Minimal — extend NF byte count to cover N configs. Keep NUX app unaware.
+
+**NUX app coexistence:** Yes — the extra slots are invisible to the NUX app. The 9 stock nodes it manages are untouched.
+
+**Effort:** Low — 1–2 weeks to go from 2 to 4–8 extra slots. The SDRAM validation is the gating dependency.
+
+**Risk:** Low — it's a pure extension of existing code with no structural changes to the stock chain.
+
+---
+
+## 3. CPU Constraints for N Blocks
+
+### Budget
+| Item | Ticks (1 tick = 1 µs) | % of 166.7 µs budget |
+|---|---|---|
+| Total budget before fault | 150 | 90% of 166.7 |
+| Hard fault threshold | ≥ 150 → `mpp.running = 0` | — |
+| NAM A2-Lite (measured baseline) | ~50–60 ticks | ~30–36% |
+| **Remaining for all other effects** | ~90–100 ticks | ~54–60% |
+
+The fault watchdog is at:
+
+```640:644:mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp
+ const uint32_t ticks=rd(0x2001492c);
+ if(ticks>mpp_link.timer_max)mpp_link.timer_max=ticks;
+ if(!ticks||ticks>=150||rd(0x400ec000)!=0x46){
+  ++mpp_link.faults;mpp_link.running=0;
+ }
+```
+
+**This is a hard panic stop, not a governor.** The amp silences immediately (no fade). The app must poll NP 4 (faults) and NP 8 (timer_max) to detect overruns proactively.
+
+### Per-effect estimate
+Derived from `fx_blocks.cpp` loop structure, 8 samples at 48 kHz:
+
+| Effect type | Loop structure | Estimated ticks |
+|---|---|---|
+| Tremolo (mode 6) | 8× multiply | ~1–2 |
+| Phaser (mode 5) | 8× 4-allpass chain | ~3–5 |
+| Chorus/Flanger/Vibrato (modes 3/4/7) | 8× delay taps | ~5–10 |
+| AutoWah (mode 2) | 8× SVF biquad | ~5–8 |
+| Pitch shift (mode 1) | 8× + YIN scan 160 lags/4 | ~20–30 |
+| Stock EQ (6-band biquads) | 8× 6-biquad chain × 2 ch | ~6–10 |
+| Stock compressor | 8× envelope + gain | ~3–6 |
+| Stock noise gate | 8× threshold + decay | ~2–4 |
+| Stock delay | 8× tap + feedback | ~5–10 |
+| Stock reverb | 8× multi-tap + diffuse | ~15–25 |
+| Stock cab IR (256-tap convolution) | depends on IR length | ~15–30 |
+
+### Practical block count
+| Chain composition | Estimated total ticks | Safety margin |
+|---|---|---|
+| NAM + EQ + gate | ~65–80 | Comfortable |
+| NAM + EQ + chorus + delay | ~85–100 | OK |
+| NAM + EQ + chorus + delay + reverb | ~105–130 | Marginal |
+| NAM + EQ + chorus + delay + reverb + cab | ~120–160 | At/over limit |
+| NAM + EQ + gate + chorus + delay + reverb + cab | ~135–180 | Likely faults |
+
+**Practical maximum with NAM running: 4–6 total active effects (excluding NAM itself)**. Reverb and pitch shift are the expensive ones; tremolo and gate are cheap enough to stack many of them.
+
+### Is there a CPU governor?
+
+No. It's a binary watchdog: **under 150 = fine, 150+ = silent**. No graceful degradation. Any dynamic chain system must expose NP 8 (`timer_max`) to the app UI as a "CPU meter" and prevent the user from enabling combinations that push over the limit.
+
+---
+
+## 4. Memory Constraints
+
+### SRAM layout
+
+From the linker scripts:
+
+| Region | Range | Total | V5 state budget |
+|---|---|---|---|
+| `STATE` (fx_blocks.ld) | `0x202e4020`–`0x20310000` | 180,192 bytes | Used by all V5 `.bss` |
+
+The reference doc (§6) gives the authoritative answer: **~644 bytes free in SRAM** after all current V5 allocations. Major consumers:
+
+| Allocation | Size |
+|---|---|
+| NAM A2-Lite model (weights + working state) | ~74,500 bytes |
+| `load_scratch[1871]` | 7,484 bytes |
+| `record[8192]` + `scratch[8192]` + `model_slot[8192]` (preset_runtime.cpp) | 24,576 bytes |
+| `headers[7][256]` + `saved_fx[7][32]` | 2,016 bytes |
+| FX Engine A delay `delay[2][2048]` | 16,384 bytes |
+| FX Engine B delay `delay[2][2048]` | 16,384 bytes |
+| Other FX state, allpass, etc. | ~8,000 bytes |
+| `packet`, `response`, `wire` buffers | ~400 bytes |
+| Remaining (per §6) | **~644 bytes** |
+
+**644 bytes is not enough for any delay-based effect** (each needs a 2048-sample ring = 16 KB). It's barely enough for a biquad EQ (200–400 bytes of state) or a simple gate/compressor (~300 bytes).
+
+### SDRAM
+
+The reference doc (§2.3, §6, §4.5) mentions:
+> SDRAM via SEMC (`0x80000000`; boot test `0x5956` suggests it is present)
+
+If the SDRAM is confirmed:
+- Likely 8–32 MB at `0x80000000`
+- For audio delay lines: an M7 D-cache hit is ~1–2 cycles; an SDRAM miss through SEMC is ~10–50 cycles. At 8 samples/block this is ~8–40 extra ticks per effect that caches a full delay buffer — marginally acceptable for large reverbs/delays but not acceptable for per-sample sequential access.
+- **For large read-once buffers** (long reverb tails, long delay lines): fine with prefetch
+- **For small per-sample state** (biquad coefficients, envelope): keep in SRAM
+
+Practical memory limit with SDRAM confirmed: **effectively unlimited for large buffers**, but each SDRAM-backed effect costs ~5–15 extra cache-miss ticks compared to SRAM-backed.
+
+### New per-block state budget (worst case)
+| Effect | SRAM needed | With SDRAM |
+|---|---|---|
+| Biquad EQ (4 bands) | ~400 bytes | Same (too small to offload) |
+| Compressor / Gate | ~300 bytes | Same |
+| Chorus / Flanger | 16,384 bytes (delay ring) | SDRAM: 65 KB (1.3 s at 48 kHz) |
+| Delay (1 s) | 192 KB | SDRAM only |
+| Reverb (stereo 2 s) | 768 KB | SDRAM only |
+
+---
+
+## 5. Protocol — How "Add/Remove Block" Would Work
+
+### What exists today
+
+| Command | Can do | Cannot do |
+|---|---|---|
+| CC 1–10 | Set type/bypass for each of the 11 fixed nodes | Add a new node |
+| `0x0D` SysEx | Reorder the 9 middle nodes | Add, remove, or type-swap |
+| NF (FX A/B) | Configure 2 extra blocks (type, position, params) | More than 2; arbitrary types |
+| NS op2 | Persist the current chain state | Persist an extended dynamic chain |
+
+### New commands needed for Option A (generic dispatch, 11 slots)
+
+| Letter | Purpose | Frame |
+|---|---|---|
+| `NC` | Set type for each of the 9 reorderable slots | `'C' 01 slot nonce crc type[9] order[9]` |
+| Extended `NF` | Same as today but with explicit slot count | No change needed; NF A/B positions already work |
+
+Backward compat with 128-byte preset: Can be maintained by synthesizing the legacy `p[0..10]` head bytes from the new type assignment. The NUX app keeps working (degraded — it sees types it recognizes or falls back).
+
+### New commands needed for Option B (fully dynamic chain)
+
+| Letter | Purpose | Frame (unpacked) |
+|---|---|---|
+| `NA` | Add a block | `'A' 01 slot nonce crc pos type params[32]` |
+| `ND` (Delete) | Remove a block at chain index | `'D' 01 slot nonce crc index` |
+| `NM` (Move) | Reorder two blocks | `'M' 01 slot nonce crc from to` |
+| `NQ` (Query) | Read full chain state | `'Q' 01 slot nonce` → `count unit[0..N]` |
+| `NC` (Configure) | Update params for a specific block | `'C' 01 slot nonce crc index params[32]` |
+
+### New preset format for Option B
+
+The existing `V5Record` has 308 bytes free from `@7844` to `@8183` (after `FX13` magic at `@7808` and 36 bytes of fx config). At ~48 bytes per dynamic unit (type + params + position), that fits **~6 additional custom units** beyond the fixed 9. For true 0-N, a new parallel format is needed in a separate flash region (e.g., the free 16 KB at `0x303A0000–0x303A4000` noted in §2.3).
+
+**Backward compatibility with the 128-byte preset:** Irreconcilable for Option B unless you maintain a "legacy shadow preset" alongside the new format. V5 already does this for FX A/B (the NF config is stored separately from the 128-byte preset). The same pattern can extend: store the dynamic chain in the new region, and synthesize a best-effort 128-byte preset view for the NUX app.
+
+---
+
+## 6. Feasibility Verdict
+
+### Summary table
+
+| Criterion | Option A: Generic Dispatch | Option B: Custom Engine | Option C: Extend FX A/B |
+|---|---|---|---|
+| **Effort** | Medium (3–5 weeks FW, 2 weeks app) | High (2–3 months FW) | Low (1–2 weeks FW) |
+| **Fidelity to north star** | Partial — 11 max, all slots always present | Full — true 0-N dynamic chain | Partial — adds up to N extra blocks but stock 9 always present |
+| **NUX app coexistence** | Degraded (effect type display wrong; bypass works) | Broken unless shadow preset is maintained | Yes — NUX sees nothing changed |
+| **Risk** | Medium — DSP consolidation is non-trivial | High — must replace stock routing manager and design SDRAM allocator | Low — pure extension of existing pattern |
+| **CPU impact** | None beyond the effects themselves | Same | Same |
+| **RAM gating dependency** | None | SDRAM confirmation required | SDRAM required for delay/reverb-type extras |
+| **Protocol changes** | 1 new N letter (`NC`) | 5 new N letters; new preset format | NF extension only |
+| **SRAM pressure** | None | Reduces slightly (removes fixed Plan[11]) | 16 KB per extra delay-based effect |
+
+---
+
+## 7. Recommended Path and V3 Timeline
+
+### Recommended order: C → A → B groundwork
+
+**Phase 1 — Option C extended (1–2 weeks)**
+Deploy first because it has zero risk to the NUX app and immediately delivers the most visible user experience improvement: more modulation, pitch, and wah effects stacked anywhere in the chain.
+
+- Confirm SDRAM presence by reading `0x80000000` and running a write-verify test from BANKCODE. The reference doc already notes boot test `0x5956` hints at SDRAM; a 4-byte probe takes minutes.
+- If SDRAM confirmed: extend `fx_blocks.cpp` from 2 engines to 4–6, backed by SDRAM delay buffers. Each new engine: 32 bytes of config, SDRAM delay ring, same `Engine::process()` switch.
+- NF protocol: bump count byte from 2 to N. Existing NF clients reading 2 slots still work if the reply truncates.
+- Deliverable: Up to 4–6 extra configurable effect blocks (chorus, pitch, wah, flanger, tremolo, vibrato) insertable at any chain position.
+
+**Phase 2 — Option A type-free dispatch (3–5 weeks)**
+Once SDRAM is validated and Option C is stable, remove the type-binding on the 9 reorderable stock nodes. This is the biggest user-experience jump: "I want two reverbs" or "I want delay before the amp."
+
+- Key step: add effect-type implementations (reverb, delay, compressor) into the custom dispatch, referencing the SDRAM pool.
+- New `NC` SysEx to send a type assignment for each slot.
+- Maintain legacy preset byte synthesis for NUX app compatibility (`p[1]` through `p[10]` synthesized from the new type array).
+- Deliverable: Any effect type in any of the 9 slots. Still 11 max total; slots can be forced-bypass but not truly absent.
+
+**Phase 3 — Option B groundwork (5–8 weeks)**
+Design and prototype the fully dynamic engine in a parallel BANKCODE build, without deploying to the main firmware.
+
+- Design the `EffectUnit[]` pool and SDRAM allocator (simple bump allocator is sufficient)
+- Implement NA/ND/NQ/NM protocol in a new BANKCODE variant
+- Implement the 128-byte shadow-preset synthesis (so NUX app coexistence is preserved)
+- Gate this on Phase 2 stability
+
+---
+
+### Honest V3 (6-month) assessment
+
+| Month | What ships | North-star progress |
+|---|---|---|
+| 1 | SDRAM validation + Option C: 4–6 extra modulation slots | User can stack up to 11 total effects (9 stock + 4–6 extra FX) |
+| 2 | Option A type dispatch: any effect type in any reorderable slot | User can put delay before the amp, reverb before distortion, etc. |
+| 3–4 | Option A with reverb/delay/compressor in custom dispatch | Multiple reverbs; delay+reverb in same chain |
+| 5 | Prototype Option B engine in parallel branch; NA/ND commands stubbed | Architecture for true 0-N exists but not deployed |
+| 6 | Option B deployed to beta firmware | True empty chain; "add block" UX; 0-N blocks |
+
+**What V3 does NOT realistically achieve:**
+- Zero-block empty chain in a production-shipped firmware (requires Option B, which carries 2–3 months of its own work)
+- Multiple NAM instances (each needs ~74 KB of RAM — only possible in SDRAM, and CPU budget limits you to 1 NAM anyway)
+- Unlimited block count (CPU budget caps at ~6–8 active effects regardless of chain architecture)
+
+**The honest north-star gap:** True "start with empty chain + add any effect" (the full Option B vision) is a 3–4 month firmware project **after** SDRAM is confirmed. With a 6-month total V3, you can get there if the first 2 months are well-spent on Option C+A groundwork — but only if SDRAM is confirmed in week 1. If SDRAM turns out to be absent, Option B's memory model collapses and the maximum chain complexity is severely limited.
+
+---
+
+## Key Open Question (Blocking Everything)
+
+**Is the SDRAM at `0x80000000` actually present and accessible?**
+
+This one hardware test determines:
+- Whether Option C can extend beyond 2 extra FX blocks
+- Whether Option B's dynamic pool allocator is feasible at all
+- Whether delay/reverb can be added to the custom dispatch
+
+The reference doc notes the firmware references boot test `0x5956` that "suggests it is present." The practical test is 10 lines of BANKCODE: write a known pattern to `0x80000000`, read it back, compare. This should be the very first step before any other dynamic chain work begins.
+
+Now let me write the full analysis based on what I've read. I have all the evidence I need.
+
+[L8 ASSISTANT FINAL_SUMMARY]
+The 11-node chain is **semi-data-driven but structurally constrained**: V5's `active_chain.cpp` already compiles a `Plan` from preset bytes rather than hardcoding function calls, but the `Plan` struct is statically sized at 11 entries, nodes 0 and 10 are immovably fixed, and the 9 middle slots must be a permutation of IDs 1–9 with no duplicates. The `0x0D` SysEx only reorders those 9 — it cannot add, remove, or type-swap them.
+
+Three paths exist: **Option C** (extend FX A/B to 4–6 extra slots, 1–2 weeks, NUX app unaffected), **Option A** (make the 9 slots type-generic so any DSP runs anywhere, 3–5 weeks, NUX app degraded), and **Option B** (replace the engine entirely with a true 0-N dynamic pool, 2–3 months, requires SDRAM). CPU budget after NAM is ~90–100 µs; the hard fault watchdog silences the amp at 150 µs with no fade — practical safe limit is 4–6 active effects beyond NAM. SRAM has only ~644 bytes free (each delay-based FX needs 16 KB), making SDRAM at `0x80000000` the single gating unknown for everything beyond trivial additions. The recommended path is C→A→B; a 6-month V3 can realistically reach Option A fully deployed and Option B prototyped, but a true empty-chain experience requires confirming SDRAM in week 1.
+
+[L9 ASSISTANT]
+---
+
+## TL;DR Summary
+
+### Chain Architecture (Q1)
+The chain is **data-driven in ordering but structurally fixed at 11 slots**. V5's `active_chain.cpp` already compiles a `Plan` dynamically from preset bytes — but the Plan struct is `nodes[11]`, the compile function enforces exactly 9 reorderable stock nodes, and the WAH (node 0) and SR (node 10) ends are immovable by validator. `0x0D` SysEx supports arbitrary *ordering* of the 9 middle slots but cannot add, remove, type-swap, or duplicate them.
+
+### Option Feasibility Table (Q2)
+
+| | Option A: Generic Dispatch | Option B: Custom Engine | Option C: Extend FX A/B |
+|---|---|---|---|
+| **Effort** | Medium (3–5 wks FW) | High (2–3 months FW) | Low (1–2 wks FW) |
+| **Fidelity** | Partial (11 max, always present) | Full (true 0-N) | Partial (extras on top of fixed 9) |
+| **NUX coexistence** | Degraded | Broken (unless shadow preset) | Yes |
+| **Risk** | Medium | High | Low |
+| **SDRAM required?** | No | Yes | Yes (for delay/reverb extra FX) |
+
+### CPU Limit (Q3)
+~90–100 µs budget after NAM. The watchdog is a **hard silent panic at 150 µs** (no governor). Practical limit: **4–6 effects active simultaneously beyond NAM**. Reverb (~15–25 µs) and pitch shift (~20–30 µs) are expensive; gate/EQ/tremolo are cheap (~2–8 µs each).
+
+### Memory Limit (Q4)
+**~644 bytes free in SRAM** — not enough for any delay-based effect (each needs ~16 KB). SDRAM at `0x80000000` is noted in the firmware but **unconfirmed** — this is the single most critical hardware unknown. If present, it effectively removes the memory ceiling for large buffers. Biquad EQs/compressors (~300 bytes each) can fit in remaining SRAM; everything else needs SDRAM.
+
+### Protocol Changes (Q5)
+No "add/remove node" command exists today. Option A needs 1 new letter (`NC` — set type per slot). Option B needs 5 new letters (NA, ND, NM, NQ, NC), a new parallel preset format, and a shadow-preset synthesizer for NUX coexistence. The 128-byte preset format cannot encode more than 9 reorderable effect types without extension bytes.
+
+### Recommended Path (Q6)
+**C → A → B**, in that order. Month 1: confirm SDRAM, deploy extra FX slots (C). Month 2–3: type-generic dispatch for the 9 stock slots (A). Month 4–6: custom engine prototype (B). **The single most important week-1 action is a 10-line BANKCODE test to confirm SDRAM.** Everything else hinges on it.

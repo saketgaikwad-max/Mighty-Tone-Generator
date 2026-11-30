@@ -1,0 +1,310 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 3ff26aac-9804-4ebb-84a0-eb41e56729a1.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/3ff26aac-9804-4ebb-84a0-eb41e56729a1.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 20, 2026, 3:47 PM (UTC+5:30)</timestamp>
+<user_query>
+Fix a documentation bug in `/Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md`.
+
+The NAM marker location in the doc is wrong. It says the marker is at p[33]/p[34] (old r6 location). Since r9, the firmware places the marker at p[125]/p[126] (bytes 0x7D/0x7E in the preset tail). This was intentionally moved so CC 29/30 cannot corrupt it.
+
+Make these 4 specific fixes:
+
+1. **§2.1 byte map, row 33-34:** Change the V5 meaning from describing `NAM marker: p[33]=78 'N', p[34]=1 or 2` to `preserve (stock template value 50); V5 never reads or writes these as a marker since r9`
+
+2. **§2.1 byte map, row 125-127 (bytes 0x7D-0x7F):** Change from describing these as a "candidate home for a future V5 marker" to `**NAM marker (r9+)**: p[125]=78 'N', p[126]=1 (controls only) or 2 (controls + record level p[127]); safe from CC 29/30`
+
+3. **§2.4 serialisation rules:** Any rule that says to write the marker at p[33]/p[34] should be updated to p[125]/p[126]
+
+4. **Any other section** that references the old p[33]/p[34] marker location should be updated
+
+Also add a note near the CC controls section (wherever CC 24/25/26 bass/mid/treble are described) about the valid range constraint:
+- CC 24, 25, 26 (bass/mid/treble) have a V5 valid range of 0-24 (NOT 0-100)
+- Sending any value > 24 on CC 24/25/26 causes ALL 6 NAM controls to silently revert to defaults
+- The custom app must use NG SysEx ('G' letter) for bass/mid/treble, not raw CCs
+
+Read the file first to find the exact text to change, then make surgical edits. Do not restructure or rewrite sections — only fix the specific wrong information.
+
+Return: list of exact changes made and line numbers affected.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the file to understand its structure and find the exact text that needs to be changed.
+
+[L3 ASSISTANT]
+Now I have a thorough understanding of the file. Let me analyze what changes need to be made:
+
+1. **§2.1 byte map, row 33-34 (line ~455):** 
+   Current: `| 33–34 | 21–22 | AMP P7–P8 | CC 29–30 | **NAM marker**: p[33] = 78 'N', p[34] = 1 (controls) or 2 (controls + p[35]) | H |`
+   Change: p[33] and p[34] are now described as `preserve (stock template value 50); V5 never reads or writes these as a marker since r9`
+2. **§2.1 byte map, row 125-127 (line ~484):** I'm relocating the NAM marker here instead, noting it's safe from the CC 29/30 conflict since this tail region is otherwise unused.
+
+Next I'm moving to the §2.4 serialisation rules section to see what needs updating there.
+
+Rule 6 needs updating to point at the new offsets p[125]/p[126]/p[127] instead of p[33]/p[34]/p[35], keeping the same marker and record-level logic. I also need to check the "bytes the app must not set" table starting around line 563 since it still references the old 33/34 offsets for the V5 marker.
+
+127] and finishes with the version marker.
+
+Next I'm checking the seed defects section — the old text references p[21..26] and marker p[33] never being set, which needs updating to p[125] so the default-controls explanation stays accurate. Then I move to the V5 slot recall table to see what else needs correcting there.
+
+I also need to fix the CC 29/30 rows in the §1.7 CC map, since they still describe p[33]/p[34] as the NAM marker bytes, but that's stale since r9 moved the real marker to p[125]/p[126].
+
+And right after the CC 24/25/26 lines describing bass/mid/treble, I should add a note that V5's valid range for these is 0-24, not 0-100, since anything above 24 breaks the expected mapping.
+
+I also see the "Range semantics" note nearby stating header CCs use model value or model+0x40 if bypassed, while parameter CCs default to 0..100 unless otherwise noted. I'm also checking the NG section's byte layout table for the active slot and parameter count fields to see if V5 notes belong there too.
+
+Looking further, the write operation sets all four live copies with interrupts masked—G sets marker bytes 33 and 34, while V decodes six controls and sets its own marker and version byte 35. These writes aren't persisted automatically; a separate NS op2 call is needed afterward, and I'm cross-referencing that with the recall behavior description for V5 slots regarding preset bytes, NAM controls, and marker locations.
+
+I also need to check the header versioning—the document is seeded at r6 but the user is asking about changes since r9, so I should verify whether that container hash and revision number need updating to match the newer source.
+
+The task is clear: fix four specific spots without restructuring. The byte map row for 33-34 needs to change from describing a NAM marker to noting it's just a preserved stock template value since r9 no longer uses it that way, while the row for 125-127 needs the opposite update—marking it as the new home for the NAM marker starting at r9, with p[125] as 'N', p[126] holding control flags, and noting it's safe from the CC 29/30 conflict.
+
+I also need to update the write-path description in §1.6.6 to shift all marker references from p[33]/p[34]/p[35] to p[125]/p[126]/p[127], update the serialisation comment in §2.4 to reflect the same byte shift for the marker-writing logic and the EQ-count/USB record level note, and finally update the "bytes the app must not set" table to list 125/126 as the protected V5 marker bytes instead of 33/34.
+
+Right, so CC 29 always writes to p[33] and CC 30 to p[34], but since the marker moved to p[125]/p[126] in r9, these bytes are now just inert stock values rather than the actual marker — meaning CC 29/30 can no longer corrupt the real marker, even though they still touch those legacy offsets. I should update those table rows to reflect that p[33]/p[34] are inert since r9 rather than framing them as marker bytes.
+
+Then I need to sweep through the rest of the doc for every other place referencing the old p[33]/p[34] marker location — §7's "things the app must never do" row, the §4.2 seed defects and slot-change sections, the §2.4 bytes table, and the §1.6.6 write description — updating each to point to p[125]/p[126] as the marker location instead. I also want to add a clarifying note near the CC 24/25/26 entries to reinforce this distinction.
+
+Since the instruction is to only fix the specific wrong information without restructuring, I'll add a minimal warning right after the CC 26 row or as a brief note following the CC map table, flagging that values above 24 are undefined/clamped rather than inserting a new table row.
+
+I'll draft a warning callout explaining that CC 24/25/26 only accept 0–24, and that exceeding that range silently resets all six NAM controls to defaults.
+
+The best placement is right after the CC map table ends, before the `---` separator, since the table itself can't hold explanatory notes—so I'll add a callout block there recommending NG SysEx for bass/mid/treble instead of raw CC values.
+
+I also found an existing note in §7's prohibited-actions table about CC range violations, but since the user wants the warning visible near the CC map itself, I'll duplicate that guidance there too.
+
+Now I'm working out specific edits: changing the byte map row for 33–34 to clarify these bytes are just preserved stock values rather than a NAM marker (since V5 no longer reads/writes them that way as of r9), and adjusting the row for 125–127 similarly to update how that unknown tail is described.
+
+The row for 125–127 actually becomes where the NAM marker lives now — p[125] holds the 'N' identifier, p[126] distinguishes controls-only vs. controls-plus-record-level, and this placement is safe from CC 29/30 interference.
+
+I'm updating the "What a write does" section so the marker-byte references point to p[125]/p[126]/p[127] instead of the old p[33]/p[34]/p[35] locations, keeping the same logic about G setting the marker and V decoding controls before bumping the version.
+
+Writing serialization rule comments...
+
+Now I'm updating the recall table to reflect the new marker/record-level byte offsets, and revising CC map rows 29/30 to mark those bytes as inert since r9 and reinforce that they must never be sent on V5 presets.
+
+I also need to fix the row explaining why CC 29/30 are dangerous—clarifying they corrupt stock preserve bytes rather than the actual NAM marker, which now safely lives at p[125]/p[126]. Then I'm adding a warning note about CC 24/25/26 having a 0–24 range (not 0–100), since exceeding it silently resets all NAM controls to defaults, and recommending NG SysEx instead. After that I want to check the §3.1 Nodes table for any other outdated references to p[33]/p[34] as the marker location.
+
+The byte range "27–34" in the Amp node row still correctly covers p[27]–p[34] as raw parameter bytes, even though p[33]/p[34] are no longer the marker after r9—so I don't think that table needs changing, since it's describing byte positions rather than the marker's semantic role.
+
+Now I need to revisit the §2.1 byte map row for p[35], since r9 moved the marker to p[125]/p[126], meaning p[35] is no longer tied to USB record level (that's now p[127]). I'm matching this against the user's explicit instructions: row 33-34 should change to say these bytes are just preserved stock values and never read/written as a marker since r9, and row 125-127 should be updated to describe the actual NAM marker location and its safety from CC 29/30.
+
+I also need to update §2.4's serialisation rules to write the marker at p[125]/p[126] instead of p[33]/p[34], and sweep any other section referencing the old location -- including reverting p[35]'s description back to plain "EQ count, preserve" now that it's no longer conditionally repurposed.
+
+Compiling the full change list: byte map rows 33-34, 35, and 125-127; the §1.6.6 write-behavior paragraph; §2.4 serialisation comment #6 and its "must not set" table; §4.2's seed defects bullet; the V5 slot-recall table; §1.7 CC map rows 29-30 plus a new warning note about the CC 24/25/26 range; and §7's "must never do" row 1. I'm also double-checking §0.1's conflict resolution table and §3.1's node list for any stray p[33]/p[34] references.
+
+I'm checking the §3.3/§3.4 mute-mask rule referencing bytes 27-35 — it may be stale given the marker move, but since the user only wants specific fixes rather than restructuring, I'll leave it untouched. The §3.1 node row for Amp with its V5 column and byte range looks fine as is, so no change needed there.
+
+The §1.4 reconnection note mentions CC 29/30 "breaking the NAM marker," which is a reference to the old marker location at p[33]/p[34]. Since r9 moved the marker to p[125]/p[126], I should update this line to reflect that CC 29/30 now only corrupts the inert stock bytes rather than breaking the marker, and I'll keep scanning for any other stale p[33]/p[34] references.
+
+For CC 29/30 I'm reworking the rows to note they're inert since r9 but still must never be sent on V5 since they corrupt the preset round-trip. Then I'm adding a new warning block after the CC map table about the valid 0-24 range for CC 24/25/26 controlling NAM bass/mid/treble, since anything above 24 causes issues.
+
+Now I'm updating several more edits: the §1.6.6 write description needs the marker byte offsets corrected to p[125]/p[126]/p[127] instead of p[33]/p[34]/p[35], and the §2.1 byte map rows for 33-34 need to drop the NAM marker description entirely, replacing it with a note that these bytes are just preserved and never used as markers since r9. I'm also starting the edit for row 35's USB record level description.
+
+I continue updating the remaining edits to §4.2, the stock amps table, and §7, moving all marker byte references from p[33]/p[34]/p[35] to p[125]/p[126]/p[127] and clarifying that CC 29/30 can no longer corrupt the NAM marker since r9.
+
+Now I'm pinning down the exact line numbers for each edit across the document, then re-reading the surrounding text at lines 455-456 and 484 to confirm the precise byte-range table entries before finalizing the full edit list.
+
+Noting that any out-of-range value makes decode() fall back to default marker values across all six fields, and that the marker byte convention at p[33]/p[34] determines whether the app manages p[35] versus letting it default, with a specific EQ-count value yielding a known USB record level offset.
+
+I'm also detailing persistence rules: on V5 it uses an NVS write with CRC32 computed over bytes read back through the device rather than from app cache, while stock persists via an EEPROM write command followed by a re-read. Then I'm laying out the name field encoding differences between stock (16-byte padded ASCII) and V5 (64-byte UTF-8), before starting a table of bytes the app must never set directly.
+
+Looking at the preserved count bytes, chain endpoints, V5 markers, and unknown byte ranges, I'm realizing byte 35 now needs updating since its USB record-level meaning moved elsewhere in a later revision, so it should just be marked as preserve-only rather than tied to that old semantic.
+
+I also need to update the row for the old marker bytes at 33/34 to reflect the new marker location at 125/126 instead, since that's where the actual V5 marker now lives.
+
+That means the "Unknown semantics: preserve" row covering bytes 116-127 is now outdated too, since 125-127 have known semantics as the new marker and record level — this row needs to be split or narrowed to exclude those bytes.
+
+Since the instructions call for minimal surgical edits rather than restructuring, I'll shrink that range to 0x74-0x7C and add a new row covering 125-127 separately.
+
+I'll split it into three rows: 116-124 stays unknown/preserve, 125-126 become the V5 marker set only through NG/NV (since p[33]/p[34] are now inert), and 127 is the record level set through NV.
+
+Actually, let me be more surgical about this instead of overcomplicating the table — I just need to update the p[33]/p[34] row to p[125]/p[126], drop the old p[35] footnote, and adjust the byte range accordingly.
+
+I should also bump the footnote level reference to p[127], update the marker byte range from 33,34 to 125,126, and narrow the count-bytes row to 0x74-0x7C since 125-127 now carry defined meaning. Then I need to check the §2.4 serialisation rules around lines 560-561 to update the marker comment to reference p[125]/p[126], and look at the §1.6.6 frame table for NG/NV to see if it needs similar updates.
+
+Checking that table, the byte indices there refer to the NG/NV SysEx message itself rather than the preset bytes, so that table doesn't need changes. But the "What a write does" paragraph right after it does reference p[33], p[34], p[35], so that still needs updating to match the new numbering.
+
+I'm updating the paragraph: the marker becomes p[125]=78 and p[126]=1 (or kept at 2), and the version marker moves to p[127]. Now I'm moving on to check the §4.2 seed defects section, which describes how NAM controls were originally written to the wrong preset bytes without setting the marker correctly.
+
+The table also notes that p[3]&63 is ignored by the audio path but must stay non-zero, and that stock amps can't be used on V5 since seven models were physically retired.
+
+A V5 slot change on recall swaps the whole 128-byte preset, the model, FX A/B, and listen state, with NAM controls at p[27..32], marker at p[33..34], and record level at p[35]. For node 3 on V5, the app should display "NAM: <slot name>" with six knobs and hide the stock amp list.
+
+Now I'm correcting the marker byte reference — it should actually be p[125..126] with p[127] as the record level, not p[33..34]/p[35]. I'm now compiling the full list of edits needed across the document: updating the CC 29/30 marker references in §1.4 and §1.7, adding a warning note about the CC 24/25/26 range, and fixing the p[33]/p[34]/p[35] references in §1.6.6 to the correct p[125]/p[126]/p[127] values, then moving on to the §2.1 table row.
+
+I'm checking the exact wording around lines 115 and 260, confirming the write behavior description and the Mightier preset-overwrite warning, then verifying the marker byte table rows around 382-383 before making edits.
+
+I'm checking lines 455-456 for the NAM marker fields at p[33]-p[35], including the USB record level conditional, then reviewing the unknown tail bytes at 125-127 that could preserve a future V5 marker.
+
+I'm tracing the marker-write logic: p[33]=78, p[34]=1 or 2 depending on whether p[35] is managed via NV, and noting that the stock EQ-count value of 7 maps to a USB record level of -20.5 dB. I'm also cataloging which byte ranges must be preserved versus which are strictly controlled by NG/NV, and confirming that NAM controls at p[21-26] go unused when the marker at p[33] is never set, causing every slot to fall back to default control values. Finally, I'm pinning down that CC 29/30 overwrites the marker bytes p[33]/p[34] on a V5 slot, which is the key risk to flag before making the edits.
+
+[L4 ASSISTANT]
+Now I have a full picture of every location that references the old p[33]/p[34] marker. Let me make all 14 surgical edits.
+
+Let me now make all the edits one by one. I'll start with the ones that are most clearly identified.
+
+[L5 ASSISTANT]
+**Edit 1 — §1.4 Reconnection: Mightier behaviour row (line 115)**
+
+[L5 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | Mightier behaviour to avoid | After a channel change Mightier may call `sendFullPresetSettings`. On V5 that overwrites the recalled preset, including CC 29/30, which breaks the NAM marker. | H |
+NEW: | Mightier behaviour to avoid | After a channel change Mightier may call `sendFullPresetSettings`. On V5 that overwrites the recalled preset; CC 29/30 corrupt p[33]/p[34] (inert stock bytes since r9, but must be preserved for round-trip). | H |
+
+[L6 ASSISTANT]
+**Edit 2 — §1.6.6 "What a write does" paragraph (line 260)**
+
+[L6 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: **What a write does.** It writes all four live copies with IRQs masked. G sets the marker p[33]=78 and p[34]=1, or keeps 2 if it was already 2. V decodes the 6 controls, then sets p[35] and the marker version 2. Writes are **not persisted**; send NS op2 afterwards.
+NEW: **What a write does.** It writes all four live copies with IRQs masked. G sets the marker p[125]=78 and p[126]=1, or keeps 2 if it was already 2. V decodes the 6 controls, then sets p[127] and the marker version 2. Writes are **not persisted**; send NS op2 afterwards.
+
+[L7 ASSISTANT]
+**Edit 3 — §1.7 CC map, row 29 (line 382)**
+
+[L7 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | 29 | AMP P7 · **V5: marker 'N'** | p[33] / 0x21 | V5 must be 78. **NEVER SEND on V5** | H |
+| 30 | AMP P8 · **V5: marker version** | p[34] / 0x22 | V5 1 or 2. **NEVER SEND on V5** | H |
+NEW: | 29 | AMP P7 | p[33] / 0x21 | V5: inert since r9 (stock value 50); **NEVER SEND on V5** (corrupts preset round-trip) | H |
+| 30 | AMP P8 | p[34] / 0x22 | V5: inert since r9 (stock value 50); **NEVER SEND on V5** | H |
+
+[L8 ASSISTANT]
+**Edit 4 — §1.7 CC map: add CC 24/25/26 range warning after the table (before the `---` separator)**
+
+[L8 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | 125 | AUX_SAVE (Mightier constant) | not in the FW map | — | L |
+| 127 | Save echo (amp → app after a 0x0B-B save) | — | — | H |
+
+---
+NEW: | 125 | AUX_SAVE (Mightier constant) | not in the FW map | — | L |
+| 127 | Save echo (amp → app after a 0x0B-B save) | — | — | H |
+
+> **V5 CC 24/25/26 (NAM bass/mid/treble) range warning.** The valid range for CC 24, 25 and 26 is 0–24, **not** 0–100. Sending any value > 24 on CC 24, 25 or 26 causes V5 to silently revert **all six NAM controls** (gain, bass, mid, treble, mix, out) to defaults (48/12/12/12/100/48). Use NG SysEx (`'G'` letter, §1.6.6) for bass/mid/treble adjustments — do not use raw CCs 24/25/26 from the custom app.
+
+---
+
+[L9 ASSISTANT]
+**Edit 5 — §2.1 byte map, row 33-34 (V5 meaning)**
+
+[L9 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | 33–34 | 21–22 | AMP P7–P8 | CC 29–30 | **NAM marker**: p[33] = 78 'N', p[34] = 1 (controls) or 2 (controls + p[35]) | H |
+NEW: | 33–34 | 21–22 | AMP P7–P8 | CC 29–30 | preserve (stock template value 50); V5 never reads or writes these as a marker since r9 | H |
+
+[L10 ASSISTANT]
+**Edit 6 — §2.1 byte map, row 35 (V5 conditional removed — record level is now p[127])**
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | 35 | 23 | EQ count | default 7 | **If p[34] == 2: USB record level** 0..96 (48 = 0 dB); otherwise preserve | H |
+NEW: | 35 | 23 | EQ count | default 7 | preserve | H |
+
+[L11 ASSISTANT]
+**Edit 7 — §2.1 byte map, row 125-127 (new NAM marker location)**
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | 125–127 | 7D–7F | Unknown tail | `00 00 07` | preserve; candidate home for a future V5 marker | L |
+NEW: | 125–127 | 7D–7F | Unknown tail | `00 00 07` | **NAM marker (r9+)**: p[125]=78 'N', p[126]=1 (controls only) or 2 (controls + record level p[127]); safe from CC 29/30 | H |
+
+[L12 ASSISTANT]
+**Edit 8 — §2.4 serialisation comment #6 (marker bytes)**
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: // 6. Marker: write p[33]=78,p[34]=1 unless the app deliberately manages p[35] (then 2 via NV).
+//    p[34]=2 with the stock EQ-count value 7 in p[35] => USB record level -20.5 dB.
+NEW: // 6. Marker (r9+): write p[125]=78,p[126]=1 unless the app deliberately manages p[127] (then 2 via NV).
+//    p[126]=2 with the stock EQ-count value 7 in p[127] => USB record level -20.5 dB.
+
+[L13 ASSISTANT]
+**Edit 9 — §2.4 "Bytes the app must not set": count bytes row (remove p[35] NV footnote) and marker row (33,34 → 125,126)**
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | 11, 14, 19, 26, 35*, 48, 53, 60, 69, 74, 81 | Count bytes: preserve. *p[35] may only change through NV on V5 | H |
+| 33, 34 | V5 marker. Set only through NG/NV, never through CC 29/30 | H |
+NEW: | 11, 14, 19, 26, 35, 48, 53, 60, 69, 74, 81 | Count bytes: preserve | H |
+| 125, 126 | V5 marker (r9+). Set only through NG/NV; p[33]/p[34] are now inert stock bytes since r9 | H |
+
+[L14 ASSISTANT]
+**Edit 10 — §2.4 "Bytes the app must not set": narrow tail-bytes range from 116–127 to 116–124 (since 125–127 now have known semantics)**
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | 0x74–0x7F (116–127) | Unknown semantics: preserve | M |
+NEW: | 0x74–0x7C (116–124) | Unknown semantics: preserve | M |
+
+[L15 ASSISTANT]
+**Edit 11 — §4.2 Seed defects: p[33] → p[125]**
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: - NAM controls were written to p[21..26] and the marker p[33] was never set, so every slot plays **default** controls (48/12/12/12/100/48).
+NEW: - NAM controls were written to p[21..26] and the marker p[125] was never set, so every slot plays **default** controls (48/12/12/12/100/48).
+
+[L16 ASSISTANT]
+**Edit 12 — Stock amps vs NAM slots table: "What does a V5 slot change on recall"**
+
+[L16 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: NAM controls are p[27..32]; the marker is p[33..34]; p[35] is the record level.
+NEW: NAM controls are p[27..32]; the marker is p[125..126]; p[127] is the record level.
+
+[L17 ASSISTANT]
+**Edit 13 — §7 "Things the app must never do", row 1**
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | 1 | Send CC 29 or CC 30 on V5 | Overwrites the NAM marker p[33]/p[34] | H |
+NEW: | 1 | Send CC 29 or CC 30 on V5 | Corrupts p[33]/p[34] (stock preserve bytes since r9); NAM marker is now at p[125]/p[126], safe from these CCs | H |
+
+[L18 ASSISTANT]
+Now let me verify all changes look correct by reading the affected regions:
+
+[L26 ASSISTANT]
+There's one more stale reference — line 25 in the §0.1 "Resolved conflicts" table still says `p[35] is reused as the USB record level (§2.4)`. That was conditional on the old r6 marker at p[34]; since r9 it's p[127].
+
+I see there's a residual reference at line 25 in the §0.1 conflict resolution table:
+`| Bytes 11, 14, 19, 26, 35, 48, 53, 60, 69, 74, 81 | Mightier: per-block "Count" bytes | FW RE: block header / constant bytes, never CC-addressable | Same bytes, two names. Preserve them as read. In V5 **p[35] is reused** as the USB record level (§2.4). | H |`
+
+This says "In V5 **p[35] is reused** as the USB record level (§2.4)." But since r9 moved the record level to p[127] (not p[35]), this resolution note is now wrong. It should be updated.
+I'll fix that reference too, and then double-check that lines 925 and 960 got updated properly.
+
+[L27 ASSISTANT]
+**Edit 14 — §0.1 conflict resolution table: p[35] record-level note → p[127]**
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | Bytes 11, 14, 19, 26, 35, 48, 53, 60, 69, 74, 81 | Mightier: per-block "Count" bytes | FW RE: block header / constant bytes, never CC-addressable | Same bytes, two names. Preserve them as read. In V5 **p[35] is reused** as the USB record level (§2.4). | H |
+NEW: | Bytes 11, 14, 19, 26, 35, 48, 53, 60, 69, 74, 81 | Mightier: per-block "Count" bytes | FW RE: block header / constant bytes, never CC-addressable | Same bytes, two names. Preserve them as read. In V5 (r9+) **p[127] is used** as the USB record level (§2.4); p[35] is now just a count byte (preserve). | H |
+
+[L28 ASSISTANT]
+Now verify the §4.2 seed defect and §4.3 recall-change rows:
+
+[L29 ASSISTANT]
+All marker references are now updated. Let me do one final sanity check to make sure there are no stale "NAM marker p[33]" or "p[33]=78" style references left:
+
+All the marker references look correct now. Let me also do a final check for any remaining stray references to p[33]/p[34] as the NAM marker location (not just preserve).
+
+[L30 ASSISTANT]
+Good — the only remaining `p[33]/p[34]` mention is in the new explanatory text that explicitly says they are *inert since r9*, which is correct. Let me also verify the §7 row:
+
+The only remaining mention of `p[33]/p[34]` is in the context of explaining that they are NOW INERT (the note in the "Bytes the app must not set" table). That's correct - it's intentional context, not a stale reference saying the marker is at p[33]/p[34].
+
+Let me also check the §7 "Things the app must never do" row 1:
+
+[L32 ASSISTANT]
+All 14 edits are in place and verified. Here is the exact change log:
+
+---
+
+### Changes made to `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md`
+
+| # | Location | Line(s) | What changed |
+|---|---|---|---|
+| 1 | **§0.1 Resolved conflicts** (count-bytes row) | 25 | `p[35] is reused as the USB record level` → `p[127] is used as the USB record level (r9+); p[35] is now just a count byte (preserve)` |
+| 2 | **§1.4 Reconnection** (Mightier row) | 116 | `CC 29/30, which breaks the NAM marker` → `CC 29/30 corrupt p[33]/p[34] (inert stock bytes since r9, but must be preserved for round-trip)` |
+| 3 | **§1.6.6 "What a write does"** | 261 | `G sets the marker p[33]=78 and p[34]=1 … sets p[35] and the marker version 2` → `p[125]=78 and p[126]=1 … sets p[127] and the marker version 2` |
+| 4 | **§1.7 CC map, row 29** | 382 | `AMP P7 · V5: marker 'N' … V5 must be 78. NEVER SEND on V5` → `AMP P7 … V5: inert since r9 (stock value 50); NEVER SEND on V5 (corrupts preset round-trip)` |
+| 5 | **§1.7 CC map, row 30** | 383 | `AMP P8 · V5: marker version … V5 1 or 2. NEVER SEND on V5` → `AMP P8 … V5: inert since r9 (stock value 50); NEVER SEND on V5` |
+| 6 | **§1.7 CC map — added note** | after 426 | New blockquote warning: CC 24/25/26 valid range is 0–24 (not 0–100); value > 24 silently reverts all 6 NAM controls to defaults; use NG SysEx ('G'), not raw CCs |
+| 7 | **§2.1 byte map, row 33–34** | 457 | V5 column: `NAM marker: p[33]=78 'N', p[34]=1 or 2` → `preserve (stock template value 50); V5 never reads or writes these as a marker since r9` |
+| 8 | **§2.1 byte map, row 35** | 458 | V5 column: `If p[34]==2: USB record level 0..96; otherwise preserve` → `preserve` |
+| 9 | **§2.1 byte map, row 125–127** | 484 | V5 column + confidence: `preserve; candidate home for a future V5 marker \| L` → `**NAM marker (r9+)**: p[125]=78 'N', p[126]=1 (controls only) or 2 (controls + record level p[127]); safe from CC 29/30 \| H` |
+| 10 | **§2.4 serialisation comment #6** | 558–559 | `Marker: write p[33]=78,p[34]=1 … manages p[35] … p[35]` → `Marker (r9+): write p[125]=78,p[126]=1 … manages p[127] … p[127]` |
+| 11 | **§2.4 "Bytes must not set" — count row** | 568 | Removed `35*` asterisk and footnote `*p[35] may only change through NV on V5` |
+| 12 | **§2.4 "Bytes must not set" — marker row** | 571 | `33, 34 \| V5 marker. Set only through NG/NV, never through CC 29/30` → `125, 126 \| V5 marker (r9+). Set only through NG/NV; p[33]/p[34] are now inert stock bytes since r9` |
+| 13 | **§2.4 "Bytes must not set" — tail range** | 573 | `0x74–0x7F (116–127)` → `0x74–0x7C (116–124)` (bytes 125–127 now have known NAM semantics) |
+| 14 | **§4.2 Seed defects** | 799 | `the marker p[33] was never set` → `the marker p[125] was never set` |
+| 15 | **§4 "Stock amps vs NAM slots" table** | 930 | `the marker is p[33..34]; p[35] is the record level` → `the marker is p[125..126]; p[127] is the record level` |
+| 16 | **§7 "Never do" row 1** | 960 | `Overwrites the NAM marker p[33]/p[34]` → `Corrupts p[33]/p[34] (stock preserve bytes since r9); NAM marker is now at p[125]/p[126], safe from these CCs` |

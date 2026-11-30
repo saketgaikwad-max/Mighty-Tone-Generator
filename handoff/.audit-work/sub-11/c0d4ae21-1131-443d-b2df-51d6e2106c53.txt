@@ -1,0 +1,1699 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: c0d4ae21-1131-443d-b2df-51d6e2106c53.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/c0d4ae21-1131-443d-b2df-51d6e2106c53.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 13, 2026, 1:49 PM (UTC+5:30)</timestamp>
+<user_query>
+Accuracy-first firmware task for the NUX Mighty Space NAM port (SPCNAM01). Do NOT flash anything. Do NOT edit existing files except where stated; put new code under ~/Guitar/mighty-tone/firmware/v5/ and outputs under ~/Guitar/mighty-tone/firmware/v5/out/. Be token-efficient (targeted scripts, small outputs). The work has a single deliverable; you may split internally if useful.
+
+READ FIRST: ~/Guitar/mighty-tone/research/firmware/space-audit/REPORT.md (root-cause audit) and BUILD-REPRO.md (how to build; Zig needs to run outside the sandbox because it writes ~/.cache/zig — request required_permissions all for build commands). Builder: ~/Guitar/mighty-tone/firmware/space_image_builder.py. Upstream reference: ~/Guitar/.research/mighty-nam/firmware/ports/v3/image.py, research/audit_reclaimed_code.py, research/candidate_vm.py. Sources: ~/Guitar/mighty-tone/firmware/mighty-nam-space-generated/. Stock Space payload: ~/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin; stock container ~/Guitar/mighty-tone/research/firmware/mighty-space/Firmware_NUX_MightySpace_MacOS_V3.0.4/NGA30W_V3.0.4.bin.
+
+VERIFIED ROOT CAUSE (independently confirmed): jump() writes LDR.W PC,[PC,#0]+literal without the upstream 00bf NOP pad, so at halfword-aligned hooks 0x5672 (amp_init) and 0x568a (bank_service) PC is loaded with garbage (0xf9a5f000, 0x3099f000) -> fault at boot.
+
+DO:
+1. Create v5/space_image_builder_v5.py (copy + fix): NOP-pad jumps when at%4==2 exactly as upstream image.py does (check upstream for how it handles the extra 2 bytes / patch length); assert every literal is word-aligned and every jump target has Thumb bit set; keep version_resp (0x1502c) and cmd_dispatch (0x24407) hooks DISABLED; move .retired_audio/.ARM.exidx to Space model-16 init region 0x1efe8-0x1f170 (verify that claim yourself first: model 16 vs 25 identity via descriptor table, and that nothing live references 0x1efe8-0x1f170 beyond descriptor entries); keep .text at 0x1f35c-0x20730; bank region cleared to 0xFF (no seeded presets).
+2. Linker/source changes needed for the retired_audio move and for the 4 mis-relocated USB addresses in REPORT.md (record/playback gain functions ~0x1113a/~0x111c2, buffers 0x20019658/0x20019758): VERIFY each true address with disassembly evidence before changing; apply changes in a copy of the generated source tree under v5/src/ (cp -R), not in place. Review the other 31 low-similarity relocations and list any that are hit by code compiled into this build (fix if verifiable, else flag).
+3. Port the upstream reclaimed-code audit to Space and run it on the candidate (no bypass). It must pass.
+4. Unicorn emulation (pip3 install --user unicorn if missing): emulate STOCK and CANDIDATE from the caller at 0x5b30 through amp_init and the banktext copy, plus a few calls of amp_process / audio callback / preset_select / active_dispatch with minimal peripheral stubs. Pass criteria: no fault, returns to caller, banktext copied to 0x2030f000, same control flow return points as stock, no writes outside STATE/BANKCODE/stock-owned RAM. Also emulate the v2 (flashed) payload and confirm it faults at 0x5672 — this validates the emulator reproduces the field failure. If full-reset emulation from the vector table is feasible, prefer it.
+5. Build the container v5/out/NGA30W_SPCNAM01_v5.bin plus sha256, change map, and a short hardware test ladder: what to observe at each step, and recovery steps.
+
+DELIVERABLE: v5/VERIFICATION-V5.md with every claim labelled VERIFIED (with evidence) / LIKELY / UNKNOWN, an honest confidence statement (no inflated percentages), and residual risks. Return a summary of 25 lines or fewer: emulation results (v2 fault reproduced? candidate passes?), list of changes, container path+sha256, and remaining unknowns.
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the audit report and build instructions, then work through the builder fix, verification, emulation, and container build.
+
+This is a large task, so I'll begin by reading the report and building the repro docs. I'll keep the pace efficient.
+
+[L4 ASSISTANT]
+Now the upstream reference `image.py` for jump/patch handling.
+
+I'm turning to the upstream image.py file now to see how it deals with the jump logic.
+
+[L6 ASSISTANT]
+Upstream pads with `00bf` before the LDR (10-byte patch, no stock-byte check). Now let me look at the generated source tree, linker script, and relocation map.
+
+I'm checking whether the upstream address is word-aligned: 0x6a38 is, but the Space address 0x568a is not, while PP at 0x5868 is.
+
+I'm checking the padded patch's layout: the pad sits at `at`, the LDR.W lands on an aligned address, and its literal falls at at+6, so the 10 overwritten bytes don't break anything. The function is fully replaced, and the entry jumps away, so only external branches into the middle would matter. Next I'll look at the generated source tree and the linker script.
+
+[L9 ASSISTANT]
+Now let me find the USB-audio addresses and other stock addresses referenced in sources.
+
+I'm noting that clang++ handles the compile step and zig handles the link, and now I'll search the source for the USB addresses.
+
+[L11 ASSISTANT]
+I'm comparing against the upstream version first, and I'm also noting a few extra addresses to check: 0x2000c81c, 0x20013df0, 0xad61, and 0x2000687c.
+
+[L12 ASSISTANT]
+The generated source was translated from the V1.5.6 base. Let me check the upstream V3.0.5 port's relocation data to trace each address through.
+
+I'm noticing a mismatch: the upstream source in .research seems to use different buffer and gain addresses than the probe_audio calls the report lists, so I'll need to sort out which version each one belongs to.
+
+I'm comparing the V1.5.6 source against the V3.0.5 port, since the report's probe_audio addresses seem to match V3.0.5 rather than the upstream I was reading. I'm tracing how the buffer and gain addresses shift through each relocation step to Space, and I need to check the V3.0.5 usb_audio sources and the prepare.py relocations to confirm the chain.
+
+[L13 ASSISTANT]
+I'm following the chain from V1.5.6 through V3.0.5 to Space, and now I need to find where the Space composed relocation map lives. I'll look for space_prepare.py and its relocation JSON.
+
+[L14 ASSISTANT]
+I'm going to verify every address literal in the compiled-in sources by writing a script that maps V1.5.6 addresses to Space, computes the matching V3.0.5 address through the upstream relocations, and compares bytes for functions and RAM references. The earlier report already flagged 37 entries as low confidence, so next I'll check the composed JSON structure and the fn_match.py script.
+
+I'm checking the fn_match.py script in space-audit.
+
+[L14 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 -c "
+import json
+for f in ['space-relocations-composed.json','space-relocations.json','space-relocations-de]
+
+[L15 ASSISTANT]
+I'm comparing the relocation file's PP(V3.0.5)→Space mapping with the composed V1.5.6→Space entry, and checking whether 0x1488d appears in the composed values for the USB entries.
+
+[L15 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 -c "
+import json
+c=json.load(open('space-relocations-composed.json'));s=json.load(open('space-relocations.j]
+
+[L16 ASSISTANT]
+The composed map chains V1.5.6 → PP V3.0.5 → Space. Next I'll extract every substituted literal in the sources actually compiled into this build, with each entry's confidence.
+
+I'm checking the REPORT's claim that v2 has literals at 0x20015a30/0x20015b30 that should map to 0x20019678/0x20019778, since V1.5.6 source seems to contain 0x20015a30 too. I'll grep the generated source for 0x20000730 and 0x20000828 to see where those addresses actually appear. Then I'm planning a script, `v5/reloc_audit.py`, that lists every hex literal across the compiled-in sources and headers.
+
+I'm now planning a practical shortcut: diff the generated tree against the upstream sources for the compiled-in files to get a list of literal substitutions as (PP156, Space) pairs. After that I'll classify each pair by its confidence and deep-verify the ones that aren't already marked verified. First I need the build's compiled source list for the given flags, and the diff itself.
+
+[L17 ASSISTANT]
+I'll set up `v5/`, copy the source tree, and build a baseline ELF so I can extract exactly which stock addresses the compiled code references.
+
+I'm planning to build the ELF and scan its code for literal-pool words and branch targets that land in stock code outside CODE and BANKCODE. Each stock address the compiled image actually uses should show up that way, and I'd map those back through the composed map to check confidence, which makes the "hit by compiled code" check exact.
+
+I'm going to set up the v5 directory and copy the source tree over, then build the baseline ELF in a separate output folder, starting with the copy step first.
+
+[L18 ASSISTANT]
+I'm wondering whether removing the models/*.nam files from the copy will break the build, but model_weights.hpp is already in the target, so the models directory probably isn't needed for it. That's fine since this is only a copy. Next I'll build the baseline from the original generated tree into v5/out/build-orig.
+
+[L19 ASSISTANT]
+zsh doesn't word-split variables; I'll use a small build script instead.
+
+[L19 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/build_elf.sh]
+#!/bin/bash
+# Usage: build_elf.sh <source-tree> <build-dir>
+set -euo pipefail
+cd "$1"
+python3 tools/build_link_firmware.py "$2" \
+  --stock-chain --m7-conv --fast-bypass --m7-dense --prime-state \
+  --irq-timing --listening --early-output --output-buffer \
+  --preset-bank --performance --tuner --fx-
+
+[L20 ASSISTANT]
+The build hash matches, so I'm moving on to pulling stock references out of the ELF. I'll look for literal pool words and branch targets that fall outside the CODE, BANKCODE, AUDIO_BODY and STATE ranges, then check them against the composed map. Function symbols can mark the boundaries, but literal pools are hard to spot with a linear sweep, so I'm weighing a simpler scan of aligned words in the allocated sections for values in the 0x400 range.
+
+I'm going to check the code-pointer range on the scan: odd values from 0x400 up to 0x2c000, plus the RAM and flash windows. A few small odd integers could be constants rather than pointers, so I'll list them and inspect each one. Then I'll look every hit up in the composed reverse map and check its confidence through the detail entries keyed by PP address. I'm about to write v5/stock_refs.py.
+
+The baseline ELF's sha256 matches the documented value. I'm writing a script to list the stock addresses it references and join them with the relocation confidence data.
+
+[L20 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/stock_refs.py]
+#!/usr/bin/env python3
+"""List stock addresses referenced by a linked ELF (literal words + direct branches).
+
+Joins each with the composed V1.5.6->Space relocation map and its confidence.
+Usage: stock_refs.py <elf> [--json out.json]
+"""
+import json, struct, sys
+from pathlib import Path
+from elftools
+
+[L21 ASSISTANT]
+Too noisy — the raw word scan picks up model weight data. I'll restrict it to PC-relative literal loads, MOVW/MOVT pairs, and direct branches.
+
+Too many hits, since the word scan is also picking up model weights and code bytes. I'll limit it to literal-pool words that PC-relative loads actually read, plus movw/movt pairs, which means disassembling functions and collecting those targets. I'm also wondering whether data tables in .rodata, like function pointer arrays, need coverage, and whether OBJECT-type symbols there should be included.
+
+I'm simplifying the scan to PC-relative literal loads, movw/movt pairs, and branches, and I'm also checking odd-looking code pointers inside object symbols for safety.
+
+[L21 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/stock_refs.py]
+OLD:     for base, data, sname in secs:
+        for i in range(0, len(data) - 3, 2 if False else 4):
+            v = struct.unpack_from('<I', data, i)[0]
+            k = classify(v)
+            if k and k != 'code-even' and not own(v):
+                out.setdefault(v, set()).add(('word', owner(base
+
+[L22 ASSISTANT]
+The scan misses addresses below 0x10000 that the compiler materialises with a lone MOVW (e.g. `0xad61`). I'll add those and also cross-check against a source-level literal list.
+
+I'm checking whether the list of call sites is missing entries: 0xad61 is reached through a register branch in usb_begin, so the filter may be dropping indirect calls. It could be that the address is built from a base plus offset that the compiler combined, which would explain why it isn't listed. I also suspect several stock functions should show up as callers and don't.
+
+I'm wondering if a movw with no matching movt is the reason these targets never appear: values under 0x10000 only need the movw, so my pairing logic skips them. I'm considering flagging standalone movw immediates that look like code addresses, and also checking hex literals from the source against the ELF.
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/stock_refs.py]
+OLD:                 elif m.startswith('movt') and len(ops) == 2 and ops[0].reg in movw:
+                    add((ops[1].imm << 16) | movw.pop(ops[0].reg), 'movw/t', name)
+NEW:                 elif m.startswith('movt') and len(ops) == 2 and ops[0].reg in movw:
+                    add((ops[1].imm << 
+
+[L23 ASSISTANT]
+I need to check the stock addresses the source list leaves out, especially 0x20000284, 0x2000028e, 0x20000530 and 0x2003ff80, since some of them may never reach the composed map. There's also a flag: the report says 0x6f5d is used by mpp_probe_audio in this build.
+
+Checking the 0x6f5d claim against the build: the report called it "not in the usb_nam build," but stock_chain_firmware.cpp is the main file, so it is compiled. Line 551 is the context to look at. 0xd851 at stock_chain_firmware.cpp:496 doesn't appear in the ELF references, so it may be conditionally compiled out. The 0xda32, 0xda3d and 0xda3f values look like byte offsets into the 0xda00 hook area, and 0x1187c and 0x11988 at listening.cpp:93 need their source lines checked. Then I'll go through the compiled-in verification list.
+
+I still need to confirm the PP firmware is actually V3.0.5 before I can trust the port comparison. Once that's settled, I'll match each PP function that loads a given literal against its Space counterpart, and check that the Space function uses the matching literal in the same position.
+
+I'm writing a verification script that compares each PP and Space address pair: first by instruction similarity for code addresses, then by finding literal-pool loaders and their matching Space functions for RAM addresses, allowing small offset variants. I'm checking the loader helper next.
+
+Several compiled-in addresses need checking; `0x6f5d` is compiled in via `mpp_probe_audio`, contradicting the report. I'm reading the helper scripts and source lines next.
+
+[L24 ASSISTANT]
+`0xd851` and `0x9763` are called in source but my scan didn't catch them. Let me disassemble `mpp_probe_audio` to see how the compiler materialised them.
+
+I'm checking whether the calls to 0xd851 and 0x9763 show up in the ELF references, since they seem to be made through a register loaded with movw rather than a direct branch. The earlier movw-only capture might have missed a value that is used later, but mpp_probe_audio is listed as the user for several addresses, so I need to see whether that region covers these calls.
+
+Those two addresses don't appear in the ELF references even though the calls look real. The compiler may be computing them with subtraction on a reused register, so I'll disassemble mpp_probe_audio and see how 0x9763 and 0xd851 actually get produced.
+
+[L24 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from elftools.elf.elffile import ELFFile
+from capstone import *
+e=ELFFile(open('out/build-orig/nam-link]
+
+[L25 ASSISTANT]
+The scanner dropped a MOVW when the same register was reused. Quick fix, then rerun.
+
+I found the cause: the dict tracking `movw` by register was overwritten by a later `movw r0`, so the earlier `#0xd851` never got recorded. The fix is to also log the `movw` value when it gets overwritten, and the source-level list should still cover the base-plus-offset patterns.
+
+I'm adding a flush step to the scan: if a movw for a register is already pending when another one arrives, the older value gets recorded before the new one replaces it.
+
+[L25 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/stock_refs.py]
+OLD:                 if m.startswith('movw') and len(ops) == 2 and ops[1].type == ARM_OP_IMM:
+                    movw[ops[0].reg] = ops[1].imm
+NEW:                 if m.startswith('movw') and len(ops) == 2 and ops[1].type == ARM_OP_IMM:
+                    old = movw.get(ops[0].reg)
+               
+
+[L26 ASSISTANT]
+Now the core check: a verifier that, for each PP→Space pair actually used, compares function bodies (code) or the literal loaded at matched PP/Space loader sites (RAM).
+
+I'm checking the low constants (0x74f, 0x1d5b, 0x1fff, 0x3fff and the even codes), which look fixed. The unmapped RAM addresses at 0x20000284 and up, possibly in PP as well, could be ITCM/DTCM or hardware-specific, so I'll compare the values in the V1.5.6 source against the V3.0.5 port to see whether they stayed unrelocated.
+
+I'm writing a verification script to compare each PP address against its Space counterpart: scoring code pairs by instruction similarity, and for RAM addresses, matching the surrounding instruction window around each loader and checking that the literal in the matched Space window agrees.
+
+[L26 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_relocs.py]
+#!/usr/bin/env python3
+"""Independently verify PP V3.0.5 -> Space V3.0.4 address pairs from disassembly.
+
+code: mnemonic similarity of the PP function vs the Space function, plus the
+      best-scoring Space location for the PP signature over the whole code image.
+ram:  every PP instruction that PC-
+
+[L27 ASSISTANT]
+I'm wondering whether the 32-instruction mnemonic signature is too strict, since the compiler may reorder things, so I'm considering a 16-instruction window and skipping very short functions. The PP function at 0xde24 calls these routines at e1b6 and e1be, which suggests a call-site correspondence approach could be a stronger structural match.
+
+I'm now thinking about matching by caller relationships rather than instruction signatures: for a target function in the PP code, I'd find the call sites that reach it, locate the matching context in the other binary, and read off the corresponding call target there as a vote. I'd also include literal-pool loads of the address for indirect references, and widen the context window progressively until the match is unique.
+
+Pure mnemonic matching is too fragile across compiler builds, so I'm switching code verification to call-site votes and widening the context when a case is ambiguous.
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_relocs.py]
+OLD: def ram_pair(pp, sp, ctx=20, pre=8):
+    votes = Counter(); n_load = 0
+    lin_pp = linear(PP, 'pp'); idx = {a: k for k, (a, _, _) in enumerate(lin_pp)}
+    lin_sp = linear(SP, 'sp')
+    for L in loaders(PP, pp, 'pp'):
+        n_load += 1
+        k = idx[L]; s = max(0, k - pre)
+        sig = [x
+
+[L28 ASSISTANT]
+Confirmed USB at 0x11139 and 0x111c1 through the probe_audio call sites. For the buffers, 0x20019658 has one vote and 0x20019678 is the +0x20 variant, but the play buffer at 0x20019758 is still ambiguous, so I want more evidence on the buffer gap.
+
+I'm checking whether the Space and PP buffer layouts match by comparing the literal pool loads in the Space gain functions with the PP ones. There's also a probe_audio call at 0xe1b2 in PP that reaches 0x11448, which my call-site matching flagged as ambiguous, so I want to disassemble both probe_audio regions side by side and check the callers at 0x653d and 0x65f1.
+
+I'll list the stock Space 0x11444 function's branch targets in order and compare them with the ones from PP 0xe19c, since the replacement should call the same stock functions.
+
+USB gain functions are confirmed via call-site matches, and since several others remain ambiguous, I'm comparing the stock probe_audio call sequences directly.
+
+[L28 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from capstone import *
+from capstone.arm import *
+R='/Users/saket.gaikwad/Guitar/mighty-t]
+
+[L29 ASSISTANT]
+I'm comparing the opening call sequences for the two modules, and both follow the same structure. Next I'm trying to map which address corresponds to the PP routine, since the probe is calling a different address first than the stock one.
+
+I'm checking the upstream source to confirm which address the stock build calls second in probe_audio, since the probe's 0xd851 looks wrong against the structural match with 0x158ac. I'm also verifying what 0x9763 corresponds to in the PP mapping, and I'll compare the instruction sequences of those two bodies to be sure.
+
+I'm now comparing the USB buffer literal lists at Space 0x11138 and 0x111c0 against the PP addresses 0xde24 and 0xdeb8.
+
+The first five PP values match Space values one-for-one, so the source value 0xd851 should map to 0x158ad. Next I'm checking the buffer literals in the gain functions against the upstream source.
+
+[L29 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from capstone import *
+from capstone.arm import *
+R='/Users/saket.gaikwad/Guitar/mighty-t]
+
+[L30 ASSISTANT]
+I've confirmed the USB buffer addresses in two spaces, and they line up with the mirrored PP regions, so the mapping holds.
+
+I'm checking the 0x11448→0x158ac pairing, which has similar structure and a strong call-site correspondence, so I'm leaning toward marking it verified. The 0x653c→0x6f5c pairing looks wrong: the similarity is low and the literals don't match, so I need to find the real Space counterpart of that headphone-volume function by searching for its callers.
+
+I'm now going to search for the true Space counterpart of PP 0x653c, since its literals don't match the Space candidate at 0x6f5c. The other pairs in this batch are already confirmed: 0x65f0→0x6f98 at 45/45 and 0x82b4→0x9770 at 13/13.
+
+USB buffers are confirmed at Space 0x11138 and 0x111c0, matching the PP literal slots. The headphone-volume smoothing at 0x6f5d looks wrong (only 3 of 21 mnemonics match), so I'm searching for its true equivalent.
+
+[L30 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import sys,struct
+sys.path.insert(0,'space-audit')
+from fn_match import fn,best,pp,sp
+from capsto]
+
+[L31 ASSISTANT]
+Space `0x6f5c` has no direct callers at all, which is a red flag. PP's only caller is at `0xe4f8`; I'll locate that site's Space counterpart.
+
+I'm checking whether space 0x6f5c has any direct BL callers, since it may be reached through a pointer instead. The PP caller at 0xe4f8 sits inside the stock audio callback near probe_audio, so I'll find the Space equivalent of that region and compare its call sequence.
+
+I'm still looking for the PP code around 0xe4c0 to 0xe520, which may belong to a separate audio function rather than probe_audio. My plan is to take that instruction window and find its closest match in the Space binary.
+
+[L31 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V
+lin=V.linear(V.PP,'pp');idx={a:k for k,(a,_,_) in enumerate(lin)}
+k=idx[0xe4f]
+
+[L32 ASSISTANT]
+I'm checking whether the PP caller near 0xe4f8 matches the stock audio callback, which might line up with something around 0x1171a in Space. My plan is to disassemble both call regions and compare the call lists, since the probe_audio address pairing seems to hold up.
+
+I'm lining up the calculated offset of about +0x32a8 against the 0xe4f8 address, which lands near 0x117a0 in Space. Next I'll dump the call sequences for the PP range 0xe3a0–0xe600 and the Space range 0x11640–0x11900 so I can compare them.
+
+[L32 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct
+from capstone import *
+from capstone.arm import *
+import verify_relocs as V
+cs=V.cs
+def s]
+
+[L33 ASSISTANT]
+PP calls `0x653c` right after a pair of `0x3754` calls; Space has `bl 0x1692e` near that spot and then a stretch with no calls. Comparing `0x1692e` and the inline Space code with PP `0x653c`.
+
+Looking at the branch targets and the call pattern in this listing, the same few functions keep getting called from different addresses.
+
+Comparing the two binaries, the Space call at 0x3744 lines up with the Player call at 0x3754, and 0x11400 looks like the counterpart of 0xe130. The Space side also has an extra call at 0x1692e that I need to match up. Its literals suggest it could be the equivalent of the 0x653c routine, possibly moved earlier. Next I'll dump the literals on both sides to check.
+
+[L33 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V
+cs=V.cs
+def dump(b,a,n,stop=True):
+  r=[]
+  for i in cs.disasm(b[a:a+n],a):
+ ]
+
+[L34 ASSISTANT]
+I'm ruling this one out: the routine at 0x653c is the master volume handler, which maps the volume setting through a lookup table, applies a gain multiplier, and then passes the result through a smoothing step at 0x381c.
+
+I'm checking the Space side now: I need functions that load 0x2000687c, reference 0x3f7d70a4, and call the smoothing and multiply routines, with the Space addresses shifted to match. The literal pool at 0x6f5c has the matching constants, but no callers show up for it, so I'm dumping that region to see whether the real entry sits a bit earlier or the code was restructured.
+
+That PP `0x653c` is just master-volume smoothing, not the one I need, so I'm dumping space `0x6f5c` next to see whether it's the same logic restructured.
+
+[L34 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V
+cs=V.cs
+for i in cs.disasm(V.SP[0x6f40:0x6fa0],0x6f40):
+  v=V.lit_of(V.SP,i);]
+
+[L35 ASSISTANT]
+I'm working through a volume smoothing routine at 0x6f5c: it reads a settings byte, clamps values at or above 0x65 down to 0x32, pulls from a lookup table, and stores the result into a struct field. It makes a call with a fixed float constant over 8 samples, and I'm now trying to pin down the arguments being passed to the 0x381c helper.
+
+I'm comparing the argument layout of the 0x381c call in the PP version against the 0x380c call in this one, mapping which pointers go to the input and output channels. The main question is whether both can share the same four-pointer signature, since the PP version routes through intermediate buffers before copying out.
+
+I'm now checking whether the 0x380c call matches the PP version's argument order, which looks like input-left, output-left, input-right, output-right. The layout lines up, so this is probably a functional equivalent, though I haven't yet found how the function is reached since no direct calls show up in this space.
+
+I'm going to run the verifier across every mapped pair next, starting with the RAM addresses that were already confirmed as base-plus-offset.
+
+Space `0x6f5c` matches the PP master-volume smoother, including its clamp, coefficient, and the `0x380c` call, so I'm leaving it unchanged and marking it LIKELY. Running the verifier across all mapped addresses next.
+
+[L35 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF' 2>&1 | tee out/reloc_verify_orig.txt
+import json,verify_relocs as V
+rows=json.load(open('out/stock_refs]
+
+[L36 ASSISTANT]
+I'm going through the remaining FAILs one by one. The 0x6f5d match stays as a likely semantic match. Both 0x6f99 and 0x9763 are already verified by their bodies and call-site correspondence. 0x99b1 still needs a check: its body matches 16/16 with a flash read, and it looks like a sibling of 0x98.
+
+I'm re-checking the rest of the FAILs. 0x9e6d's body matches 16/16, though I need to see whether a hook at 0xa114 in the codec startup changes that. 0xac4d matches 16/16 and also sits in 0x25fe0. 0xe847 matches 16/16. Several addresses need fixes: 0xd851 to 0x158ad, 0x10ec9 to 0x11139, 0x168a1 to 0x111c1, 0x200006e8 to 0x20019658, and 0x20010d14 to 0x20019758.
+
+I'm checking whether the struct offsets for 0x20006884 and 0x2000688c hold, since the Space code reads the settings pointer at a different offset than the preset-switch code does. I'll look at the preset_runtime.cpp uses at lines 55, 73, 119 and 155 before deciding whether that fix stands.
+
+I'm checking whether 0x20014928 is actually a clock value: the source reads it and expects 24000000, which matches the literal-pool adjacency with 0x2001492c. I'll look for any Space code that loads that address and for a stored 0x16e3600 nearby, and I'm also still looking into 0x20015d98, which remains ambiguous.
+
+I'm now checking a remaining batch of unmapped addresses and base-plus-offset ones, starting with the source lines that reference them.
+
+Most remaining FAILs have full body matches and look fine; the settings-struct offsets, 0x2000a180 (where the vote disagrees), 0x20014928, 0x20015d98 and the unmapped RAM constants need real checking, so I'm reading their source usage now.
+
+[L37 ASSISTANT]
+I'm noting that two address ranges are unmapped and may differ between V1.5.6 and the PP port, so I need to grep the upstream target to confirm they match.
+
+I'm checking the callback table at 0x20000530 in Space, looking for code that loads that address and whether stock dispatch uses it. I also want to see if the codec init table at 0x20000284 appears near the codec_startup hook at 0xa114, so I'll grep both Space and PP for literal loads of those values.
+
+The address-looking constants `0x2003ff80` and `0x3031504e` are not real addresses. I still need to check the unmapped RAM tables at `0x20000530` and `0x20000284`, plus the settings-struct offsets, and I'm checking the literal loaders in both firmwares next.
+
+[L37 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V
+for v in [0x20000530,0x20000284,0x2000687c,0x20006884,0x2000688c,0x200068b4,0]
+
+[L38 ASSISTANT]
+I'm checking how the PP at 0x20000284 gets loaded around 0x8c8c, near the codec startup hook, since there's no direct literal load for it. I'm also comparing the 0x2000a180 and 0x2000a5c4 addresses against the PP loader at 0x1535c.
+
+I'm now checking the 0x2000a5c4 address against the PP loader at 0x1535c, and what 0x2000a180 is in Space, which looks like the stock preset table copied from a source base plus slot offset. I'm comparing the stock preset_select at PP 0x6a38 with Space 0x73d0, since its literal destinations line up with the code around 0x73d0. I want to see which source address Space 0x73d0 uses as "from".
+
+Space's stock preset_select confirms the three destination addresses; next I'll disassemble PP 0x6a38 and Space 0x73d0 together to check the source table and slot-byte access.
+
+[L38 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V,itertools
+cs=V.cs
+def dump(b,a,n):
+  r=[]
+  for i in cs.disasm(b[a:a+n],a):
+ ]
+
+[L39 ASSISTANT]
+I'm checking the two slot addresses: the PP form resolves to 0x20009838 + slot*128, which matches the source. The Space form resolves to 0x2000a5c4 + slot*128, so the 0x2000a180 I had is wrong. The vote also landed on 0x2000a5c4, and that's the value compiled into mpp_st.
+
+Now I'm checking the Space-side destinations, where the struct offsets don't line up with the PP layout. The PP settings base plus the same offset gives a different Space address, so the struct layout seems to differ between the two builds. That makes the 0x20006884 pointer suspect, since it's derived from the PP base plus 8. The slot index and occupied-mask reads both go through pointers at that base, so they need the same check.
+
+I'm checking the PP-side struct reads now: the volume and mute bytes come from a global settings pointer at 0x20014968. On the Space side the volume offset is 0x54 through 0x2000687c, which suggests a different struct. I still need to locate the Space code that stores the current preset slot number, so I'll search the PP code for the 0x20014968 load followed by a byte access at offset 2.
+
+Next I'm matching the PP sites that load 0x20014968 and then read the pointer at offset 8, to find the matching Space code.
+
+Space's preset table is at a different offset than assumed, so the preset source is `0x2000a5c4 + 128*slot`, and since this sits on the stock preset-recall path it needs fixing. I'm tracing PP accesses into Space next, since the PP and Space global-settings layouts differ.
+
+[L39 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V
+from capstone.arm import ARM_OP_MEM
+cs=V.cs
+lin_pp=V.linear(V.PP,'pp');idx={a]
+
+[L40 ASSISTANT]
+I'm checking the byte-2 results on both sides, and I still need to confirm that the base address in Space holds at that point.
+
+I've confirmed that the byte-2 slot lines up on both sides, since the Space base 0x2000687c plus 8 gives the same byte I checked in the Panel. The +16 pointer also matches, though I'm less sure about the inner byte 0x13 because I haven't seen a direct store to it on the Panel side yet. The struct at +8 clearly has different field layouts between the two, so I'll limit my reliance to byte 2 there.
+
+I'm now wondering whether the preset struct is laid out the same way in both firmwares. The Space volume sits at a different offset than the Panel's, so if the preset fields differ too, every source access to them would be off, which would be a serious problem to check.
+
+I'm now checking whether the preset buffer pointer at +0 is the same across both firmwares, since the Space side copies its preset to a different address than the Panel does. If the preset byte layouts differ, every source access to those fields would be off, so I need to compare the accesses through that pointer.
+
+I'm checking whether the preset-layout concern holds beyond the byte-2 match, since the Space and Panel may store master volume differently inside the preset. I'll repeat the same comparison for the preset pointer at offset 0, because if those preset fields don't line up, every source read of them would be wrong, not just the four addresses I've already fixed.
+
+I'm going to check the preset layout directly, starting with the pointer at offset 0.
+
+The `[+8]` pointer's current-slot byte matches in Space, and `[+16]` sits at the same offset, so those addresses hold, but other fields inside that struct are offset differently. I'm checking whether the preset record behind `[+0]` has the same layout next.
+
+[L40 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat > field_map.py <<'EOF'
+"""Map PP field offsets reached through *(base+disp) to Space offsets via matched sites."""
+im]
+
+[L41 ASSISTANT]
+I'm checking the structure offsets against the preset layout: the preset fields line up, and the byte at +0x10 and the one at +8 both match their expected values. I'm now looking at whether anything else reads from +8, and the grep only shows the byte at offset 2 being used, while the other controls go through the preset pointer instead.
+
+Now I'm checking the address 0x20014928, which holds the value 24000000. Searching both binaries for that literal should show what writes it. I also want to look at the code near 0x20000284 and the callback table at 0x20000530 to see how those are accessed.
+
+The preset record at `[+0]` and byte `0x13` at `[+16]` match across all observed sites, and I'm now checking the 24 MHz clock check, the codec table, and the callback table.
+
+[L41 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V,struct
+cs=V.cs
+def dump(b,lo,hi):
+  return ' ; '.join('%x %s %s%s'%(i.address]
+
+[L42 ASSISTANT]
+The disassembly came back empty, so I suspect the Thumb/ARM mode decoding is failing at those offsets, possibly because 0x8c84 sits inside data. I'll switch to a non-detailed disassembly with skipdata enabled, then check the upstream codec_startup.cpp to see what 0x20000284 refers to, along with the PP hook region around 0x8c96.
+
+[L42 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && sed -n 30,56p src/target/link/codec_startup.cpp; python3 - <<'EOF'
+import verify_relocs as V
+from capstone import *
+c=Cs(]
+
+[L43 ASSISTANT]
+I've found another defect: the Space codec table base is 0x20000274, not 0x20000284, so the startup hook at 0xa114 passes a different pointer than the current condition checks for. That means the mpp_codec_startup_seen flag never gets set on Space, and I need to check what the bank_init, fx_init, cut_eq_init and tuner_init calls above it depend on.
+
+I'm checking whether the bank_init, fx_init, cut_eq_init and tuner_init calls above depend on the same condition, so I'm reading lines 1-30 of codec_startup.cpp. I also need to confirm the other Space offsets (0x200002b8, 0x200002c2, 0x2000028e) against the table layout and find code that references them.
+
+On Space the codec register table sits at 0x20000274, not 0x20000284 as carried over from PP, so the data check in mpp_codec_startup_write never matches. I'm checking what else that function gates next.
+
+[L44 ASSISTANT]
+I'm checking whether the codec startup write runs before amp_init, since the banktext copy seems to happen on the first codec write call and both functions reference the same 0x303a6000 address.
+
+I'm weighing whether the codec startup write runs before amp_init and the audio IRQ, since the ordering affects whether the banktext copy happens in time. That copy isn't gated on the table address, so the 0x284 issue only touches the ADC short-delay write and the status page, making the feature benign on its own. Changing a codec register based on PP knowledge could be risky if Space's codec isn't the same AK4619, so I'm inclined toward the minimal-risk option while I compare the initial codec table values.
+
+I'm going to defer any address corrections until the C-runtime data is available, since the fix only makes sense if the Space codec's 21-byte table matches the PP one. I also want to find out how the 0x20000530 callback table is used, so I'll look at how the stock dispatcher reads it.
+
+I'm comparing the literals in the stock PP dispatcher at 0xb23c against the Space one at 0xda00 to pin down the base address of the 0x20000530 table.
+
+The BANKCODE copy runs on the first codec write regardless of the table check, so the 0x20000284 mismatch only disables the ADC short-delay tweak. I'm comparing the initialised codec tables in emulation before deciding on a fix, then checking the effect callback table at 0x20000530 in the stock dispatchers.
+
+[L44 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && sed -n 74,84p src/target/link/active_chain.cpp | cut -c1-180; python3 - <<'EOF'
+import verify_relocs as V,itertools
+from ]
+
+[L45 ASSISTANT]
+I'm working through the node table layout: the PP table sits at 0x200005d0 with 11 nodes, and the Space data appears to be shifted by -0x10 in this region. If that holds, the upstream callback table at 0x20000530 would likely move to 0x20000520, but I still need evidence of which code reads it before I'm sure.
+
+I'm checking whether the table at 0x20000530 is filled by the C-runtime copy, so I'm planning to emulate that startup for both PP and Space and compare the code pointers in each table. Next I need to find the Space reset handler and the scatter-load call.
+
+The stock dispatcher table sits at 0x200005d0 in PP versus 0x200005c0 on Space, the same −0x10 shift as the codec table, so the callback table is likely 0x20000520 there. I'm emulating the C-runtime init on both firmwares to confirm it, starting with Space's entry point.
+
+[L45 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V,struct
+from capstone import *
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB|CS_MODE_MCLASS);]
+
+[L46 ASSISTANT]
+Reset → SystemInit → `__main`; PP scatter-load is at `0x22641` and the Space twin at `0x25c71`. Now the shared Unicorn harness, starting with the C-runtime emulation for both firmwares.
+
+I'm matching the scatterload routine at 0x22641 against the Space function at 0x25c71, and I've noted the reset path: SystemInit at 0x24a55, then __main at 0x25fd1 running scatterload before main. For the Unicorn emulator, I'm planning to map flash across 0 to 0x2c000, and to map the payload at the 0x30040000 alias as well, since code sits at address 0 and the XIP mirror is the other view of it.
+
+I'm setting up the emulator memory map now: the ITCM region from 0 to 0x40000 gets the start of the payload, and the OCRAM range around 0x20000000 to 0x20400000 gets mapped as RAM, since the state and bank-code addresses fall there. Peripheral and system regions will be mapped as RAM too, with read hooks for peripherals. Next I'll write the common setup file and run the C runtime for both images, then compare the codec and callback tables.
+
+[L47 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emu.py]
+#!/usr/bin/env python3
+"""Minimal Unicorn harness for Mighty Space / Plug Pro payloads (offline only).
+
+Memory model: ITCM 0..0x40000 = payload[:0x40000]; XIP flash alias at
+0x30040000 = whole payload; RAM 0x20000000..0x20400000 (DTCM + OCRAM, prefilled
+0xA5 so uninitialised reads are visible); peri
+
+[L47 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import emu,struct,json
+R='/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/'
+PP=open(R+'plugpr]
+
+[L48 ASSISTANT]
+Unicorn died with SIGILL, likely the sandbox blocking JIT memory. Re-running outside the sandbox.
+
+Exit 132 is SIGILL, so unicorn is crashing inside the sandbox, possibly because its JIT needs executable memory mappings. I'll rerun it with full permissions.
+
+[L48 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat > crt_compare.py <<'EOF'
+"""Emulate stock PP and Space C-runtime init; compare RAM tables referenced by the port."""
+]
+
+[L49 ASSISTANT]
+I'm comparing the callback tables on the two devices: the PP table at 0x20000530 lines up with the Space table at 0x20000520, with the same callback, flags and id layout. Entry 4 matches the amp_process callbacks on both sides, and entry 5 pairs the cut eq handlers. The problem is that the source reads Space using the PP address, so the id*12 offsets come out shifted by 16 bytes.
+
+I'm checking the callback dispatch next: the active-chain dispatcher on Space still reads the table at 0x20000530, so the wrong words get called as handlers. That makes a second boot-level fault on top of the jump fix. I'm also comparing the codec tables, which are nearly identical apart from a couple of registers, so their addresses need the same -0x10 correction.
+
+I'm checking whether the codec address shift is safe to apply: the tables look nearly identical, so the same -0x10 correction should hold, but I still need to confirm that the 0x2a8 and 0x2b2 regions on Space are the matching ADC/DAC filter caches before enabling the register write.
+
+I'm checking whether the 0x2b8 and 0x2c2 writes can be trusted, since they depend on the -0x10 shift holding for the codec region too. I'll confirm the call-site literal at 0xa10a, then look for PP code that reaches that block to find the Space equivalent.
+
+I'm going to dump the PP code around 0x8c8c and the Space code around 0xa10a and look for a `#0x34` offset that uses the codec base, to confirm whether the 0x2b8 and 0x2c2 writes line up.
+
+The callback table on Space is shifted from PP's, so mpp_active_dispatch would jump into garbage on the first audio block, and the codec table is off by −0x10 across the whole region. I'm checking the status-byte offsets in the codec routines before changing anything.
+
+[L49 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V
+from capstone import *
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB);c.skipdata=True;c.deta]
+
+[L50 ASSISTANT]
+I don't have direct evidence for the +0x34 and +0x3e offsets yet, so I'll widen the search. I'll look for the PP literals 0x200002b8 or 0x200002c2 anywhere, or for loads from base 0x20000284 with those offsets, and check the upstream source comment for why 0x2b8 and 0x2c2 are used.
+
+[L51 ASSISTANT]
+I'm checking whether the upstream codec startup test explains registers 0x2b8 and 0x2c2, which it seems to set to ADC and DAC values. They may belong to a second codec register table, so I'm looking at how those offsets fit into it.
+
+I'm comparing the PP and Space RAM layouts around 0x284 to 0x2d0 to see whether there's a second table with 0x2b8 inside it, and checking whether its alignment matches Space.
+
+[L51 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 -c "
+pp=open('out/crt_PP.bin','rb').read();sp=open('out/crt_SP.bin','rb').read()
+print('PP 0x260-0x2e0');print(pp]
+
+[L52 ASSISTANT]
+I'm comparing two copies of a 21-byte codec table in the PP data: one at 0x284 for codec #1, and another starting at 0x299, which looks like the same bytes but shifted slightly.
+
+I'm checking whether the 0x2b8 and 0x2c2 addresses fit a readback buffer at 0x2ae, with reg 10 and reg 20 as the ADC and DAC entries. The Space layout is still unclear, since it has only one codec table, so I'll look at the PP readback loop after the write loop to find where that buffer is filled.
+
+PP's two 21-byte codec tables and its readback buffer mean the readback offsets can't simply shift by −0x10 as Space's do, so I'm reading the code after each write loop to find Space's readback buffer.
+
+[L52 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V
+from capstone import *
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB);c.skipdata=True;c.deta]
+
+[L53 ASSISTANT]
+I'm checking the offsets by hand: the readback buffer sits at table + 0x2a, and the -0x10 shift holds up against the code. The fix will move the four addresses down by 0x10, starting with 0x20000284 → 0x20000274.
+
+I'm re-deriving the other three addresses with the same -0x10 shift: 0x2000028e goes to 0x2000027e, 0x200002b8 to 0x200002a8, and 0x200002c2 to 0x200002b2. The Space codec table uses the same helper routines and the same reg 10 value as PP, so the feature should behave the same way there, though the physical codec on that hardware is still unverified.
+
+I'm going to scan the source for every 0x200xxxxx literal and check each one against the remapped values, looking for any RAM address that was missed. The unmapped entries from the ELF list are 0x20000530 and the 0x2003ff80/81 pair, and the base-plus-offset addresses like 0x200002b8 and 0x200002c2 aren't in that list, so I need to confirm they're handled too.
+
+The readback buffers sit at table + 0x2a on both, so the Space addresses are 0x2000027e, 0x200002a8 and 0x200002b2, confirmed from code. Next I'm sweeping the compiled sources for any RAM or code literals the relocation map missed.
+
+[L53 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5/src && python3 - <<'EOF'
+import re,json
+from pathlib import Path
+srcs="target/a2/a2_lite.cpp target/link/model_receiver.cpp ]
+
+[L54 ASSISTANT]
+Another unmapped pair: `active_chain.cpp` uses PP's stock node table `0x200005d0/0x200005d4`, and Space's stock dispatcher loads `0x200005c0`. Viewing the context.
+
+I'm checking the node table at addresses 0x200005d0 and 0x200005d4 in active_chain.cpp, lines 65-66. The PP entry at 0x200005d0 maps to Space 0x200005c0, which I confirmed against the stock dispatcher literal at 0xda08, so that's another defect. I'm going to view lines 60-72 next.
+
+[L55 ASSISTANT]
+I'm checking the node table layout: each entry is 28 bytes with input_l, input_r, out_l, out_r, id, callback, and flags. The Space table has the same structure, but its input field at 0x200005d0 reads 0x2000ffe0 rather than 0x2000ffc0, so the input pointers would be swapped.
+
+Next I'm applying the verified address corrections across the source files: usb_audio, stock_chain_firmware, codec_startup, active_chain, and the linker script origin. I also still need to check what the 0x158ad function does and confirm its void(void) signature.
+
+I'm comparing the P 0x11448 call with the Space 0x158ac one: both use similar literals, so the call-site match holds, though the body itself is only likely rather than confirmed. I also need to check the remaining RAM address at 0x20014928, which my verifier didn't cover in detail.
+
+I'm comparing the Space RAM address 0x20014928 against the PP initialization at 0x20013800 to see whether it also starts at 24000000. I'll also check the other hook addresses, since the report has one disabled.
+
+The Space node table matches PP's 28-byte layout, so reading 0x200005d0 there would feed the wrong buffers rather than crash. I'm checking the 24 MHz clock word at 0x20014928 before making the edit.
+
+[L55 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import struct
+pp=open('out/crt_PP.bin','rb').read();sp=open('out/crt_SP.bin','rb').read()
+w=lambda b,a:hex(s]
+
+[L56 ASSISTANT]
+I'm trying to figure out what sets the GPT clock frequency variable at runtime, likely in SystemInit or the clock config. I'll search Space for store instructions based on the 0x20014928 address, and also check for loads of literals in the 0x20014900 to 0x20014930 range to see if the write goes through a base plus offset. The same check applies to PP around 0x200137e0 to 0x20013804.
+
+Empty.
+
+[L56 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V,struct
+from capstone.arm import ARM_OP_MEM
+cs=V.cs
+for name,b,key,lo,hi,targe]
+
+[L57 ASSISTANT]
+I've confirmed that the PP and SP addresses map to the matching functions, with the same 0x14bc offset in both cases. Next I'll apply the source edits and then the linker change.
+
+I'm pointing the source edits at the v5/src directory.
+
+Address 0x20014928 is confirmed: stores from PP 0x8270 and Space 0x972c line up with the matched functions. Verification is done, and I'm applying the source fixes in v5/src next.
+
+[L57 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5/src/target/link && python3 - <<'EOF'
+import re
+edits={
+ 'usb_audio.cpp':[('0x10ec9','0x11139'),('0x168a1','0x111c1'),('0x200]
+
+[L58 ASSISTANT]
+All 14 source edits applied. Next I'll independently verify the model-16 vs model-25 claim from the descriptor tables, and check that nothing live references `0x1efe8–0x1f170`.
+
+I'm confirming the DMA buffer offsets at 0x2001a880 and 0x2001a980 are fine, since the 0x2001a800 and 0x2001a900 bases were already verified. Next I'm checking whether the model 16 versus 25 identity holds up on my own, and whether anything live still references the 0x1efe8–0x1f170 range. I'm also looking at the descriptor table, which starts at 0x1da60 with 32-byte entries whose fields 6 and 7 hold the callbacks.
+
+I'm going to dump descriptors 9 through 25 and the PP ones for comparison, with the PP base at 0x1ab60. I'll check whether descriptor 16's callback fields match in both tables and whether descriptor 25 lines up too. Then I'll scan the code image and the whole file for any words or branches that point into 0x1efe8–0x1f170.
+
+[L58 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat > check_model16.py <<'EOF'
+"""Verify AMP descriptor identity (PP vs Space) and references into the AUDIO_BODY region.]
+
+[L59 ASSISTANT]
+I've confirmed the model identity: the descriptor data address matches between PP and Space for each index. Model 16 sits at init 0x1efe9 and process 0x1f171 in Space, and model 25 at init 0x1e8fd. Each model also has its own data base pointer, so I can tell them apart by that. There's still a caveat about the "byte-identical code" claim I need to look at.
+
+I'm checking the remaining word addresses in the code area, like 0x1f040 and 0x1f10d, to see if they're literal pool values loaded by PC-relative code or data pointers. The boundary case at 0x1f170 stays stock because the replaced region ends just before it, so model 16's process entry is left untouched.
+
+I'm checking whether the word addresses at 0xee64 and 0xeea8 are loaded by code as function pointers, since 0x1f10d is odd. The branch from 0x1f670 is inside the model 12 region that gets overwritten anyway, so it doesn't matter here. I'll look for the loaders of those words next.
+
+Both firmwares give model 16 the same data pointer and size, so the identity is confirmed, and the only direct branch into that span comes from inside a region that `.text` overwrites anyway. I still need to classify the 10 non-descriptor words, especially the odd `0x1f10d` that appears twice.
+
+[L59 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import verify_relocs as V
+from capstone.arm import ARM_OP_MEM,ARM_REG_PC
+lin=V.linear(V.SP,'sp')
+target]
+
+[L60 ASSISTANT]
+I'm checking whether the values at those addresses are pointers, and the bytes look more like instruction encodings, so they're probably not pointers. The address 0xbe050 falls in flash data past the code image, so I'm treating it separately.
+
+Now I'm setting up builder v5 from the copy, pointing the ELF and output at the v5 directories and updating the retired audio addresses. I'm adding padded jump patches with stock-byte checks, a scan for branches landing inside the patched span, and an alignment assertion on the literal address.
+
+Now I'm adding the Thumb-bit check on targets and a literal-value check that disassembles each jump patch and confirms the loaded address matches the intended target. I'm also adding a reclaimed-code audit, a C-runtime check against the RAM hash and bank-region pointers, and a flash ownership check on the bank region, plus the hook list with the padded jumps and BL sites still disabled.
+
+Next I'm checking which of the hook addresses are 4-byte aligned: 0x5460, 0x11444, 0x73d0 and 0xda00 are, while 0x5672 and 0x568a are not. The function at 0x568a only has about 0xe bytes, so I need to confirm the stock bytes there are long enough to hold a padded jump before I reclaim any of it. I'll also write the reclaimed-code audit port next, based on the upstream version.
+
+Next I'm pulling up the reclaimed-code audit script from upstream, along with the generated version for Space.
+
+None of those words is loaded PC-relatively and all sit on decoded instruction boundaries, so they are instruction bytes rather than pointers. I'm now porting the upstream reclaimed-code audit.
+
+[L61 ASSISTANT]
+That's the V1.5.6 original; the V3 constants come from `prepare.py` substitutions. Let me grab those.
+
+I'm noting that the V1.5.6 build is a separate version from the V3 one, which uses the substituted prepare.py values with 7 models and its own root and descriptor offsets. I'm also setting up the space port with its own address range, a different previous root, the models taken from the report, and a raw-reference scan.
+
+I'm checking whether the linear scan should stop at 0x2c000, the limit the report gives, or at a different code end like the 0x202a8 used in V1.5.6, and I'm going to look at what the prepare.py substitutions do with 0x202a8 before choosing.
+
+[L62 ASSISTANT]
+I'm working out the V3 layout: the relocation map plus substitutions, and where the code image ends in the Space build. The report counts 6961 hits from the raw odd-word scan over that range.
+
+I'm settling on the code image end for the Space build, since the raw odd-word scan depends on that boundary. I'll check the scatter table and the non-0xFF content near the top of the ITCM range, then classify the odd words in the descriptor region as either descriptor entries or documented exceptions.
+
+I'm treating the audit as two checks: one on the stock bytes, which the upstream process already requires, and one on the candidate that re-runs the external scans with the injected sections excluded. For the exception list, I'll hardcode the offsets and assert that the computed set matches exactly, so any new odd word fails the check.
+
+I'm writing the audit script now, aiming for a candidate check alongside the stock one. For the candidate, I'll confirm that references into the reclaimed span from outside the injected regions are limited to the descriptor words, the hook literals and branches, and the IRQ word. The 0x1f670 branch lands in the model 12 region, which sits inside the excluded range, so it's fine. The root at 0x1edfc also checks out, since it's the model 17 process at 0x1edfd.
+
+I'm writing the Space port of the reclaimed-code audit, with Space constants and an exact exception list, plus a candidate-side check that every outside reference into the span is a stock descriptor or an expected hook.
+
+[L62 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/audit_reclaimed_space.py]
+#!/usr/bin/env python3
+"""Bounded static audit of retired AMP code in exact stock Mighty Space V3.0.4.
+
+Port of upstream research/audit_reclaimed_code.py (V3 constants) to Space:
+  span 0x1efe8..0x20730 = AMP models 16 (init only, process at 0x1f170 stays
+  stock), 12, 18, 9, 22, 13, 10. Previous fu
+
+[L62 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import audit_reclaimed_space as A,json
+r=A.audit(open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firm]
+
+[L63 ASSISTANT]
+The recursive decode passes. The linear sweep flags one incoming branch, from `0x20a08` (just past the span, model 14 area). Investigating whether it's real code or a data mis-decode.
+
+I'm checking the scan ranges now: recursion held up, a branch from 0x20a08 lands inside the span, and the V1.5.6 range is 0x1a0a4 to 0x1b488, with the scan running out to 0x202a8.
+
+I'm checking whether the one hit at 0x20a08 is a real branch into reachable code or just data in the model 14 init region near 0x20730.
+
+[L63 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import audit_reclaimed_space as A,struct
+from capstone import *
+b=open('/Users/saket.gaikwad/Guitar/mig]
+
+[L64 ASSISTANT]
+I'm checking the bytes at 0x20a08, right after the `pop` at 0x20a04. They decode to the literal word 0x2000e544, a RAM address sitting in model 14's process literal pool, so it's data rather than code. I'm treating it like the upstream case: the following function's literal pool, and I'm extending that to accept incoming branch candidates from model 14's pool too, which I'd need to confirm by recursively decoding model 14's init.
+
+I'm now planning to recursively decode model 14's process routine, starting from 0x208b8, so I can check whether 0x20a08 is a literal target there and not reachable code. I'll refactor the recursive decode into a reusable function, `decode(b, root, end)`, that returns the visited set, literals, and calls.
+
+The address 0x20a08 is a literal-pool word (0x2000e544) right after model 14 process's pop, not code. I'm extending the audit to recursively decode model 14 process and confirm that word is one of its PC-relative literals.
+
+[L64 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/audit_reclaimed_space.py]
+OLD: def _external_scans(b, skip_ranges, previous_code, previous_literals, allowed_branch_sources=()):
+NEW: def _decode(b, root, end):
+    """Recursive decode of one function; returns (reachable instruction addrs, literal addrs)."""
+    cs = _cs(); seen = set(); todo = [root]; lits = set()
+    while
+
+[L64 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/audit_reclaimed_space.py]
+OLD:                     branch_candidates.append({'source': hex(i.address), 'target': hex(o.imm)})
+                    need(i.address not in previous_code and (i.address & ~3) in previous_literals,
+                         'Unclassified incoming branch from ' + hex(i.address))
+NEW:                 
+
+[L64 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import audit_reclaimed_space as A,json
+r=A.audit(open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firm]
+
+[L65 ASSISTANT]
+My placeholder exception values were wrong. Printing the actual words so I can pin them exactly.
+
+I had the EXCEPTIONS placeholder value 0x1ffff wrong, so I'm setting all of them to None for now and printing the actual values so I can pin the exact ones.
+
+[L65 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import struct,audit_reclaimed_space as A
+b=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/s]
+
+[L66 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/audit_reclaimed_space.py]
+OLD: EXCEPTIONS = {0x10720: 0x1ffff, 0x13290: 0x1ffff, 0x1806c: 0x1ffff, 0x18088: 0x1ffff, 0x18e4c: 0x1ffff,
+              0x18ec8: 0x1ffff, 0xe294: None, 0xeee8: None, 0x153e4: None, 0xee64: 0x1f10d, 0xeea8: 0x1f10d}
+NEW: EXCEPTIONS = {0xee64: 0x1f10d, 0xeea8: 0x1f10d, 0xeee8: 0x1f88d, 0x10720: 0x1
+
+[L66 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import audit_reclaimed_space as A,json
+r=A.audit(open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firm]
+
+[L67 ASSISTANT]
+I'm checking whether model 16's init stays within the 0x1f170 boundary, since its bound was set to 0x1f35c after that process was skipped.
+
+I'm adding an assert that the function's last reachable instruction stays below 0x1f170, and noting that the model 16 process range is still stock and only the init bytes are reclaimed. Next I'll build the ELF from v5/src.
+
+The stock audit passed, with one branch classified as a literal pool; next I'm adding an assert for model 16's init address and building the v5 ELF.
+
+[L67 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/audit_reclaimed_space.py]
+OLD:     need(len(raw_refs) == 14, 'Expected fourteen AMP descriptor callbacks, got %d' % len(raw_refs))
+NEW:     need(len(raw_refs) == 14, 'Expected fourteen AMP descriptor callbacks, got %d' % len(raw_refs))
+    m16 = next(f for f in functions if f['entry'] == hex(0x1efe8))
+    need(int(m16['last_
+
+[L67 tool Shell: cd ~/Guitar/mighty-tone/firmware && bash v5/build_elf.sh $PWD/v5/src $PWD/v5/out/build-v5 && python3 -c "
+from elftools.elf.elffile import ELFFile
+e=ELFFile(ope]
+
+[L68 ASSISTANT]
+I'm re-running the stock_refs check on the v5 ELF to confirm the addresses have changed, and then I'll move on to the builder.
+
+The v5 ELF now places `.retired_audio` and `.ARM.exidx` at 0x1efe8–0x1f0e4, inside model 16 init. I'm rescanning its stock references to confirm the corrected addresses got compiled in.
+
+[L69 ASSISTANT]
+`0x111c1`, `0x20019758` and `0x200005c0` don't show up as standalone literals; the compiler probably derives them from a neighbouring base. Confirming in the disassembly.
+
+I'm checking whether 0x111c1 gets computed rather than appearing literally, maybe as 0x11139 plus 0x88 from a movw and an add. I also want to see how the 0x20019758 and 0x200005c0 addresses are built from nearby bases, so I'll grep the disassembly of mpp_usb_begin for that value.
+
+[L69 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from elftools.elf.elffile import ELFFile
+from capstone import *
+e=ELFFile(open('out/build-v5/nam-link-o]
+
+[L70 ASSISTANT]
+Confirmed as base-plus-offset: `0x11139+0x88 = 0x111c1`, record buffer `+0x100` for playback, and `0x20000520+0xa0 = 0x200005c0`. Now writing `space_image_builder_v5.py`.
+
+I've confirmed the address math: 0x11139 plus 0x88 gives 0x111c1, the buffers sit at base plus 0x100, and the node table at 0x200005c0. Next I'll write builder v5, starting from the existing version and modifying it.
+
+[L70 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && grep -n "def \|class " space_patcher.py | head -30; python3 - <<'EOF'
+SP=open('space-firmware-pure.bin','rb').read(]
+
+[L71 ASSISTANT]
+I'm checking the function at 0x5672: it's a push, a couple of moves and loads, two calls, then a pop and a branch, ending at 0x568a. The 10-byte patch would overwrite the first half of the bl at 0x567a.
+
+The second function at 0x568a is also covered: its first 10 bytes end exactly where the b.w at 0x5694 starts, so that branch stays intact. Next I'll check that no branch from elsewhere in the stock image lands inside either patched span, and confirm the version hook and dispatch bytes stay unchanged. The builder plan also needs the payload paths, the stock and candidate audits, an emulated C-runtime comparison, and a flash ownership check.
+
+I'm working out how to verify the patch by decoding it with capstone, checking the jump literal resolves to the target in Thumb mode. Then I'll run the container verification with the hooks JSON, treating any padded-form errors as informational, and write the builder.
+
+Both padded patches fit their function space, so I'm writing the builder with the padding rule and the jump, tail and flash checks next.
+
+[L71 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+#!/usr/bin/env python3
+"""
+SPCNAM01 Space firmware image builder, v5 (offline only; never touches a device).
+
+Derived from ../space_image_builder.py with these corrections:
+  * jump(): upstream ports/v3/image.py rule - when the hook site is halfword
+    aligned (at % 4 == 2) emit a 00bf NOP first so
+
+[L72 ASSISTANT]
+The builder needs unicorn, which fails inside the sandbox with SIGILL, so it has to run outside. I'm considering whether a lower-privilege route could work, but the crt check can't be skipped. The user already authorized running builds outside the sandbox, and the builder only writes to v5/out, so I'll retry with approval.
+
+The reviewer blocked the build because Unicorn's JIT crashes in the sandbox, so I'm requesting unsandboxed approval for the same command, which writes only to v5/out/.
+
+[L73 ASSISTANT]
+The approval UI failed for the subagent, so I'm considering a split: run the non-unicorn part in the sandbox and handle the unicorn parts separately, though I still need unicorn for those. Maybe unicorn only fails in the sandbox because of something specific, since the earlier exit 132 happened during the first emulator creation. A smaller RAM mapping might avoid it, and the SIGILL is probably tied to JIT via MAP_JIT.
+
+I'm going with a lighter split: the builder gets a `--skip-emu` flag so it can run in the sandbox, and the CRT check gets deferred to the emulation script, which already has to run for step 4. That script can record the CRT result into a JSON file instead of the builder doing it.
+
+I couldn't show the approval card from this subagent, so the builder will run sandboxed and write only to v5/out, while the C-runtime comparison moves to the separate emulation script.
+
+[L73 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD: def crt_check(image, stock_ram=None):
+    from emu import Emu
+NEW: def crt_check(image, stock_ram=None):
+    if '--defer-emu' in sys.argv:
+        return 'DEFERRED_TO_emulate_v5.py', None
+    from emu import Emu
+
+[L73 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:                 c_runtime=dict(entry=hex(CRT_ENTRY), stock_dtcm_sha256=stock_crt_hash,
+                               candidate_dtcm_sha256=cand_crt_hash, identical=True),
+NEW:                 c_runtime=dict(entry=hex(CRT_ENTRY), stock_dtcm_sha256=stock_crt_hash,
+                               
+
+[L74 USER]
+<timestamp>Sunday, Nov 15, 2026, 4:31 PM (UTC+5:30)</timestamp>
+<user_query>
+Your previous run stopped due to a connection stall. Continue from where you left off; partial work exists in ~/Guitar/mighty-tone/firmware/v5/ (space_image_builder_v5.py, audit_reclaimed_space.py, emu.py, verify_relocs.py, src/, out/build-v5, out/stock_refs_v5.json etc.). Check what is complete, don't redo it. Work in smaller steps and keep each command's output short to avoid stalls. Remaining deliverables: finish/run the fixed builder, the ported reclaimed audit (must pass), the Unicorn emulation (v2 must reproduce the fault at 0x5672; stock and v5 must pass), the container v5/out/NGA30W_SPCNAM01_v5.bin + sha256, and v5/VERIFICATION-V5.md with VERIFIED/LIKELY/UNKNOWN labels and a hardware test ladder. Write VERIFICATION-V5.md incrementally as each step completes so progress survives another stall. Return the same <=25-line summary as originally requested.
+</user_query>
+
+[L75 ASSISTANT]
+I'm checking whether 0xd904 is real code or just data sitting before the 0xd908 function, since the branch to 0xda02 depends on it. I also need to recheck my branch range, which excludes the starting address.
+
+I'm checking the bytes just before 0xd908 to see whether 0xd904 is reachable code or data from the previous function. Then I'll start the VERIFICATION-V5.md file with what I have so far.
+
+The builder's new safety check flagged a possible branch from 0xd904 into the 0xda00 patch bytes, so I'm checking whether that's real code and will start VERIFICATION-V5.md with what's already established.
+
+[L75 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && ls out/ && python3 - <<'EOF'
+from capstone import *
+b=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/spa]
+
+[L76 ASSISTANT]
+The return at 0xd8fc is clear, and the words at 0xd900 and 0xd904 look like a literal pool, data rather than code. I want to check whether a PC-relative load actually targets 0xd900 or 0xd904 before I let the builder classify that range as data.
+
+I'm going to make the builder accept a range only if some `ldr` actually loads from it, so I'll compute a set of literal targets inside `branch_targets_into` and filter on that.
+
+`0xd904` is literal-pool data after the `ldr pc` return at `0xd8fc`, so I'm changing the check to accept only words that a PC-relative load actually uses, and recording that classification.
+
+[L76 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB); cs.skipdata = True
+    out = []
+    for i in cs.disasm(stock[0x400:0x2c000], 0x400):
+NEW:     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB); cs.skipdata = True; cs.detail = True
+    from capstone.arm import ARM_OP_MEM, ARM_REG_PC
+    lin = list(cs.disasm(stock[0x4
+
+[L77 ASSISTANT]
+The capstone text is `[pc, #0]`; I'll accept both spellings.
+
+[L77 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD: ins.op_str == 'pc, [pc]'
+NEW: ins.op_str in ('pc, [pc]', 'pc, [pc, #0]')
+
+[L78 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5/out && python3 -c "
+import json;p=json.load(open('spcnam01-v5-plan.json'))
+print(p['candidate_sha256'],p['container_sha256']]
+
+[L79 ASSISTANT]
+The builder work is finished, with the CRT part set aside for later. Next I'll start the initial sections of VERIFICATION-V5.md, and then move on to the emulation.
+
+The builder passes every check, including the stock and candidate reference audits, and the container is written. Next I'll draft the first sections of VERIFICATION-V5.md so progress is saved.
+
+[L79 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+# SPCNAM01 v5 — verification report (offline only; nothing flashed)
+
+Labels: **VERIFIED** = reproduced here from bytes/disassembly/emulation, with evidence named;
+**LIKELY** = strong indirect evidence; **UNKNOWN** = needs hardware.
+
+Stock payload `29f0fa18…` (V3.0.4). PP reference `plugpro-firmware-pure.bin` (`e971240a…`, V3.0.5).
+Every script is in `v5/`. Outputs are in `v5/out/`.
+
+## 1. Artifacts
+
+| item | value |
+|---|---|
+| ELF | `out/build-v5/nam-link-offline.elf` sha256 `11ac3711…6e2f80` (from `v5/src`, `build_elf.sh`) |
+| payload | `out/spcnam01-v5-payload.bin` sha256 `8c3ab96bc447deee7d83361a6d59f4fdcd79791d2796421e0f959954b840c835` |
+| container | `out/NGA30W_SPCNAM01_v5.bin` sha256 `0030c6a43cae72e6c71a43ccbffb88133225ca047ad64e54d0807108fadabb43` (15,009,675 B) |
+| plan / symbols | `out/spcnam01-v5-plan.json`, `out/spcnam01-v5-symbols.json` |
+| changed bytes vs stock | 147,978 (all inside declared spans; builder asserts this) |
+
+The baseline ELF built from the unmodified generated tree reproduces BUILD-REPRO's sha256 `5e4aba1c…` (**VERIFIED**).
+
+## 2. Builder fixes (`space_image_builder_v5.py`)
+
+- **VERIFIED — jump alignment.** This uses upstream `ports/v3/image.py`'s rule: when `at%4==2`, prepend `00bf`, giving a 10-byte patch.
+  The builder re-decodes every jump and computes the literal the CPU loads (`Align(PC+4,4)`).
+  It asserts that the literal is word-aligned, that the loaded value equals the ELF symbol, that bit 0 is set, and that the target lies in `.text` or BANKCODE:
+
+  | site | LDR at | literal at | PC loaded |
+  |---|---|---|---|
+  | 0x5460 amp_process | 0x5460 | 0x5464 | 0x2000d |
+  | 0x5672 amp_init | **0x5674** (NOP at 0x5672) | 0x5678 | 0x1ff59 |
+  | 0x568a bank_service | **0x568c** (NOP at 0x568a) | 0x5690 | 0x20313089 |
+  | 0x73d0 preset_select | 0x73d0 | 0x73d4 | 0x2023d |
+  | 0x11444 probe_audio | 0x11444 | 0x11448 | 0x20091 |
+  | 0xda00 active_dispatch | 0xda00 | 0xda04 | 0x2030f57d |
+
+  The padded patches fit inside their stock functions (0x5672..0x568a and 0x568a..0x5698).
+  No stock direct branch lands inside overwritten bytes. One linear-sweep hit, `0xd904 → 0xda02`, is the
+  literal-pool word `0x0000d87d` after the `ldr pc,[sp],#0x10` return at 0xd8fc. It is classified as data, because it is a
+  PC-relative literal target.
+- **VERIFIED — hooks disabled.** The builder asserts that version_resp 0x1502c..0x15036 and cmd_dispatch 0x24404..0x2440c are byte-identical to stock.
+- **VERIFIED — the model-25 range 0x1e8fc..0x1ec74 is untouched.** `.retired_audio` is at 0x1efe8..0x1f0cc and `.ARM.exidx` at 0x1f0cc..0x1f0e4, inside
+  model-16 init 0x1efe8..0x1f170. `.text` is 0x1f360..0x206e2, inside 0x1f35c..0x20730.
+- **VERIFIED — the bank region 0x30384000..0x303a0000 and the globals 0x303a4000..0x303a6000 are all 0xFF.** No presets are seeded.
+- **VERIFIED — flash ownership.** Only descriptor 12 owns 0x30384000..0x303ac000. The stock file has zero aligned words pointing into it.
+- BL patches 0xd2e8 and 0xa114 are capstone-decoded, and the IRQ word 0x25fe0 is 0x20281, which has its Thumb bit set.
+
+## 3. Model 16 vs 25 identity (`check_model16.py`) — VERIFIED
+
+Each descriptor (32 bytes at PP 0x1ab60 / Space 0x1da60) has a data pointer (f3) and a size (f1) that are identical PP↔Space per index.
+Model 16 has data 0x303ad428 and size 0x351bc, with Space init 0x1efe9 and process 0x1f171. Model 25 has data 0x30545ac0, with init 0x1e8fd.
+PP model-16 init 0x1c0e8..0x1c270 matches Space 0x1efe8..0x1f170 in 384 of 392 bytes; Space 16 vs 25 match in only 309 of 392.
+References into 0x1efe8..0x1f170 from the whole file:
+- the descriptor word 0x1dc7c (=0x1efe9);
+- the even or odd words at 0x9534, 0x9f68, 0xd160, 0xee64, 0xeea8, 0x10830, 0x10e78, 0x11264 and 0x13d10. None is ever PC-relative loaded, and all sit at decoded
+  instruction boundaries, so they are instruction bytes;
+- 0xbe050, in flash data beyond the code image. It is never loaded by code (**LIKELY** data).
+
+There are no PC-relative loads into the span. The only direct branch, 0x1f670→0x1f0fc, originates inside the model-12 region that `.text` overwrites.
+
+## 4. Relocation audit and source fixes (`v5/src`, a copy; `stock_refs.py`, `verify_relocs.py`, `field_map.py`, `crt_compare.py`)
+
+Method: `stock_refs.py` lists every stock address that the *linked ELF* actually uses (PC-relative literals, MOVW/MOVT, direct
+branches). The list is joined with the composed map. For each address:
+- code: the PP call site is matched in Space by instruction context and the BL target there is read;
+- RAM: the literals used at matched PP/Space loader sites are compared;
+- tables: stock C-runtime init is emulated on both firmwares and the initialised RAM is compared.
+
+| source (v5/src) | old | new | evidence | label |
+|---|---|---|---|---|
+| usb_audio.cpp rec gain | 0x10ec9 | **0x11139** | Stock probe_audio PP 0xe1b6 `bl 0xde24` ↔ Space 0x1145e `bl 0x11138`; the first 5 calls line up 1:1 | VERIFIED |
+| usb_audio.cpp play gain | 0x168a1 | **0x111c1** | PP 0xe1be `bl 0xdeb8` ↔ Space 0x11466 `bl 0x111c0` | VERIFIED |
+| usb_audio.cpp rec buf | 0x200006e8 | **0x20019658** | 0x11138's pool has 0x20019658/0x20019678 in the slots where PP 0xde24 has 0x200183a0/c0 | VERIFIED |
+| usb_audio.cpp play buf | 0x20010d14 | **0x20019758** | 0x111c0's pool has 0x20019758/0x20019778 where PP 0xdeb8 has 0x200184a0/c0 | VERIFIED |
+| stock_chain_firmware.cpp probe pre-call | 0xd851 | **0x158ad** | PP probe_audio's 2nd call `bl 0x11448` ↔ Space `bl 0x158ac` (0xd850 is an 11-instruction unrelated function) | VERIFIED (call position); body similarity only 10/53 |
+| stock_chain_firmware.cpp preset source | 0x2000a180 | **0x2000a5c4** | Stock preset_select PP 0x6a40 `0x20009804 + slot*128 + 0x34` ↔ Space 0x73d8 `0x2000a598 + slot*128 + 0x2c` | VERIFIED |
+| codec_startup.cpp table | 0x20000284 | **0x20000274** | Stock codec loop PP 0x8c8c `ldr =0x20000284` ↔ Space 0xa10a `ldr =0x20000274`; identical code | VERIFIED |
+| codec_startup.cpp reg10 / readback | 0x20
+
+[L80 ASSISTANT]
+I'm adding the audit section content first, keeping it brief, and then I'll move on to writing the emulation script.
+
+[L80 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat >> VERIFICATION-V5.md <<'EOF'
+
+**VERIFIED** (the builder runs it with no bypass; status `BOUNDED_RECLAIMED_AMP_CODE_A]
+
+[L81 ASSISTANT]
+I'm planning the emulation script: first a CRT check that stock and v5 RAM match after 0x25c71 with no pointers into the bank, then running each image through the caller at 0x5b30. I still need to work out what that address is, so I'll look at the function that contains it.
+
+I'm checking how the bl at 0x5b30 behaves, since it returns to 0x5b34, so I can stop emulation there. I still need to confirm whether codec startup, which holds the bank copy, runs before amp init.
+
+I'm checking the case where the candidate jumps to an address with bit 0 clear, which in M-profile should raise an INVSTATE fault, and whether Unicorn reports that. I also want to track writes outside the state and bank regions and compare them against the stock run to flag any extra ones.
+
+I'm classifying the extra writes that aren't in the state or bank regions, labeling the ones that are intentional stock-owned buffers like the 0x20019658 and 0x200068b4 areas. Next I want to check mpp_stock_amp_init's source to see whether amp_init copies the banktext at all.
+
+Next I'll emulate the code, starting with a look at `mpp_stock_amp_init` and the stock caller near `0x5b30` so the harness follows the right path.
+
+[L82 ASSISTANT]
+The copy of banktext into the image is confirmed, so the harness comes next. For each image I'll run the emulator, call the CRT routine at 0x25c71, and step through the stock branch at 0x5b30 to 0x5b34, logging any writes. For the candidate, I'll check that the banktext region at 0x2030f000 matches the ELF's .banktext section. Then I'll move on to the codec write hook, which calls through function 0xa114.
+
+Next I'm writing the stub for the I2C write routine at 0x9e6c so it returns immediately in both the stock and candidate images, since polling peripheral status bits could loop past the instruction budget. Then I'll set up the amp_process call at 0x5460 with float buffers on the stack.
+
+I'm setting the peripheral register stubs (0x400ec000 and neighbours, plus the clock word at 0x20014928) identically for both images, then moving on to the preset select at 0x73d0 with slot 0. After that comes the active dispatch at 0xda00, which I expect to fan out through effect callbacks, and finally the audio IRQ word at 0x25fe0, where I'm checking whether it returns within budget. I also still need to track which 4-byte-aligned addresses get written outside the expected regions.
+
+I'm writing the comparison step next: for each image I'll count the written addresses outside the stack window, net out the expected state and bank-code writes, and report the counts and ranges. I also want each call to return to the same point in both images. For the v2 payload I'll run the CRT routine and then the branch at 0x5b30, watching for the exception near 0x5672 and seeing how Unicorn handles a Thumb load with bit 0 clear.
+
+I'm checking whether the stock path actually reaches 0x5b30 given the RAM state from earlier init, which I can't verify, so I'll label that as an assumption. I'm writing the emulate_v5.py script to output concise JSON and summary lines. I'll also try a full reset emulation from 0x25c49 with a 20M budget to see where it stalls, likely in peripheral polling, and report it as a separate optional step.
+
+`mpp_stock_amp_init` also does the BANKCODE copy, so I'm emulating from 0x5b30 to hit it directly; the emulate_v5.py run covers stock, v2 and v5 with minimal stubs, tracking writes against stock.
+
+[L82 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5.py]
+#!/usr/bin/env python3
+"""Unicorn emulation: stock vs v2 (flashed, failing) vs v5 candidate. Offline only.
+
+Sequence per image, on one machine state:
+  crt         C runtime 0x25c71 (scatter-load) -> must return
+  amp_init    execute stock caller instruction 0x5b30 (bl 0x5672) until 0x5b34
+  amp_pro
+
+[L84 ASSISTANT]
+The v2 build reproduces the fault: the PC lands on 0xf9a5f000 with exception 3, a HardFault, which is exactly the literal the report predicted. I suspect the stock amp_init is writing to 0x20400000, so the RAM mapping may simply be too small, and I'm checking whether the amp pool range runs past that address.
+
+I'm guessing the RAM mapping is too small, so I'll try widening it to 0x20800000 and see whether the writes at 0x20400000 stop faulting. I also need to work out what stock amp_init actually writes there. The v5 failure is different: it reads 0xa5a5a59d at 0x241ac, which looks like an uninitialized pointer from the 0xA5 fill, so I'll trace the call chain and get the LR at the failure.
+
+v2 reproduces the field fault: a HardFault at PC `0xf9a5f000`, matching the predicted garbage literal for `0x5672`. Next I'm chasing two harness gaps: stock amp_init writes past my RAM map, and v5 reads through a pointer still holding the `0xA5` fill.
+
+[L84 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF' 2>&1 | tail -30
+import emu
+from capstone import *
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB)
+sp=open('/Users/saket]
+
+[L85 ASSISTANT]
+I'm reading the memset loop at 0x56e8 as the thing running past the 0x20400000 boundary, which points to a large length value. That length may come from uninitialized memory filled with 0xA5 patterns. The stock amp_init path seems to pass a length from the heap pool state set up during main init. Separately, the routine at 0x241ac looks like a heap walker following free-list pointers at [r5-8], and it is also reading 0xA5 values.
+
+I'm weighing whether a zero-fill would help, but a heap allocator running on zeroed RAM could fail too. The more reliable route seems to be emulating a full reset from the vector table and running real main init until PC reaches 0x5b30, with peripheral reads returning zero, and then reporting where it stalls.
+
+Both failures are harness artefacts, not firmware bugs, caused by uninitialised state in stock code. I'll emulate from the reset vector until execution reaches the 0x5b30 caller, since that's the honest fix.
+
+[L85 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat > reset_probe.py <<'EOF'
+"""Run from the reset vector until PC == 0x5b30 (amp_init caller); report progress/stalls.""]
+
+[L86 ASSISTANT]
+Progress: it boots to `0xd302`, a delay loop waiting on DWT CYCCNT (the stock delay the `0xd2e8` hook counts). I'll add a ticking-counter stub for CYCCNT and SysTick and rerun.
+
+I'm stuck at 0xd302, where a delay loop reads the DWT cycle counter at 0xe0001004, which keeps returning a static 0 in RAM. I'm thinking of stubbing that read so the counter increments, by adding a read hook that writes a rising value into memory before each read.
+
+I'm planning to generalize the read hook into a "ticking counters" stub, covering DWT CYCCNT and possibly SysTick and GPT, and I'll start by adding the DWT one and iterating from there.
+
+[L86 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emu.py]
+OLD:     def stub(self, addr, value):
+NEW:     def tick(self, addrs=(0xe0001004,), step=4096):
+        """Free-running counters: each read of addr returns a larger value (DWT CYCCNT etc.)."""
+        state = {a: 0 for a in addrs}
+
+        def h(u, kind, addr, size, value, data):
+            if addr 
+
+[L87 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+import struct
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB);c.detail=True
+sp=open('/Users/sake]
+
+[L88 ASSISTANT]
+I'm checking bit 31 of the word at r0+4, which looks like the PLL lock flag in the clock register. Instead of stubbing each poll individually, I'm weighing a generic escape for peripheral-poll loops, perhaps a read hook that returns a value with the ready bits set.
+
+I'm considering a read hook for peripheral addresses that tracks repeated reads of the same unchanged value and flips it after a threshold, so polling loops eventually exit. I'd limit this to the peripheral address range and document it as a stub, implemented as `auto_poll()` in the emulator.
+
+Next is a clock PLL lock poll at 0x8c76, so I'm adding a generic poll-escape stub that inverts any peripheral word read 2000 times unchanged, touching only MMIO.
+
+[L88 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emu.py]
+OLD:     def stub(self, addr, value):
+NEW:     def auto_poll(self, limit=2000):
+        """Poll escape for MMIO 0x40000000..0x60000000: after `limit` reads of an unchanged
+        word, invert it (0 -> 0xffffffff, else -> 0). Logged in self.poll_flips."""
+        seen = {}; self.poll_flips = []
+
+   
+
+[L89 ASSISTANT]
+Further along: 66 poll escapes, and it now reaches a `memset` writing past `0x20400000`. Checking who calls it and with what length before deciding whether to enlarge the RAM map.
+
+I'm checking whether the memset at 0x56fa is writing past 0x20400000, which seems odd since that's above the OCRAM range on the RT1176. I'm wondering if a large memset starting lower, around 0x202e4..., is what's actually reaching that far.
+
+I'm weighing whether to just enlarge the RAM region to 0x21000000 and see if the memset stops on its own, or to first check the LR and register values at the fault to find where the length comes from.
+
+[L89 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat >> reset_probe.py <<'EOF'
+from unicorn.arm_const import UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_LR
+print('r0 %#x r1 %#]
+
+[L90 ASSISTANT]
+I need the caller of the memset at 0x56e8, so I'm checking the first block of that entry and the one just before it. I also want to pull the last entries in the blocks deque that aren't 0x56fa, since the deque may be full of them. A hook recording the link register at the entry point should show where the call comes from, though I'm not yet sure whether the entry is 0x56e8 or one of the nearby addresses.
+
+I'm going to hook the code at 0x56e8 so each call records the link register and the r0 and r1 arguments, then print the last three records.
+
+[L90 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import re
+s=open('reset_probe.py').read()
+s=s.replace("e.u.reg_write(UC_ARM_REG_SP,","calls=[]\nfrom un]
+
+[L91 ASSISTANT]
+I'm guessing memset might also be entered from other spots, so I'll widen the hook to cover 0x56e0 through 0x56f4 and log the first address that gets hit.
+
+[L92 ASSISTANT]
+I'm checking the memset call that runs just before the runaway write: it enters with a normal 512-byte length, so it should finish cleanly. The loop still seems to write past its bound, which makes me wonder whether an interrupt or the poll-flip hook I added is interfering.
+
+I'm now checking the memset loop at 0x56fa, since with a 0x200 length it should exit after 0x20 iterations, yet r1 ended up as a large value. That suggests a later call may enter the routine at a different address, so I'm planning to change the hook to log block entries only when the block differs from the previous one.
+
+[L93 ASSISTANT]
+I'm tracing the 0x5418 wrapper, which seems to forward to the memset at 0x56f0. I want to see the arguments set up around 0x9570–0x9590 to work out where the length comes from, so I'm disassembling 0x9560–0x958c along with 0x5418.
+
+[L93 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+import struct
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB);c.detail=True
+sp=open('/Users/sake]
+
+[L94 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+import struct
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB);c.detail=True
+sp=open('/Users/sake]
+
+[L95 ASSISTANT]
+Checking the memset calls first: they're all 0x200 bytes, so the size itself looks fine. The runaway might come from an interrupt or the auto_poll hook, though the hook only covers MMIO. I'm now looking at the memset loop's IT block, where the `it hs` seems to cover only the `stmhs.w`, and wondering how that interacts with the following `bhi` in Unicorn.
+
+The subs-and-bhi flags check out on real hardware, so the loop logic itself is fine. My suspicion now is a Unicorn problem: the `count` limit may break IT-block state, since it instruments each instruction. The earlier run that failed at the memset write also used `count`. I'll switch reset_probe to count=0 with a 60-second timeout and stop at 0x5b30.
+
+The loop at 0x56fa never ends even though the memset arguments look fine, which matches a known Unicorn issue with instruction-count limits and IT blocks. I'm switching to a wall-clock timeout instead.
+
+[L96 ASSISTANT]
+Checking whether the count holds up, since the earlier attempt came out the same. Tracing the last few blocks: the call from 0x959a goes to 0x5418, then 0x56f0, then the loop at 0x56fa, and I can't find where anything returns. I'm also not sure of the starting value of r0 or whether r1 began at a value that would end the loop, and I'd need to confirm the iteration count of 260505 against 0x20400008.
+
+The arithmetic checks out: 260505 iterations of 16 bytes is 0x3F9990, which matches the gap from 0x20006678 up to 0x20400008, so the memset began at 0x20006678 with r1 at 0x200. The loop should have exited once r1 hit zero, but it didn't, so I suspect a Unicorn IT-block issue tied to the write hooks, and I'm going to run a minimal memset with and without a write hook to see which one reproduces it.
+
+The loop still runs about 0x3F9990 bytes past a 0x200-byte memset even without `count`, so I suspect Unicorn's IT-block handling when memory hooks are installed and am testing that in isolation next.
+
+[L96 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat > it_bug_test.py <<'EOF'
+"""Isolate: stock memset 0x56f0(r0=dst,r1=0x200,r2=0) under various Unicorn hook setups."""
+]
+
+[L97 ASSISTANT]
+I've confirmed that a Unicorn 2.1.4 bug breaks IT-block execution when a UC_HOOK_MEM_WRITE hook is installed, so hook-based write tracking isn't reliable. I'm going to switch to comparing memory snapshots before and after each step, and remove the global write hook from Emu since it's never actually being installed. I'm also looking at the MEM_READ hooks next.
+
+I'm checking whether read hooks break IT blocks the same way write hooks do, since conditional loads like ldreq inside an IT block might be affected. I'll write a small Thumb snippet with a conditional load that shouldn't execute, install a read hook, and see whether the load fires anyway.
+
+Unicorn 2.1.4 mis-executes IT blocks when a UC_HOOK_MEM_WRITE hook is installed, so write tracking should use RAM snapshot diffs instead. I still need to check whether my read hooks (tick and poll stubs) have the same bug.
+
+[L97 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat > it_read_test.py <<'EOF'
+"""Does a MEM_READ hook break IT-conditional loads? cmp r0,#1; it eq; ldreq r1,[r2]; ldrne ]
+
+[L98 ASSISTANT]
+I'm weighing whether to also test the write hook in the same simple form, and whether to check the read hook against a memset-like conditional ldm. I'm treating the read hooks as likely safe based on the simple IT case I already tested, and I'm noting that running with and without the read hooks would help validate the final results where possible.
+
+I'm going to strip the write hook out of emu.py and add a snapshot diff utility. The earlier C-runtime comparison ran with that hook still installed, and scatterload decompression might include IT blocks with stores, so the CRT result could be corrupted. I need to re-run crt_compare, since its callback table conclusions depend on it.
+
+Read hooks hold up on IT-conditional loads, so the tick and poll stubs are safe. The write hook was in every earlier emulation, including the C-runtime comparison, so I'm removing it from emu.py and rerunning crt_compare.py.
+
+[L98 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emu.py]
+OLD:         u.hook_add(UC_HOOK_MEM_WRITE, self._w)
+        u.hook_add(UC_HOOK_MEM_UNMAPPED, self._unmapped)
+NEW:         # No UC_HOOK_MEM_WRITE: in Unicorn 2.1.4 any write hook breaks Thumb IT blocks
+        # (stock memset 0x56f0 overruns; see it_bug_test.py). Writes are found by
+        # snapsho
+
+[L98 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emu.py]
+OLD:     def read(self, a, n):
+NEW:     def snapshot(self):
+        return self.read(RAM, RAM_END - RAM)
+
+    @staticmethod
+    def diff(before, after, base=RAM):
+        """Word addresses whose contents changed between two snapshots."""
+        import numpy as np
+        a = np.frombuffer(before, d
+
+[L99 ASSISTANT]
+The C-runtime results are identical without the write hook, so the callback-table and codec-table conclusions stand. Rerunning the reset-to-`0x5b30` probe on stock.
+
+The earlier results came back the same without the hook, so the CRT conclusions hold. I'm also wondering whether the RAM hash matches the previous file, since the CRT files were rewritten and the tables look unchanged. Next I'm running the reset probe again, this time without the write hook.
+
+[L100 ASSISTANT]
+Further still: it hits exception 7 (a BKPT, i.e. an assert) at `0x6cc6`, after 13.5M iterations of a loop at `0x7d20`. Disassembling both.
+
+I'm checking what exception 7 means here: in QEMU's ARM numbering that's BKPT, not a software interrupt, so I'm wondering whether the 0x6cc6 breakpoint is what's firing. The hot block at 0x7d20, with about 13.5M hits, looks like a busy loop, possibly a wait loop.
+
+I'm going to disassemble the code around 0x6cb8–0x6cd0 and 0x7d18–0x7d30 to see whether the wait loop, the timeout path, and the assert that leads to the breakpoint are actually connected.
+
+[L100 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+import struct
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB);c.detail=True
+sp=open('/Users/sake]
+
+[L101 ASSISTANT]
+`0x6cb8` is an assert routine (prints a message at `0x25c1c`, then `bkpt`), and `0x7d20` is a CRC32 loop. Reading the assert string and its caller at `0x691c`.
+
+I'm treating 0x6cb8 as an assert that prints a format string and then hits a breakpoint, and 0x7d20 as a CRC32 over flash data. Next I want the assert string at 0x25c1c and the caller that branches into 0x6cb8, which should be near 0x692e, so I'll look at the code around 0x691c–0x6930.
+
+[L101 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+import struct
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB);c.detail=True
+sp=open('/Users/sake]
+
+[L102 ASSISTANT]
+I'm checking the clock register at 0x40c84270, where bits 8 to 13 need to fall within 12 to 35, and I'm considering a stub value of 0x1400 there. The auto_poll path could flip it to 0xffffffff and trip the assert, so I'm weighing whether to add an explicit stub and whether firmware writes that register.
+
+I'm weighing a few more iterations on the clock register, with a plan to pin fixed values through a read hook so auto_poll can't overwrite them. If that still doesn't reach the target, I'll fall back to capturing state, though the earlier heap-state attempt failed, so I'll keep iterating for now.
+
+The assert fails because my poll-escape flipped the clock-tree field at bits [13:8] of 0x40c84270 to all-ones. I'm adding pinned MMIO values that are re-asserted on every read and skipped by poll escape, then setting that field to 20.
+
+[L102 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emu.py]
+OLD:     def auto_poll(self, limit=2000):
+NEW:     def pin(self, values):
+        """MMIO words that always read back a fixed value (re-written before each read)."""
+        self.pins = dict(values)
+
+        def h(u, kind, addr, size, value, data):
+            a = addr & ~3
+            if a in self.
+
+[L102 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emu.py]
+OLD:             a = addr & ~3
+            cur = bytes(u.mem_read(a, 4))
+NEW:             a = addr & ~3
+            if a in getattr(self, 'pins', {}):
+                return
+            cur = bytes(u.mem_read(a, 4))
+
+[L103 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+import struct
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB);c.detail=True
+sp=open('/Users/sake]
+
+[L104 ASSISTANT]
+I'm checking whether the loop's exit condition can ever be met when the saved value matches the masked result, since the poll counter might keep flipping the value without ever changing the comparison.
+
+I'm wondering whether r4 might not be memory-mapped at all, since the auto_poll counter should keep resetting if the value were really changing. I'll check the r4, r0, and saved values at the stop point.
+
+[L104 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat >> reset_probe.py <<'EOF'
+from unicorn.arm_const import UC_ARM_REG_R4,UC_ARM_REG_SP
+r4=e.u.reg_read(UC_ARM_REG_R4);sp]
+
+[L105 ASSISTANT]
+The stall is on my own pinned register: firmware waits for bit 6 (`0x40`, the lock bit) of `0x40c84270`. Pinning `0x1440`.
+
+I'm checking the register at 0x40c84270, which holds a lock bit at bit 6. The wait loop needs that bit set, so I'll set the pin value to 0x1440, though some other code may expect it cleared, so I'll see how it behaves.
+
+[L106 ASSISTANT]
+It's a toggle wait: the firmware saves bit 6 and waits for it to change. I'll let pinned values be callables, and make bit 6 of this register flip on every read.
+
+I need a bit 6 that flips on every read, so the wait loop sees the value change. I'll keep bits 8 to 13 fixed and let each pin accept a callable that computes its value from the read count.
+
+[L106 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+s=open('emu.py').read()
+s=s.replace("""            if a in self.pins:
+                u.mem_write(a, se]
+
+[L107 ASSISTANT]
+Same wait routine, now on mask `0x4000`. Generalising: keep field [13:8] fixed at 20 and toggle all other bits on alternate reads.
+
+I'm working through the same routine again, now with mask 0x4000. The function at 0x61b0 waits for the masked bits of the pinned register to toggle relative to the saved value, so I'm trying to construct a value where bits 8 to 13 stay fixed at 20 while all the other bits flip.
+
+Still working out the toggle value: bits 8 to 13 stay at 20, and the rest get inverted on odd reads.
+
+[L108 ASSISTANT]
+Progress: it now writes to `0x80000000`, which is the RT1176's external SDRAM (SEMC) window. I'll map 64 MB there as RAM.
+
+I'm treating the 0x80000000 writes as the external SEMC SDRAM on the RT1176, so I'll map a 32–64 MB RAM region there in the emulator. I also want to check that the PC at 0x5978 sits close to 0x5b30.
+
+The memory map and the PC check are the two things still open here. Once the SDRAM window at 0x80000000 is in place, I'll confirm that 0x5978 really is near 0x5b30.
+
+[L108 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+s=open('emu.py').read()
+s=s.replace("        u.mem_map(0xe0000000, 0x00100000)\n","        u.mem_map(0x]
+
+[L109 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+import struct
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB);c.detail=True
+sp=open('/Users/sake]
+
+[L110 ASSISTANT]
+I'm looking at an SDRAM test that fills 64 MB at 0x80000000 with PRNG values and then verifies them, which should take about 3-4 minutes at this rate. I'm wondering whether I could skip it by hooking the routine at 0x5956 to return success, and I'll check what it actually returns after verification.
+
+I'm weighing whether to stub the 64 MB SDRAM test by hooking 0x5956 to return success, since running it each time would cost several minutes per image. Before deciding, I need to see what the routine returns so the stub matches what the caller expects, so I'll check the code at 0x5986 through 0x59e0.
+
+The boot SDRAM self-test fills 64 MB with PRNG words and verifies them, which takes minutes per image. I'm checking its return convention to decide whether to stub it.
+
+[L110 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+import struct
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB);c.detail=True
+sp=open('/Users/sake]
+
+[L111 ASSISTANT]
+I'm weighing whether to run the memtest faithfully or cut corners. It writes its pass/fail flags into a struct and is self-contained, but a full run is slow. I'm considering hooking the routine at 0x5956 to skip it and set the result bytes directly, or simply lowering the loop count, though patching the image would change the code in emulator memory.
+
+I'm settling on a plan: hook the routine so the fill and verify loops only run over 64 words, adjusting r4 at a couple of addresses so the loop exits early while the PRNG sequence stays consistent. The verify pass would then be genuine, just on a shorter run, and I'd document it as an emulator speed-up.
+
+The self-test only logs a pass/fail flag, so I'll truncate it to 64 words with two code hooks to keep runs short while still exercising the same path.
+
+[L111 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emu.py]
+OLD:     def pin(self, values):
+NEW:     def short_memtest(self, words=64):
+        """Space boot SDRAM test 0x5956 fills/verifies 16M words; run the same code on `words`."""
+        from unicorn.arm_const import UC_ARM_REG_R4
+
+        def fill(u, a, s, d):
+            u.reg_write(UC_ARM_REG_R4, wor
+
+[L112 ASSISTANT]
+That fill hook would fire on every loop iteration (`0x5974` is the loop head); making it one-shot.
+
+I need to fix this so the hook at 0x5974 runs only once instead of on every pass through the loop. That address is the loop head, so setting r4 there each time would keep the loop going forever. I'll guard it with a flag.
+
+[L112 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emu.py]
+OLD:         def fill(u, a, s, d):
+            u.reg_write(UC_ARM_REG_R4, words)
+NEW:         def fill(u, a, s, d):
+            if u.reg_read(UC_ARM_REG_R4) == 0x1000000:   # first iteration only
+                u.reg_write(UC_ARM_REG_R4, words)
+
+[L113 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB|CS_MODE_MCLASS)
+sp=open('/Users/saket.gaikwad/Gui]
+
+[L114 ASSISTANT]
+A double-precision `vcvt.f64.f32` isn't decoded. Unicorn's default M-class CPU lacks the M7's FPv5-D16 FPU, so I'll set the CPU model to Cortex-M7.
+
+I'm checking whether the default Unicorn CPU for this ARM target supports double-precision floats, since vcvt.f64.f32 needs them. The Cortex-M7 with FPv5-D16 does, so I'm considering switching the CPU model to it. The FPU also has to be enabled through CPACR.
+
+I'm going to set the CPU model to Cortex-M7 right after creating the Unicorn instance and before mapping memory, since the M-class default doesn't cover the double-precision instructions. The firmware's SystemInit handles enabling the FPU, so I don't need to do that myself.
+
+[L114 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+s=open('emu.py').read()
+s=s.replace("        u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLAS]
+
+[L115 ASSISTANT]
+Still invalid. Testing the instruction in isolation, with and without the M7 model and with the FPU enabled.
+
+The emulator still rejects it, so the cause is probably in how Unicorn's cortex-m7 model is set up. QEMU's cortex-m7 has double-precision VFPv5 (fpu=VFPv5-D16), and I'm wondering whether Unicorn's model drops that. The FPU itself is probably enabled, since the earlier vmla.f32 ran without faulting, so I'm checking whether the MVFR0 feature bits in that model's ISA registers are the problem.
+
+I'm wondering whether the MVFR0 value for Unicorn's cortex-m7 really reports double precision, since QEMU's model does. I also want to confirm that ctl_set_cpu_model is called at the right point in setup. Next I'll test vcvt.f64.f32 on its own with CPACR enabled.
+
+[L115 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from unicorn import *
+from unicorn.arm_const import *
+code=bytes.fromhex('b7eee30a')+bytes.fromhex('00b]
+
+[L116 ASSISTANT]
+Unicorn 2.1.4 cannot decode double-precision VFP in any M-class model, even with the FPU enabled. Before choosing a workaround, I'll see how much DP code this boot path contains and what it is.
+
+I'm checking whether the FPU is even enabled in this test by running single-precision vmul.f32 on its own. If it works in the full run, the FPU must be on there. I'm also wondering whether Unicorn's M7 model might only support single precision, since QEMU's cortex-m7 MVFR0 value suggests double precision is present.
+
+I'm weighing a workaround: since Unicorn can't execute double-precision VFP here, I could emulate those instructions in Python, or stub out the float math function that computes the tables. On an invalid-instruction exception I could also decode the instruction myself and resume past it.
+
+I'm weighing whether to implement the double-precision VFP operations myself, which would mean catching each invalid-instruction fault, decoding it, and resuming past it. That would be slow, since every restart costs a few milliseconds. I'm also wondering whether the function is short and loop-free enough to make that overhead acceptable, so I want to list the DP instructions it actually uses before deciding.
+
+[L116 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+import collections
+c=Cs(CS_ARCH_ARM,CS_MODE_THUMB|CS_MODE_MCLASS);c.skipdata=Tru]
+
+[L117 ASSISTANT]
+I'm going to build a DP fallback interpreter: trap the INSN_INVALID fault, decode the instruction with capstone, and emulate it. The ops to cover are the double-precision arithmetic (vmul, vadd, vsub, vdiv, vmla, vmls, vneg, vabs, vsqrt), the f32/f64 conversions, and the vmov forms (register, immediate, and the two-GPR transfer).
+
+I'm checking which remaining cases the fallback needs: the vpush/vpop of d-registers and the vcvt conversions to and from integers look like they're already covered, or easy to add. Restarting emulation after each trapped instruction should cost little unless the loops are very long, and IT blocks containing these instructions are a risk I still need to check.
+
+About 1,100 DP instructions run through the code, so stubbing won't work. I'll add a software fallback to the harness that decodes and executes them in Python, and I'll label it in the report for all three images.
+
+[L117 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/vfp_dp.py]
+"""Software fallback for Cortex-M7 double-precision VFP, which Unicorn 2.1.4 rejects.
+
+step(u, pc) executes one instruction at pc if it is a supported DP op and returns
+the next pc, else None. Supported: vmul/vadd/vsub/vdiv/vmla/vmls/vnmul/vneg/vabs/
+vsqrt/vmov .f64, vcvt between f32/f64/s32/u32, vm
+
+[L117 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emu.py]
+OLD:     def snapshot(self):
+NEW:     def run(self, begin, until, timeout_s=60, count=0):
+        """emu_start with the double-precision VFP fallback (vfp_dp.step) on invalid-insn stops."""
+        import time, vfp_dp
+        from unicorn import UC_ERR_INSN_INVALID
+        u = self.u; pc = begin | 1
+
+[L117 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+p=open('reset_probe.py').read()
+import re
+p=re.sub(r"try:e\.u\.emu_start\(struct\.unpack_from\('<I',img]
+
+[L118 USER]
+<available_subagent_types>
+Available subagent_types and a quick description of what they do:
+- generalPurpose: General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks. Use when searching for a keyword or file and not confident you'll find the match quickly.
+- explore: Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). When calling this agent, specify the desired thoroughness level: "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.
+- cursor-guide: Read Cursor product documentation to answer questions about how Cursor Desktop, IDE, CLI, Cloud Agents, Bugbot, and other features work. Use when the user asks 'In Cursor, how do I...?' or similar questions about Cursor products.
+- ci-investigator: Investigate a single failing PR CI check and return a short root-cause summary. Use when the user asks to summarize, explain, diagnose, or investigate a specific failed check from a pull request.
+- bugbot: Use only when the user *explicitly* asks for a Bugbot-like review of local code changes. When launching this subagent, set the Task description to exactly "Bugbot". Launch exactly one Bugbot subagent with `run_in_background: false` unless the user explicitly asks to run in background. Use this fixed prompt form: "Full Repository Path: ...\nDiff: <one of: \"branch changes\", \"uncommitted changes\", \"natural language\">\nChange Description: ...\nCustom Instructions: ..."; default to `Diff: branch changes`; include `Change Description` only when `Diff` is `natural language`, formatting it as one block per changed file (a `<path> (added|modified|deleted|renamed)` header followed by bullets of what changed, mentioning line numbers or ranges inline where helpful), and only use `natural language` as a last resort after a regular diff-based review failed because the diff could not be computed; include `Custom Instructions` only when the user gave specific review instructions. This subagent is single-shot and does not support `resume`; always launch a fresh subagent instead.
+- security-review: Use only when the user *explicitly* asks for a security review of local code changes. When launching this subagent, set the Task description to exactly "Security Review". Launch exactly one security-review subagent with `run_in_background: false` unless the user explicitly asks to run in background. Use this fixed prompt form: "Full Repository Path: ...\nDiff: <one of: \"branch changes\", \"uncommitted changes\">\nCustom Instructions: ..."; default to `Diff: branch changes`; include `Custom Instructions` only when the user gave specific review instructions. This subagent is single-shot and does not support `resume`; always launch a fresh subagent instead.
+- best-of-n-runner: Run a task in an isolated git worktree. Each best-of-n-runner gets its own branch and working directory. Use for best-of-N parallel attempts or isolated experiments.
+</available_subagent_types>
+
+<available_subagent_models>
+If the user explicitly asks for the model of a subagent/task, you may ONLY use model slugs from this list:
+- inherit (default; required unless the user explicitly requested another model)
+- claude-4.6-opus-high-thinking
+- claude-4.6-sonnet-high-thinking
+- claude-opus-4-7-thinking-high
+- claude-opus-5-5-medium
+- cursor-grok-4.6-xhigh
+- gpt-5.3-codex
+- gpt-5.6-sol-medium
+
+If the user isn't asking for a specific version, prefer the latest version of the model family. As an example, if the user just says "gpt" or "claude", use the latest available version of GPT or Claude.
+
+IMPORTANT: If the user requests a model that is NOT in the list above, do NOT substitute a different model or guess. Instead, skip launching the subagent with that model and tell the user which model was unavailable and which models are available.
+
+When speaking to the USER about which model you selected for a subagent, do NOT use the kebab-case model names unless the user requested the model using that format. Ue the same naming scheme the user used to discuss the model when they requested it.
+</available_subagent_models>
+
+<dynamic_tool_catalog>
+These dynamic tool namespaces were available when this conversation started. Availability may have changed, so use `GetDynamicTools` to check current state before calling `CallDynamicTool`.
+
+<dynamic_tool_namespaces>
+<namespace name="cursor-app-control" tools="move_agent_to_root, move_agent_to_cloned_root, create_repo, rename_chat, cursor_dialog, open_resource, open_automation, install_plugin" namespaceUseInstructions="Controls the Cursor application itself (workspace root, repositories, opening resources, automations, and local task drafts, user rules, chat title). See each tool description for usage." source="mcp" />
+<namespace name="cursor-subscriptions" tools="subscribe_github_pr, subscribe_github_ci, subscribe_slack_thread, subscribe_slack_channel, subscribe_slack_new_channels, subscribe_linear_issue, subscribe_linear_comment, subscribe_origin_pr, subscribe_origin_ci, list_subscriptions, unsubscribe" namespaceUseInstructions="Manages event subscriptions for the calling local agent conversation." source="mcp" />
+<namespace name="plugin-figma-figma" tools="get_screenshot, get_design_context, get_motion_context, get_metadata, get_variable_defs, get_figjam, generate_image, generate_vector_illustration, generate_figma_design, generate_diagram, get_code_connect_map, whoami, weave_list_tools, weave_get_tool_inputs, weave_run_tool, weave_upload_asset, weave_get_tool_run_output, weave_cancel_tool_run, weave_find_model, weave_run_model, weave_get_model_run_output, add_code_connect_map, get_code_connect_suggestions, send_code_connect_mappings, export_video, get_context_for_code_connect, use_figma, create_session, get_libraries, search_design_system, create_new_file, send_code_to_figma, upload_assets, download_assets, list_file_shaders, list_shaders, get_shader, list_generative_plugins, get_generative_plugin, create_generative_plugin, create_shader, update_generative_plugin, update_shader" namespaceUseInstructions="The official Figma MCP server. Use this server whenever the user wants to create, generate, edit, implement, or sync any design, UI, screen, component, mockup, or visual — in Figma, FigJam, Figma Make, or Figma Slides — and whenever the user mentions Figma or provides a figma.com URL.
+
+This server bridges code and design in both directions, and supports designing from scratch using existing design systems and codebases.
+
+FILE SESSION:
+Once the target fileKey is known, call create_session with that key and a concise task description before search_design_system, get_libraries, use_figma, or any other file tool. This applies to read-only tasks too. If a new file is needed, call create_new_file first, then create_session with the returned file key. Reuse the returned UUID as the sessionId argument on eligible file tools for subsequent work on that task, including calls to other files.
+
+CAPABILITIES:
+- Read designs FROM Figma into code (get_design_context, get_screenshot, get_metadata, get_figjam)
+- Write designs INTO Figma from code, intent, or existing components (use_figma, generate_figma_design, create_new_file, upload_assets)
+- Bridge code and design via Code Connect (get_code_connect_map, add_code_connect_map)
+- Create diagrams and FigJam content (generate_diagram, get_figjam)
+
+WHEN TO USE THESE TOOLS:
+- The user wants to create, mock up, or generate any UI, screen, component, or design — even if Figma isn't named
+- The user wants to implement a design as code (design-to-code)
+- The user wants to push a page, view, or component into Figma (code-to-design)
+- The user wants to update, sync, or edit an existing Figma file
+- The user shares a figma.com URL
+- The user wants to build or extend a design system, design tokens, or component library
+- The user wants to create a diagram in FigJam
+
+SKILLS (Prefer the skills shipped with the Figma plugin on the agent being used. If no Figma plugin is installed, use the skills served by the Figma MCP resource):
+- /figma-use — MANDATORY before calling use_figma; fallback: skill://figma/figma-use/SKILL.md
+- /figma-generate-design — for translating an app page or layout into Figma; fallback: skill://figma/figma-generate-design/SKILL.md
+- /figma-generate-library — for building a design system in Figma from code; fallback: skill://figma/figma-generate-library/SKILL.md
+- /figma-code-connect — for mapping Figma components to codebase components; fallback: skill://figma/figma-code-connect/SKILL.md
+- /figma-use-figjam — for FigJam-specific use_figma flows; fallback: skill://figma/figma-use-figjam/SKILL.md
+- /figma-generate-diagram — MANDATORY before calling generate_diagram; fallback: skill://figma/figma-generate-diagram/SKILL.md
+- /figma-design-to-code — MANDATORY before calling get_design_context; fallback: skill://figma/figma-design-to-code/SKILL.md
+
+URL PARSING:
+Extract fileKey and nodeId from Figma URLs:
+- figma.com/design/:fileKey/:fileName?node-id=:nodeId → convert &quot;-&quot; to &quot;:&quot; in nodeId
+- figma.com/design/:fileKey/branch/:branchKey/:fileName → use branchKey as fileKey
+- figma.com/make/:makeFileKey/:makeFileName → use makeFileKey
+- figma.com/board/:fileKey/:fileName?node-id=:nodeId → FigJam file, use get_figjam
+- figma.com/slides/:fileKey/:fileName?node-id=:nodeId → Figma Slides file
+- figma.com/spec/:fileKey/:fileName?node-id=:nodeId → Figma Specs file, load the figma-spec skill and use use_figma
+
+DESIGN-TO-CODE WORKFLOW (Figma → code):
+MANDATORY: load the /figma-design-to-code skill BEFORE calling get_design_context — it carries the full workflow (adapting the reference, reusing existing project components and tokens, and honoring the response's hints by priority). After create_session, call get_design_context with the nodeId and fileKey — it is your primary tool; its output is a REFERENCE to adapt to the target project, not final code.
+
+CODE-TO-DESIGN WORKFLOW (code → Figma):
+1. Load the /figma-generate-design skill if available.
+2. Once the target fileKey is known, call create_session before any file tool; call create_new_file first if a new file is needed. Then ALWAYS call search_design_system as the first design-system lookup to find existing components, variables, and styles to reuse — never generate components from scratch if a design system match exists.
+3. For web app pages, use both tools in parallel: generate_figma_design to capture a pixel-perfect screenshot, and use_figma to build the screen from imported design system components. Refine use_figma output against the screenshot, then delete the screenshot reference.
+4. For non-web targets (iOS, Android, generic UI), use use_figma with search_design_system.
+5. For updating or syncing a Figma page that has already been captured, use use_figma — even if the source code has changed.
+
+FROM-SCRATCH DESIGN WORKFLOW (no source design or code):
+1. Load the /figma-generate-design skill if available.
+2. If no target file exists, call create_new_file. Once the target fileKey is known, call create_session before calling search_design_system or get_libraries. Then call search_design_system and get_libraries to find existing components, tokens, and styles. Build from these primitives.
+3. Use use_figma to assemble the design from design system components.
+
+DESIGN SYSTEM / LIBRARY WORKFLOW:
+- To build or extend a design system in Figma from a codebase, load the /figma-generate-library skill.
+- To map Figma components to codebase components, load the /figma-code-connect skill.
+
+READING SKILLS:
+To load a Figma skill's guidance, call the get_figma_skill tool with the skill's skill:// URI. get_figma_skill reads one resource per call. Start from the skill index (skill://index.json), then read a skill's guidance (skill://figma/&lt;skill-name&gt;/SKILL.md). A SKILL.md's relative links (e.g. references/foo.md) are themselves resources: read them as skill://figma/&lt;skill-name&gt;/references/&lt;path&gt;.
+
+GENERATIVE PLUGIN AND SHADER CAPABILITIES:
+- Create, list, read, and update generative plugins in the authenticated user's account library (create_generative_plugin, list_generative_plugins, get_generative_plugin, update_generative_plugin).
+- Create, list, read, and update shader effects and fills in the authenticated user's account library (create_shader, list_shaders, get_shader, update_shader).
+
+Use this server when the user asks to build, create, upload, publish, or update a Figma generative plugin, Figma plugin, custom tool, shader effect, shader fill, custom effect, custom fill, or procedural shader. These tools manage generative plugins and shaders in the account library; they do not install existing Figma Community plugins.
+
+AUTHORING PREREQUISITES:
+- Before calling create_shader or update_shader, load /figma-shaders; resource fallback: skill://figma/figma-shaders/SKILL.md.
+- Before calling create_generative_plugin or update_generative_plugin, load /figma-generative-plugins; resource fallback: skill://figma/figma-generative-plugins/SKILL.md.
+Read resource fallbacks with resources/read, or use get_figma_skill when resources/read is unavailable." source="mcp" />
+<namespace name="project-0-Guitar-musicxml-abc" tools="musicxml_to_abc, abc_to_musicxml, validate_abc, list_capabilities, health_check" source="mcp" />
+<namespace name="project-0-Guitar-garageband-bridge" tools="garageband_status, garageband_capabilities, garageband_self_test, garageband_recipes, garageband_run_plan, garageband_launch, garageband_open, garageband_render_preview, garageband_dismiss_save_prompt, garageband_list_menus, garageband_menu_map, garageband_find_menu_items, garageband_click_menu, garageband_click_menu_search, garageband_ui_snapshot, garageband_find_ui_elements, garageband_ui_controls_summary, garageband_wait_ui, garageband_click_ui, garageband_click_ui_search, garageband_ui_search_info, garageband_ui_search_details, garageband_ui_search_set, garageband_ui_search_action, garageband_ui_info_path, garageband_ui_details_path, garageband_click_ui_path, garageband_set_ui_value, garageband_ui_action_path, garageband_project_settings, garageband_project_setting_options, garageband_set_project_settings, garageband_list_tracks, garageband_select_track, garageband_set_track, garageband_list_regions, garageband_smart_controls, garageband_set_smart_control, garageband_library_search, garageband_library_select, garageband_loop_search, garageband_loop_select, garageband_loop_drag, garageband_screenshot, garageband_annotated_screenshot, garageband_window_rect, garageband_window_click, garageband_window_drag, garageband_type_text, garageband_shortcut, garageband_transport, garageband_export_dialog, garageband_export_song, garageband_audio_info, garageband_midi_info, garageband_tab_to_midi, garageband_arrange_tab_to_midi, garageband_image_to_tab, garageband_image_to_midi, garageband_arrange_image_to_midi, garageband_score_to_midi, garageband_score_spec_schema, garageband_validate_score_spec, garageband_score_spec_to_midi, garageband_make_music, garageband_make_from_score, garageband_make_from_score_spec, garageband_make_from_tab, garageband_permissions" source="mcp" />
+<namespace name="cursor" tools="AwaitShell, Delete, EditNotebook, FetchMcpResource, GenerateImage, ReadLints, SetActiveBranch, SwitchMode, Task, TodoWrite, WebFetch, WebSearch" namespaceUseInstructions="Native Cursor tools for this session. These are highly recommended and useful tools that you should use when the right situation arises. Don't be afraid to look at one if it seems relevant, even if you don't end up using it. You MUST read the tool schemas before calling them.
+
+Here are some crucial instructions:
+- AwaitShell: Use to sleep and check shell progress. Never sleep using shell.
+- ReadLints: Check for linter errors after substantive edits.
+- SwitchMode: Switch between modes: Agent and Plan. Proactively consider switching modes for relevant requests.
+- Task: Spawn local and cloud subagents natively.
+- TodoWrite: Use this tool to manage complex multi-step tasks." source="cursor" />
+</dynamic_tool_namespaces>
+</dynamic_tool_catalog>
+
+[L119 ASSISTANT]
+I've confirmed the stock firmware reaches 0x5b30 from the reset vector, and I still need to check whether the 0xa114 codec startup runs before that point. Next I'll record progress in the doc and rewrite emulate_v5.py to boot to 0x5b30 for each image, step through amp_init with run(0x5b30, 0x5b34), and then handle the remaining calls.
+
+I'm tracking RAM write diffs against the stock run via snapshots, noting that SDRAM isn't covered. I also want to confirm whether the 0xd2e8 hook and possibly 0xa114 ran on the v5 boot path, which I can check by reading the mpp_bank_boot_done and mpp_codec_startup_seen symbols after boot, since the symbols file only contains mpp_ entries. Before any of that, I'll write the progress to the doc.
+
+Full reset emulation now reaches the 0x5b30 caller from the vector table, after CYCCNT ticking, 66 poll escapes, one pinned CCM register, a truncated SDRAM test, and 145 software-executed DP ops. I'm recording this in the report before the three-image run.
+
+[L119 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat >> VERIFICATION-V5.md <<'EOF'
+
+## 6. Emulation harness (`emu.py`, `vfp_dp.py`, `reset_probe.py`, `emulate_v5.py`)
+
+Em]
+
+[L120 ASSISTANT]
+I'm rewriting emulate_v5.py around a reset boot for each image: build the emulator with RAM filled with zeros, enable the tick, pin, auto-poll and short memtest, and count how often the codec hook site, 0xd2e8 and 0x5672 get hit during boot using single-address code hooks. Then I'll run from reset to 0x5b30 and expect it to end in the 'stopped' state.
+
+I'm now checking the post-boot path: a snapshot, a run over the amp_init call at 0x5b30 that should stop at 0x5b34, and, for v5, a comparison of the bank text afterward. I'm also weighing whether to continue into a few bounded calls through a run-based helper, and whether the GPT register values the probe depends on are already set by boot or need to be written.
+
+I'm also tallying which memory words change between the stock and v5 runs by diffing RAM snapshots before and after each step, leaving out the state, bank code, and stack regions. Since the IRQ path forwards into the stock handler and dispatch needs the graph, both get covered, and I'll compare return points per step with a 20-second timeout per call.
+
+Next I'll write emulate_v5.py to boot stock, v2 and v5 from reset, checking the hook sites, the BANKCODE copy and RAM diffs against stock at each step.
+
+[L120 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5.py]
+#!/usr/bin/env python3
+"""Unicorn emulation from the reset vector: stock vs v2 (flashed, failing) vs v5. Offline only.
+
+Per image: boot reset -> 0x5b30 (stock amp-init caller); execute the real call
+0x5b30 (bl 0x5672) until its return point 0x5b34; then bounded calls:
+amp_process 0x5460 x3, preset_s
+
+[L121 ASSISTANT]
+The quick run came back at about 3.9 seconds, which doesn't match the roughly 16-second boots from before, so I'm not sure the earlier timing was measuring the same thing. The v2 build hit a HardFault at 0xf9a5f000 on the real boot path. The stock and v5 builds both stopped on the same assert at 0x6cc6 during amp_init, and I need to remember that v5's amp_init is our code while stock's is the original, so the shared failure points somewhere outside our change.
+
+I'm checking where the shared assert at 0x6cc6 comes from, since both stock and v5 hit it during amp_init and our code can't account for the stock build failing too. My plan is to read the assert arguments at the breakpoint (file string and line) to see which call actually raised it.
+
+I'm going to hook the assert call at 0x6cb8 on entry, so I can capture the expression, file, and line arguments and the return address before printf clobbers the registers. Then I'll rerun only the stock and v5 builds up to amp_init.
+
+The emulator now reproduces the v2 field HardFault from a real reset boot, at PC 0xf9a5f000 inside amp_init. Stock and v5 both stop at the same stock assert during amp_init, so I'm capturing that assert's expression, file and line to check whether it's an emulator artifact.
+
+[L121 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat > assert_probe.py <<'EOF'
+"""Boot an image to 0x5b30, run amp_init, and report any stock ASSERT (0x6cb8) arguments.""]
+
+[L122 ASSISTANT]
+I'm checking an assert on "freq" in the NXP SDK clock or peripheral drivers, with the suspicion that CLOCK_GetRootClockFreq returns 0 because the CCM is emulated. The call comes from 0x6aea inside the stock amp_init path, which sets up a peripheral that depends on the clock frequency, and v5 looks like it does the same.
+
+The v5 path seems to jump to the stock amp init at 0x5672, so both builds would reach the same SDK assert. I want to check the function around 0x6aea and see where its frequency value comes from, so I'm disassembling the region from 0x6ac0 to 0x6aeb.
+
+Both images hit the same NXP SDK assert at line 1427, where a driver reads a zero clock frequency from the emulated registers. I'm finding which clock that is so I can supply it for all three images.
+
+[L122 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+img=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmwa]
+
+[L123 ASSISTANT]
+The PLL frequency math is what I'm checking here, so this looks like a CLOCK_GetFreq-style routine that uses the PLL register fields through the DP math helpers. A zero result would trigger the assert. That could come from the vfp_dp fallback computing the wrong value, or from the PLL denominator registers reading as zero, which would cause a divide by zero and a zero result. Either way it's in the emulator. The assert stub is non-fatal in the source, since the firmware branches to 0x68f0 afterward and carries on.
+
+I'm checking whether the 0x6cb8 routine returns after its bkpt, since the assert seems non-fatal in the firmware. The PLL values come from emulated registers, which is why stock behaves on hardware but not here. I'm considering treating the bkpt at 0x6cc6 as a no-op for all images and logging the hits, or pinning the PLL registers instead.
+
+The SDK's clock-frequency assert fires because emulation zeroes the PLL register fields, but stock firmware passes this point on real hardware and the code continues after the assert. I'm making the trap a no-op in all three images and counting how often it fires, after first confirming the assert routine returns after `bkpt`.
+
+[L123 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+img=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmwa]
+
+[L124 ASSISTANT]
+The assert loops forever on hardware, so the frequency must be non-zero there. Rather than fix the output, I'm considering stubbing the assert routine at 0x6cb8 with a bare `bx lr` so it returns immediately, though that lets the code continue with freq at zero.
+
+I'm going to patch the assert routine at 0x6cb8 with a bare return and apply that across all images, then count how often it fires. The post-divider bits in r4 are worth tracking down too, since the stub leaves freq at zero on the way through.
+
+The assert routine loops forever on real hardware, so this frequency isn't zero on the device. I'm stubbing the assert to return at `0x6cb8` for every image and counting hits before rerunning.
+
+[L124 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5.py]
+OLD:     e.auto_poll(); e.short_memtest()
+    e.hits = {a: 0 for a in WATCH}
+NEW:     e.auto_poll(); e.short_memtest()
+    # SDK assert(freq) fires because emulated CCM/ANADIG PLL fields read 0; make ASSERT return (all images).
+    e.u.mem_write(ASSERT, b'\x70\x47')
+    e.hits = {a: 0 for a in WATCH
+
+[L124 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5.py]
+OLD: WATCH = (0x5672, 0x568a, 0xa114, 0xd2e8, 0x5460, 0x11444, 0x73d0, 0xda00)
+NEW: ASSERT = 0x6cb8
+WATCH = (0x5672, 0x568a, 0xa114, 0xd2e8, 0x5460, 0x11444, 0x73d0, 0xda00, ASSERT)
+
+[L125 ASSISTANT]
+I'm adding a tally of the assert hits across the whole image run, storing it in the output and including it in the summary as 'hits_total'.
+
+[L125 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5.py]
+OLD:     out['writes'] = writes
+    return out, e
+NEW:     out['writes'] = writes
+    out['hits_total'] = {hex(k): v for k, v in e.hits.items() if v}
+    return out, e
+
+[L125 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5.py]
+OLD:         summary[n] = dict(boot=r['boot_to_5b30'],
+NEW:         summary[n] = dict(boot=r['boot_to_5b30'], hits_total=r['hits_total'],
+
+[L125 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 emulate_v5.py > out/emulation-v5.log 2>&1; python3 -c "
+import json;d=json.load(open('out/emulation-v5.json'))
+fo]
+
+[L126 ASSISTANT]
+The software double-precision fallback crashed converting infinity to an unsigned integer (the frequency math divides by zero). ARM `VCVT` saturates instead, so I'll implement saturation.
+
+I'm looking at how the VFP vcvt conversion to u32 handles infinity, and I need it to saturate like ARM does: infinity maps to 0xffffffff, negatives and NaN map to 0. The fix goes in vfp_dp.
+
+[L127 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/vfp_dp.py]
+OLD:             a = val(1); a = 0 if math.isnan(a) else int(a)
+NEW:             a = val(1); a = 0 if math.isnan(a) else (1 << 33 if a > 0 else -(1 << 33)) if math.isinf(a) else int(a)
+
+[L127 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 emulate_v5.py > out/emulation-v5.log 2>&1; python3 -c "
+import json;d=json.load(open('out/emulation-v5.json'))
+fo]
+
+[L128 ASSISTANT]
+The stock and v5 firmware are both looping, with the assert firing 7700 times because the retry loop at 0x68f0 keeps going until the frequency is valid. The clock configuration needs realistic PLL values, so I want to find which register reads feed the s16, d9, and r4 values in the 0x68f0 to 0x6ad6 range. I'll disassemble 0x68f0 to 0x6a90 next.
+
+Making the assert return won't help, since the clock routine at 0x68f0 loops until the frequency is nonzero, so both stock and v5 spin the same way. I'm reading that loop to see which PLL registers feed the calculation so I can supply plausible values.
+
+[L128 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+img=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmwa]
+
+[L129 ASSISTANT]
+I'm reading the ANADIG PLL register at offset 0x0 with r0=3 through what looks like the ANATOP AI interface, which means writing the control register, waiting on the toggle-done bit, and then reading the data back. The field of interest is ctrl0, with the multiplier in bits 0 to 6 and the post-divider in bits 25 to 27.
+
+I'm working out the PLL values for the stub: offset 0 gives a multiplier of 41, and the denominator and numerator at 0x30 and 0x20 can be set to simple nonzero values. I plan to hook 0xd818 and return these per offset, then check the disassembly to confirm it's the AI read with polling.
+
+I'm reading the ANADIG PLL registers through `0xd818` and checking that it's the ANATOP read handshake before I stub it.
+
+[L129 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+img=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmwa]
+
+[L130 ASSISTANT]
+I'm mapping the ANATOP_AI_Access function, which takes an interface, a read/write flag, a register, and data. Its read-modify-write goes through the masked shift helper at 0xd820. I'm planning to emulate an AI register file in the hook at 0xd590: reads return the stored value or a seeded default, and writes store the data. I'm starting with the seeds, beginning with interface 3 (possibly the video PLL) and register 0, which defaults to 0x29 if never written.
+
+I'm working out the seeded defaults for the register file: register 0x30 would need a nonzero denominator so the division doesn't break, and register 0x20 starts at zero. Firmware writes should overwrite these seeds on its own, since it configures the PLL and reads the values back. The plan is to implement the hook at 0xd590 so it sets r0 and jumps back to LR, which is the original caller because d818 branches rather than calls.
+
+I'll model the ANATOP analog-interface registers as a register file, with writes stored and reads returning what was written, seeded with a nonzero multiplier and denominator, identically across all three images.
+
+[L130 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5.py]
+OLD:     e.u.mem_write(ASSERT, b'\x70\x47')
+    e.hits = {a: 0 for a in WATCH}
+NEW:     e.u.mem_write(ASSERT, b'\x70\x47')
+    # ANATOP analog-interface access 0xd590(itf, write, reg, data): model as a register file.
+    e.ai = {}
+
+    def ai(u, a, s, d):
+        r = [u.reg_read(x) for x in (UC_ARM_
+
+[L130 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5.py]
+OLD: ASSERT = 0x6cb8
+
+NEW: ASSERT = 0x6cb8
+AI_ACCESS = 0xd590
+AI_SEED = {0x00: 0x29, 0x30: 0x0fffffff}
+
+[L130 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 emulate_v5.py > out/emulation-v5.log 2>&1; python3 -c "
+import json;d=json.load(open('out/emulation-v5.json'))
+fo]
+
+[L131 ASSISTANT]
+The asserts are gone, but the trace still loops through the freq getter at 0x6a.., with about 140k DWT reads, and 0xa114 has fired 21 times. That suggests amp_init in stock is a long-running setup path, possibly codec delays or I2C retries. I'm guessing the I2C transfers keep failing and retrying, since the peripheral status is being emulated through auto_poll.
+
+I'm weighing whether to keep chasing this rabbit hole, since amp_init may just be slow rather than stuck: the 21 hits on 0xa114 could be ordinary codec register writes, each going through the LPI2C baud calculation and DWT delays. I'll try a longer timeout for the stock and v5 runs to see whether the progress keeps moving.
+
+Stock and v5 now get through amp_init, but every clock lookup runs slow double-precision math in the Python fallback and times out at 60 s. I'm raising that timeout to 900 s, and v2 still faults instantly.
+
+[L132 ASSISTANT]
+I'm writing up the change map and ladder sections while the run goes on, which could take around 30 minutes. First I want to check the extra write region at 0x2000027c–0x200002b4, which looks like the codec table area, and whether the stock build also writes there in this run.
+
+I'm checking whether the stock build writes to that codec table region too, since the earlier diff may have missed it. The v5 hook at 0xa114 sends codec_startup_write there, which seems deliberate and mirrors the stock-owned codec buffer. The table at 0x20000274 is stock-owned RAM, so it fits the no-writes-outside-allowed-regions requirement, but I want to confirm the details in codec_startup.cpp.
+
+While the long run goes on (up to about 30 minutes), I'm checking the one v5-only write range, 0x2000027c–0x200002b4, which falls in the stock codec register table that codec_startup.cpp targets.
+
+[L134 ASSISTANT]
+I'm checking whether writing 0xff to the codec readback buffer is safe, since it looks like it overlaps a region the stock firmware owns.
+
+I'm working out where the readback bytes sit: the space readback starts at 0x29e, so the 0xff writes land at readback offsets 10 and 20. The original PP layout lines up with that, and the stock firmware overwrites those bytes later anyway, so the writes look like a deliberate flag and probably harmless. The wider 0x27c–0x2b4 span from the diff still needs checking, so I'll list the exact word addresses once the run finishes.
+
+The v5-only writes are intentional sentinels that stock later overwrites, and all of this is stock-owned RAM using the corrected Space offsets. I'm pulling the builder plan next to write the change-map section.
+
+[L134 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import json;p=json.load(open('out/spcnam01-v5-plan.json'));print(list(p.keys()))
+for k,v in p.items():
+  s=j]
+
+[L135 ASSISTANT]
+I'm deferring the C runtime check for now. The plan is to run the reset through to the scatter-load end for both stock and v5 and compare DTCM, maybe by calling the CRT entry directly, since the init tables look identical unless the region table changed, and the v5 spans don't seem to touch the scatter table.
+
+I'm weighing a full RAM snapshot at the 0x5b30 boot point, stock against v5 with nothing excluded, since that would cover both the C runtime init and the state before amp_init. I'll add that after the run, and first want to see the full patch list and changed spans.
+
+[L135 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import json;p=json.load(open('out/spcnam01-v5-plan.json'))
+for x in p['patches']: print(x['offset'],x['reaso]
+
+[L136 ASSISTANT]
+I'm mapping out the flash regions here: the preset bank at 0x344000 gets cleared to 0xFF (28000 bytes), and the banktext load runs from 0x366000 onward. I'm not sure yet what the 0x364000–0x366000 page holds, maybe the model or NAM state, so I'll skip it for now.
+
+I'm going to check whether the 0x364000–0x366000 page is all 0xFF, and if it is, I'll describe it as cleared to 0xFF.
+
+[L136 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && python3 -c "
+c=open('out/spcnam01-v5-payload.bin','rb').read();s=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/f]
+
+[L137 ASSISTANT]
+I'm checking whether the cleared 0x364000–0x366000 range is the preset/NAM state store, so I'll look in the builder source for references to 0x364000 and 0x303a4000.
+
+[L138 ASSISTANT]
+Writing the change-map and hardware-ladder sections now, while the long emulation finishes.
+
+[L138 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat >> VERIFICATION-V5.md <<'EOF'
+
+## 7. Change map (stock Space V3.0.4 payload → v5 payload), from `out/spcnam01-v5-plan]
+
+[L139 ASSISTANT]
+I need recovery steps for the ladder, so I'll check the existing docs, FIRMWARE-HANDOFF-V3 and VERIFICATION-REPORT, and search them for "recovery."
+
+[L140 ASSISTANT]
+I'm wondering whether the user already got past a v2 fault before, since the v2 field failure is what matters here. Recovery probably went through DFU, with the bootloader kept separate from the app and entered over USB while CHANNEL is held. I'm checking whether the payload update could overwrite the bootloader, given that the 15MB container looks like just the app. For now I'll mark recovery as likely, unless I find evidence the user did this on v2, and I might search the docs for "recovered" in FIRMWARE-H.
+
+I'm checking whether the v3 handoff document mentions the v2 failure and how it was recovered.
+
+[L142 ASSISTANT]
+I'm moving on to write the ladder section now. Recovery is probably DFU mode over USB and the channel, based on the firmware handoff, but I don't know whether the device was actually restored after the v2 failure, so I'll mark it as likely rather than confirmed. Next I'm checking how far the emulation has got.
+
+[L142 tool Shell: cd ~/Guitar/mighty-tone/firmware/v5 && cat >> VERIFICATION-V5.md <<'EOF'
+
+## 8. Hardware test ladder (do not proceed past a failing rung)
+
+Prerequisite (**UNKNO]
+
+[L143 ASSISTANT]
+Ladder written. Waiting on the long amp_init emulation.
+
+I'm checking the identity claim for rung 6: with hooks disabled, "SPCNAM01" is just the container name, so I'll mark it as expected. I'm also doubting whether the "deferred bank recall" from the retired background service holds up. Next I'm waiting on the emulation output using AwaitShell.
+
+[L144 TURN_ENDED error: Connection failed repeatedly]

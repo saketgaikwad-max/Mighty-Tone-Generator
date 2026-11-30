@@ -1,0 +1,978 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: c904f688-e0ad-46c4-a3b7-59dcef26c515.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/c904f688-e0ad-46c4-a3b7-59dcef26c515.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 20, 2026, 3:35 PM (UTC+5:30)</timestamp>
+<user_query>
+## Goal: Build r14 — complete firmware with working global EQ
+
+This is the most important firmware build. The user needs a production-ready firmware with the Space's global EQ working. The EQ was removed in r10a because calling the stock EQ function at 0x1692f collapsed output to near-zero (-177 dBFS). The fix is to implement the EQ directly in V5's C++ code with known-correct factory coefficients.
+
+## Repository
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/`
+
+Current firmware state: **r13** (all previous fixes applied, real NAM captures, level calibrated)
+- `src/target/link/stock_chain_firmware.cpp` — main audio chain (EQ call is commented out)
+- `out/NGA30W_SPCNAM01_v5_seeded_r13.bin` — base to build on top of
+- Build commands in `out/build-r10a.log`
+
+## Context: The Space Global EQ
+
+From full firmware reverse engineering (`mighty-tone/firmware/rea-audio-analysis.md`):
+
+The Space applies a 12-band global EQ to the main speaker output. It uses biquad filters with these factory bank 0 settings:
+`[50, 73, 75, 64, 50, 67, 36, 50, 50, 34, 81, 50]` where 50 = 0 dB, each unit ≈ 0.24 dB
+
+Measured factory response at key frequencies:
+```
+50 Hz:   +7.1 dB
+82 Hz:   +6.9 dB
+200 Hz:  +4.7 dB
+400 Hz:  +2.5 dB
+1 kHz:   +1.1 dB
+2 kHz:   +1.9 dB
+3 kHz:   +2.8 dB
+5 kHz:   +3.9 dB
+8 kHz:   +4.6 dB
+12 kHz:  +5.0 dB
+Mean (100Hz-5kHz): +3.0 dB
+```
+
+The EQ uses an RC network plus 8 biquad band filters. There is also a first-order IIR (3rd-order response) and 2 ramp-gain stages (level A and level B).
+
+The EQ model script is at `mighty-tone/firmware/rea-audio-geq-model.py`. Read this file to get the exact biquad coefficients for each band.
+
+## Task 1: Extract exact biquad coefficients
+
+1. Read `mighty-tone/firmware/rea-audio-geq-model.py` fully
+2. Run it to get the factory bank 0 biquad coefficients: `python3 mighty-tone/firmware/rea-audio-geq-model.py` (or read its output format)
+3. Extract the exact float32 biquad coefficients (b0, b1, b2, a1, a2) for each of the 8 bands at the factory settings
+4. Also extract the level A and level B gain values at factory settings (both levels = 50 = 0 dB so gain = 1.0)
+
+If the script isn't directly runnable, read it and manually compute the coefficients from the formula.
+
+## Task 2: Implement V5 software EQ
+
+In `src/target/link/stock_chain_firmware.cpp`, add a software EQ implementation using the factory biquad coefficients.
+
+### Implementation requirements:
+
+1. **8 biquad sections** (second-order IIR filters) applied in series to both L and R channels
+2. **Filter state**: 2 state variables per biquad per channel (x[n-1], x[n-2] or y[n-1], y[n-2]) — 8 bands × 2 states × 2 channels = 32 floats total. Store as a static/persistent array.
+3. **Processing**: process all 8 samples in the block, maintaining state across blocks
+4. **Applied**: after `0x6f99` effects chain and before `mpp_output_volume`, same position as the original EQ call
+5. **Speaker only**: only when `s[6] == 0` (same condition as original)
+
+### Biquad Direct Form II Transposed (recommended for fixed-point stability):
+```
+for each sample x:
+    y = b0*x + s0
+    s0 = b1*x - a1*y + s1
+    s1 = b2*x - a2*y
+where [b0, b1, b2, a1, a2] are the filter coefficients
+```
+
+### Code structure:
+```cpp
+// V5 global EQ — factory Space voicing (matches 0x1692e factory bank 0)
+// Applied to main/speaker route only. 8 biquad bands in series.
+static float v5_geq_state_l[8][2] = {};
+static float v5_geq_state_r[8][2] = {};
+
+static const float v5_geq_coeffs[8][5] = {
+    // { b0, b1, b2, a1, a2 } for each band
+    // ... (extracted from rea-audio-geq-model.py)
+};
+
+inline void v5_apply_geq(float* buf, float state[][2]) {
+    for (unsigned b = 0; b < 8; ++b) {
+        float b0 = v5_geq_coeffs[b][0], b1 = v5_geq_coeffs[b][1],
+              b2 = v5_geq_coeffs[b][2],
+              a1 = v5_geq_coeffs[b][3], a2 = v5_geq_coeffs[b][4];
+        float* s = state[b];
+        for (unsigned i = 0; i < 8; ++i) {
+            float x = buf[i];
+            float y = b0*x + s[0];
+            s[0] = b1*x - a1*y + s[1];
+            s[1] = b2*x - a2*y;
+            buf[i] = y;
+        }
+    }
+}
+```
+
+Then in the audio chain, replace the commented-out EQ call with:
+```cpp
+// V5 software global EQ — factory Space voicing
+{
+    const uint8_t* s = *(const uint8_t* const*)0x20006884;
+    if ((uintptr_t)s >= 0x20000000u && (uintptr_t)s <= 0x2003ff80u && s[6] == 0) {
+        v5_apply_geq(mpp_link_output, v5_geq_state_l);
+        v5_apply_geq(chain_right, v5_geq_state_r);
+    }
+}
+```
+
+### State buffer placement:
+The static state arrays must NOT overlap with V5's existing .bss or the stock EQ's state at 0x200052d4..0x20005adb. Check the linker script to find a safe location, or place them in the .bss section which the linker script already handles for V5's data.
+
+## Task 3: Verify the EQ response
+
+After computing the coefficients, verify the simulated frequency response matches the target:
+- Apply a unit impulse through the implemented biquad cascade
+- Compute FFT / evaluate at key frequencies
+- Confirm it matches the target table within ±0.5 dB
+
+Write a quick Python script to verify: apply the biquad cascade to a 48kHz test signal and check the magnitude at 50/82/200/400/1k/2k/3k/5k/8k/12k Hz.
+
+## Task 4: RAM size check
+
+The V5 firmware has limited RAM (2MB total, V5 uses a portion of it). Check:
+- 32 floats × 4 bytes = 128 bytes for EQ state — this is tiny and fine
+- Verify the linker doesn't overflow: check the build output for any .bss overflow warnings
+- The EQ state can be placed in .bss (zero-initialized) which is correct since we want zero initial state
+
+## Task 5: Code size check  
+
+The retired audio code region has 48 bytes free (from prior r11b work). The EQ implementation needs to fit. If it doesn't fit in the retired audio region:
+- Move it to the main V5 code section (not the retired audio section)
+- Check that this is permissible given the linker script
+
+## Task 6: Build r14
+
+1. Apply changes from Tasks 1-5 to stock_chain_firmware.cpp
+2. Build using same commands as r13 (from out/build-r10a.log)
+3. Verify CPU budget: EQ adds 8 biquads × 8 samples × 2 channels = 128 multiply-accumulate ops. At Cortex-M7 with FPU this is negligible (~50 cycles). Current budget: 108µs used of 150µs limit.
+4. Run `verify_r13.py` as a template to create `verify_r14.py`
+5. Output: `out/NGA30W_SPCNAM01_v5_seeded_r14.bin`
+6. Record SHA-256
+7. In emulation, verify last_output_bits is HIGHER than r13 (the EQ adds ~+3 dB, so output should be ~1.4× higher than r13's emulated output)
+8. Add Section 23 to `VERIFICATION-V5.md`
+
+## Task 7: If software EQ doesn't work (fallback)
+
+If implementing the software EQ fails for any reason, try this alternative:
+- Call stock function 0x16004 directly (bypassing the problematic 0x1692f)
+- Zero the EQ state buffers at 0x200052d4 and 0x200056d8 first (clear 0x344+0x3dc bytes for each)
+- Build factory geq array: `uint8_t geq[13] = {1, 50, 73, 75, 64, 50, 67, 36, 50, 50, 34, 81, 50};`
+- Call: `((void(*)(float*,float*,const uint8_t*,int))0x16005)(mpp_link_output, mpp_link_output, geq, 3)` for L and 4 for R
+- Document which approach was used
+
+## Return:
+1. The biquad coefficients used (as a table)
+2. Frequency response verification (key frequencies vs target)
+3. Full path and SHA-256 of r14
+4. Verification pass/fail
+5. Emulated output level comparison: r13 vs r14 (confirms EQ is adding gain)
+6. Any concerns
+
+IMPORTANT: Run all shell commands with `required_permissions: ["all"]`
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the EQ model script, the current chain source, and the r13 build/verify artifacts.
+
+I'm going to look through the relevant files first to get oriented.
+
+[L4 ASSISTANT]
+The current source has no commented-out EQ call, so I'll check where it went and look at the build log and the r13 verifier.
+
+The commented-out EQ call doesn't seem to be in this file, so I'll grep for 1692f to track it down. The EQ also isn't just a biquad cascade: it has a 3rd-order IIR RC network alongside 8 biquads and level gains, so I'll need to implement that section too or convert it to biquads. Next I'll check the git history, the build log, and verify_r13.
+
+[L5 ASSISTANT]
+r13 was a seed-only change on top of the r12 payload, so I need the full build pipeline. I'll look in the verification doc for the exact commands.
+
+I'm working out the build pipeline for r13: since it only changed the seed on top of the r12 payload, that means building the ELF, running the space image builder, seeding the bank, and packaging the container. I still need the exact commands, so I'll check the r10a, r12, and r13 build sections in VERIFICATION-V5.md.
+
+[L7 ASSISTANT]
+The EQ isn't just eight biquads; the signal also passes through a level ramp, a third-order RC filter, and an output level, so I need to model the whole chain with the factory levels set to 50 giving unity gain.
+
+I'm weighing whether to implement the third-order section directly as a DF2T with three states, which is simpler than factoring it. The response at all bands set to 50 comes out about -0.3 dB, so the EQ isn't perfectly flat, but I'll replicate the factory model exactly. I'm also considering a ±4.5 clamp to match the stock, which should rarely engage at these peak levels.
+
+Now I'm checking whether the probe_r5_levels "pre_vol" tap sits before mpp_output_volume, since the EQ has to show up there. Then I'll compute the filter coefficients by running the model script against the firmware binaries.
+
+I'm checking that the model script's relative paths resolve from the mighty-tone directory, then running it to dump the coefficients. I also want to confirm the float32 biquads stay stable at 48 kHz for the low bands, since the stock firmware uses DF1 rather than DF2T.
+
+The stock EQ also includes a 3rd-order RC IIR stage per channel (driven by pots g[1] and g[10]) plus two level gains, so matching the factory response needs that stage too. I'm running the model to dump the exact coefficients next.
+
+[L8 ASSISTANT]
+I've confirmed the model reproduces the target, so now I'm checking whether it matches stock firmware. It's built from the decompiled c198bc/c19fca formulas, and I'll compute the coefficients in float64 and round to float32, since the on-device builders use float32 while my Python uses float64.
+
+I'm checking the biquad sign convention against the DF1 form and it holds. Next I want to confirm the band ordering in p[0] actually matches the emulated stock EQ, so I'm planning to run the factory bank in emulation and compare outputs with my implementation.
+
+Next I'm setting up a coefficient-extraction script in float64 that I'll round to float32, including the level gains folded into the RC stage. Then I'll run a float32 cascade simulation and compare its response against the model at key frequencies.
+
+Next I'm checking the poles of the filter to see whether the float32 cascade will be numerically stable at low frequencies, and considering splitting the third-order section into a first-order stage plus a biquad if they're near z=1. After that I'm looking at where the p[0] mapping code sits in the build, specifically whether it's in the main text section or a banked one, and checking the linker script and section sizes.
+
+The model matches the target table (mean +2.97 dB), so I'm writing a coefficient extractor that rounds to float32 and then checking pole stability.
+
+[L8 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/geq_coeffs_r14.py]
+#!/usr/bin/env python3
+"""r14: factory Space global-EQ coefficients for the V5 software EQ, plus response check.
+
+Evaluates the decompiled stock coefficient builders (rea-audio-geq-model.py: 0x198bc for
+the 3rd-order RC net, 0x19fca for the 8 bands) at factory bank 0, rounds them to float32,
+then ru
+
+[L10 ASSISTANT]
+The float32 version agrees with the reference to within 0.05 dB, and the 0.999 pole looks fine. I'm now worried that a third-order filter with a pole that close to 1 might be noisy in float32, so I want to check the noise floor with a very quiet input and compare SNR in float32 and float64 on a guitar-level signal.
+
+I'll run a quick one-off check of the error against the float64 reference rather than adding it to the script.
+
+The float32 filter cascade matches the target within 0.05 dB. I'm checking float32 round-off against a float64 reference next, since the RC section's pole sits at 0.999.
+
+[L10 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import numpy as np, math, io, contextlib
+with contextlib.redirect_stdout(io.StringIO]
+
+[L11 ASSISTANT]
+The roughly 68 dB round-off SNR is mediocre for audio. I'll find out which section limits it and whether splitting the 3rd-order RC net into a first-order section plus a biquad helps.
+
+I'm at about 68 dB SNR, which is mediocre for a third-order direct form with poles near 1 in float32. Stock appears to use float32 DF1 as well, likely with similar results. I'm considering splitting the RC section into a first-order section plus a biquad, which might push SNR past 100 dB, and I want to check whether the bands or the RC section is the bottleneck.
+
+[L11 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import numpy as np, math, io, contextlib
+with contextlib.redirect_stdout(io.StringIO]
+
+[L12 ASSISTANT]
+Splitting the RC net into sections improves it to 81 dB. The stock firmware uses Direct Form I, which usually handles low-frequency poles better in float32, so I'll test that too.
+
+The SOS biquad's near-cancelling poles and zeros, around 1.97, look like a shelf near 20-30 Hz. The remaining noise comes from the band 0 limit near 90 dB and the RC biquad near 81 dB. With poles close to 1 in float32, the DF2T structure is noisy, so I'm considering DF1 instead, since its states hold the input and may suffer less at low frequencies.
+
+I'm considering DF1 for the RC biquad, since its states hold input and output samples rather than the large internal state, and I might also try a transposed form with error feedback.
+
+[L12 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import numpy as np, math, io, contextlib
+with contextlib.redirect_stdout(io.StringIO]
+
+[L13 ASSISTANT]
+The stock DF1 third-order filter gives about 66 dB, so the baseline is the same precision. The measurement compares float32 arithmetic against float64 with the same rounded coefficients, so the error is pure arithmetic noise rather than coefficient sensitivity. Switching to second-order sections should get to about 81 dB, and I'm wondering how far the RC biquad can go beyond that.
+
+I'm weighing whether to go further than second-order sections, since the RC biquad's near-cancelling zeros and poles leave a small low shelf. Noise from the 0.99-radius poles is the concern, and I'm considering an alternative structure or a delta-form coefficient trick, though I'm inclined to keep things simple. At roughly 81 dB with the stock design at 66 dB, the second-order approach already beats the shipping product.
+
+I'm settling on a design: a first-order section for the RC stage plus nine biquads for the eight bands, all run uniformly as ten biquads with the first-order one padded to zero second-order terms. Rough cycle estimate on the M7 is about 2.5 µs, well under the stock EQ's instruction count.
+
+Next I'm regenerating the coefficients as second-order sections, factoring the transfer function in float64 and rounding each section to float32. The first-order section goes first, and the whole cascade will run as ten biquads.
+
+Next I'm checking the linker script and where mpp_probe_audio is placed, along with the section sizes.
+
+Direct Form I doesn't help either, so I'm switching to sections: a first-order section plus a biquad, giving 10 uniform sections and about 81 dB. Next I'll update the extractor and check the linker layout.
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/geq_coeffs_r14.py]
+OLD: rc64, bands64, level = coeffs(FACTORY)
+# Steady-state level A x level B (both ramps settle to tbl_1618c(50) = 0.999975) folded
+# into the RC numerator so the firmware needs no extra multiply.
+RC = f32([c * level for c in rc64[:4]] + rc64[4:])
+BANDS = [f32(b) for b in bands64]
+
+def run_f32(x):
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/geq_coeffs_r14.py]
+OLD:     z = cmath.exp(-2j * math.pi * f / FS)
+    h = (RC[0] + RC[1] * z + RC[2] * z**2 + RC[3] * z**3) / (1 + RC[4] * z + RC[5] * z**2 + RC[6] * z**3)
+    for b0, b1, b2, a1, a2 in BANDS:
+NEW:     z = cmath.exp(-2j * math.pi * f / FS)
+    h = 1
+    for b0, b1, b2, a1, a2 in SECTIONS:
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/geq_coeffs_r14.py]
+OLD:     if '--cpp' in sys.argv:
+        print('static const float v5_geq_rc[7]={%s};' % ','.join(f'{np.float32(v).item():.9g}f' for v in RC))
+        print('static const float v5_geq_band[8][5]={')
+        for c in BANDS:
+            print(' {%s},' % ','.join(f'{np.float32(v).item():.9g}f' for v in
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/geq_coeffs_r14.py]
+OLD: import numpy as np
+
+NEW: import numpy as np
+from scipy.signal import lfilter, tf2sos
+
+[L14 ASSISTANT]
+Now I'll add the float64 SNR check to the script's output, and the stored JSON will hold the section table.
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/geq_coeffs_r14.py]
+OLD:     json.dump(dict(rc=RC, bands=BANDS, level=level, rows=rows, mean=mean),
+NEW:     rng = np.random.default_rng(1)
+    x = (0.3 * np.sin(2 * math.pi * 110 * np.arange(24000) / FS) + 0.1 * rng.standard_normal(24000)).astype(np.float32)
+    ref = x.astype(np.float64)
+    for c in SECTIONS:
+      
+
+[L15 ASSISTANT]
+The section form passes too: within 0.05 dB of target and 80.8 dB SNR. Next I'll check the linker script and current section usage to place the code and state.
+
+I'm moving on to the linker script, probably usb_nam.ld since that looks like the final one. I'll check its region definitions and how much memory each region uses, then look at the ELF section headers for the current build.
+
+[L16 ASSISTANT]
+The linker script pins .text to end at 0x204b8, so the code before that address only has about 4444 bytes of room, from 0x1f35c up to the limit. I need to know how much is already used, which means getting the toolchain working, so I'll check build_link_firmware.py for the compiler path.
+
+[L18 ASSISTANT]
+The compiler uses `-ffp-contract=off`, so the firmware arithmetic matches my float32 Python model (no fused multiply-add). Next I'll look at region usage in `build.json`.
+
+The flags look right: floating-point contraction is off, which matches my Python model since there's no fused multiply-add. The FPU is vfpv3-d16, which lacks FMA anyway. Next I'll check region usage in build.json.
+
+[L18 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import json
+b=json.load(open('out/build-v5/build.json'))
+for r in b['regions']: prin]
+
+[L19 ASSISTANT]
+Checking the .text slack: the last thunk ends at 0x20493, so there's only about 37 bytes before the kernels at 0x204b8. That won't fit the EQ code plus its coefficient table, so I'm looking at the .retired_audio section next, where AUDIO_BODY sits at 0x1efe8 with a length of 0x188.
+
+Next I'm checking the remaining memory regions for free space: .retired_audio leaves only 28 bytes and BANKCODE just 48, both too small, and the CODE region's tail gives about 78 bytes after the rodata. Those scraps add up to roughly 190 bytes, which still falls short of the coefficient table alone, so I'm turning to the STATE region in OCRAM, which has 512 bytes unused, and wondering whether it could be made executable.
+
+I'm checking whether the 512 bytes free at the end of STATE could hold the code, since it sits right next to BANKCODE in OCRAM and the bank copy loop might be extended to cover it.
+
+I'm weighing whether the 512 bytes free at the end of STATE could hold the code, since it sits next to BANKCODE in OCRAM and the bank copy loop might be extended to cover it, along with whether the BANKCODE region can grow downward.
+
+I'm considering whether the stock EQ coefficients already sitting in RAM could be reused, but the stock EQ path is the one that seemed to produce near-silence, so I'm leaning against it. I'm also wondering whether the stock firmware's large retired areas might hold space, though I haven't checked them yet.
+
+Checking the remaining .text room and the memory map, I'm looking at whether the audit script or the builder's region rules allow anything else to move, since the kernels are pinned at 0x204b8 and can't shift. Only about 37 bytes sit before them and roughly 78 after the rodata, so neither gives much room.
+
+Trying to make the coefficient table fit by trimming it down to 48 floats, which should leave the cascade code around 270 bytes total once it's added up.
+
+Next I want to see whether the BANKCODE region can be extended into the STATE slack, so I'm going to look at how the builder maps the banktext flash address to the RAM address.
+
+Code space is the binding limit: about 37 B is free before the pinned NAM kernels, and the EQ needs roughly 200 B of coefficients plus its loop. I'm checking how the image builder audits those regions before choosing a placement.
+
+[L21 ASSISTANT]
+I'm checking the builder's bound on `.banktext`, which caps at 0x20314000, and the BANKCODE length of 0x5000 that the linker asserts. That puts the flash region 0x303ab000..0x303ac000 inside the retired AMP storage I own. Now I need to know what RAM from 0x20314000 onward is used for, and whether stock firmware already claims it.
+
+Next I'm weighing whether the free space above 0x20314000 can be used, since the stock firmware's use of that RAM is unclear. Growing BANKCODE downward into the 512 bytes of slack before STATE would mean changing the builder's fixed start address and load address, which is more invasive. I'm considering whether the coefficients could be computed at runtime instead of stored as constants.
+
+I'm considering reusing the stock coefficient builders at 0x19fca and 0x198bc, which are stateless, fed with parameter blocks from the CRT RAM and the T table at 0x200061c4. That would keep the new code tiny, but I'd have to pin down their exact signatures first, and the stock EQ problem might lie in those same routines.
+
+I'm second-guessing the stock EQ result, since the -177 dBFS reading came with the stock EQ and EEPROM bank active, and the parameter blocks at base+0x114 might have been corrupted. I'd rather not depend on the stock code. Instead I'm looking for room elsewhere: the CODE region ends at 0x20730, with only about 78 bytes free after 0x206e2, and roughly 37 bytes before 0x204b8. I'm also wondering why the kernels were pinned at 0x204b8, and I want to check what AUDIO_BODY is.
+
+Checking whether the leftover RAM above 0x20314000 could hold the code, and how much slack the regions after the kernels actually leave.
+
+I'm checking whether the stock amp node's buffers at 0x202e4000 and 0x2031b000 leave the RAM above 0x20314000 free, and I want to see if the v5 docs say anything about that retired region.
+
+The builder caps `.banktext` at RAM `0x20314000`, and its flash copy at `0x303a6000` falls inside an owned area ending at `0x303ac000`. Next I'll check the audits for anything above `0x20314000` before considering growth there.
+
+[L23 ASSISTANT]
+I'm confirming the amp-model arena at 0x202e4000 to 0x2031b000 is retired, with high confidence. BANKCODE reaches up to 0x20314000, and the last 28 KB of that arena is unused. The retired owned flash at 0x303a6000 to 0x303ac000 adds 0x6000 bytes, so BANKCODE could grow by that much.
+
+I'm checking whether flash 0x303ab000..0x303ac000 already holds anything, since the builder only writes the bank, globals and 0x303a0000..0x303a4000 ranges I've identified so far. I'll also look at whether the preset bank uses those flash addresses, and whether the emulator's BANKCODE bound is actually enforced.
+
+I'm working out that BANKCODE could grow by 0x1000, which would mean moving its RAM end to 0x20315000 and its flash end to 0x303ac000. That would touch the linker script's length and assert, the builder's end-address check, the jump target ranges and the probe query range. I'll also need to confirm the emulator mapping and that nothing else uses flash 0x303ab000..0x303ac000.
+
+I'm weighing a smaller expansion of BANKCODE by only 0x400, which would set its length to 0x5400 with RAM ending at 0x20314400 and flash at 0x303ab400, well inside the free flash. I'll also check whether running the EQ code from BANKCODE in OCRAM is acceptable, and whether NAM already runs from there.
+
+I'm checking whether the flash range 0x303ab000..0x303ac000 is used anywhere in the V5 sources or the seeder, since that decides whether BANKCODE can safely grow into it.
+
+The stock amp-model arena is audited as retired, so RAM 0x20314000..0x2031b000 is free and BANKCODE can grow by 1 KB. I'm checking that flash 0x303ab000..0x303ac000 is unused and how the emulator maps BANKCODE.
+
+[L24 ASSISTANT]
+Nothing else uses flash `0x303ab000..0x303ac000`. Next I'll check how `stock_refs.py` and `emulate_v5.py` use the `BANKCODE` bounds, since they would need to agree with a larger region.
+
+I'm checking whether flash range 0x303ab000..0x303ac000 is used elsewhere, and looking at the BANKCODE check around line 129 in emulate_v5.py. I also need to see how the probe scripts map memory, since emu.py probably maps all RAM, which matters if the copy loop writes to 0x20314000.
+
+Now I'm weighing whether the RAM range 0x20314000..0x20314400 is used by any V5 or remaining stock code, since the arena audit only shows writers reachable from hooked functions. I'll check stock_refs.py line 15 for the allowed ranges and the emulate_v5.py check at line 129.
+
+[L25 ASSISTANT]
+I'm checking whether there's a less invasive fix, like trimming the bank code with -Os, but that doesn't pan out. Moving the EQ coefficient table into the code region after the kernels would push it past the 0x20730 limit, so that's out too. I'll settle on growing BANKCODE to 0x5400.
+
+I'm updating the bank region to 0x5400 in the linker script, then moving the three bounds in the image builder to 0x20314400 and adding checks that the flash load and RAM ends stay inside their limits. The analysis scripts get the same new base.
+
+I'm weighing whether the EQ call can go at the start of mpp_output_volume, which already lives in the bank-text section, so the .text region wouldn't change at all. I still need to check whether that function handles the headphone path in a way that conflicts with running the stock EQ first.
+
+I'm checking whether the EQ call can sit at the top of mpp_output_volume, which already runs in the bank-text section. That would leave .text alone, so the kernels and pointer taps wouldn't shift. The stock EQ only runs when settings[6] is 0, so it would match the original behavior.
+
+I'm sizing the EQ call at the start of mpp_probe_audio against the 38 bytes of slack before the kernels. A new long-branch thunk for v5_geq plus the call setup should come to about 22 bytes, which fits.
+
+I'm settling on the EQ going in as a bank-text function called from mpp_probe_audio, and I'm checking that the extra call fits in the 38 bytes before the kernels at 0x204b8. The state buffers need about 160 bytes, which the 512 bytes of free STATE space covers.
+
+Checking whether the stale filter state needs zeroing when the EQ is skipped for headphones; it would cost code bytes, and stock firmware keeps stale state too, so I'm leaning toward leaving it alone. I'm also wondering whether denormals could build up in the IIR tail, since the poles sit so close to 1, and whether the FPU flush-to-zero setting covers that.
+
+I'm checking whether denormals could slow things down on the Cortex-M7 FPU, and I think the hardware handles them without a penalty, so that's fine. The input always carries some noise anyway. I'm also weighing whether to add the stock ±4.5 clamp after the EQ, but the vfpv3 FPU has no min/max instructions, so it would cost about 10 compare instructions, and the protect stage handles overload later anyway.
+
+I'm dropping the clip from run_f32, since the firmware has no ±4.5 clamp and protect handles overload later. Next I'll write the code, keeping the style compact, and I'm checking that the coefficient table can live in the bank-text region as a const without a section type conflict.
+
+Writing the global EQ code with a guard on the settings pointer and a check on the bank-text constants section...
+
+Writing the global EQ code now...
+
+Writing the global EQ function now...
+
+Writing the inner loop now, the IIR section with the two state variables and the output write-back...
+
+I'm checking how the stock ±4.5 clamp is handled, and the IIR state indexing in the inner loop, then confirming the floating-point ordering matches the Python model.
+
+Checking the probe level tap next, to confirm where the pre-volume signal is read.
+
+Next I'm checking the level probe to see whether pre_vol is measured at the entry of mpp_output_volume, which would mean the EQ already runs before it is read.
+
+I'm growing BANKCODE to 0x5400 bytes, which still fits inside both the RAM arena and the flash limit; next I'll check where the level probe takes its pre-volume measurement.
+
+[L26 ASSISTANT]
+The probe takes `pre_vol` at the entry to `mpp_output_volume`, so in r14 it will include the EQ. That gives a direct r13-vs-r14 level comparison. I'll read the probe's usage.
+
+I'm checking the EQ boost by comparing the pre-volume tap against the stock reference, since the tap point includes the EQ. Given that the pluck is mostly guitar and the boost peaks at the lows and highs, I expect the pre-volume level to sit around 2-3 dB above the reference.
+
+I'm going to read through probe_r5_levels.py from the top, to see how it's meant to be run. I also want to find out how the r13 runs were invoked, since their JSON outputs are named r13-p{pk}-s{s}.json, and check the command lines in the docs or logs.
+
+[L27 ASSISTANT]
+Next I'll implement the EQ in `stock_chain_firmware.cpp`: a `BANK_TEXT` function with a coefficient table in `.banktext.constants` and its state in `.bss`, called just before `mpp_output_volume`.
+
+The emulator harness sets EQ bands to 50 at a live GEQ address, which doesn't matter for software EQ. Before editing, I need to back up the r13 artifacts, since the build will overwrite the payload, symbols, unseeded container, and the build-v5 ELF. The r13-base archive already exists, so I'll make an r14-base backup afterward.
+
+I still need to find where `mpp_output_volume` is declared in listening.hpp, so the edits land in the right order.
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp]
+OLD: extern "C" void mpp_probe_audio(const int32_t* rx,int32_t* tx){
+NEW: #ifdef MPP_LISTENING
+// Space global EQ at factory bank 0 [50,73,75,64,50,67,36,50,50,34,81,50], in place of
+// stock 0x1692e (main route only). Stock engine 0x16004 cascades a 3rd-order RC net and
+// eight bands; the coeffici
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp]
+OLD: #ifdef MPP_LISTENING
+ // 0x6f99 already ends by tail-calling the preset-level stage 0x6f5d.
+ mpp_output_volume(mpp_link_output,chain_right);
+NEW: #ifdef MPP_LISTENING
+ // 0x6f99 already ends by tail-calling the preset-level stage 0x6f5d.
+ mpp_global_eq(mpp_link_output,chain_right);
+ mpp_output_
+
+[L28 ASSISTANT]
+I'll drop the ±4.5 clamp from the Python model, since the firmware deliberately omits it, and back up the current r13 build outputs before rebuilding.
+
+I'm dropping the np.clip call from run_f32 since the firmware doesn't clamp, then I'll make the linker and builder changes. Before that, I want to see the actual size by building without expanding first, which should fail its ASSERT and report the size. I'm also archiving the round 13 outputs: the build-v5 ELF, the v5 payload and symbols files, and the NGA30W binary.
+
+I'm checking what's already in out/r14-work/r13-base before copying the round 13 plan.json and the other outputs into out/r14-work/r13-prebuild/.
+
+[L28 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/geq_coeffs_r14.py]
+OLD:     return np.clip(y, F(-4.5), F(4.5))
+NEW:     return y  # stock's +-4.5 clamp is not reproduced; mpp_output_protect bounds the output
+
+[L29 ASSISTANT]
+Now a trial build with the unchanged 0x5000 `BANKCODE` limit, to measure the real size overflow before changing any bound.
+
+[L30 ASSISTANT]
+The overflow is 344 bytes, which pushes banktext to 20824 bytes (0x5158), so the expansion is needed. Moving to 0x5400 leaves about 680 bytes of slack. The .text section didn't error, so the call and thunk still fit before 0x204b8. Next I'll apply the 0x5400 change to usb_nam.ld.
+
+I'm also applying the same change to the builder, stock_refs, and emulate_v5 files, and adding checks in the builder that the load end stays within OWNED_END and the run end stays within the arena end at 0x2031b000.
+
+The `.banktext` section overflows by 344 bytes, so I'm growing BANKCODE to 0x5400 in the linker script and adding flash and RAM bound checks to the image builder.
+
+[L30 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/usb_nam.ld]
+OLD:  BANKCODE (rx) : ORIGIN = 0x2030f000, LENGTH = 0x5000
+NEW:  BANKCODE (rx) : ORIGIN = 0x2030f000, LENGTH = 0x5400
+
+[L30 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/usb_nam.ld]
+OLD: ASSERT(SIZEOF(.banktext)<=0x5000,"Preset code exceeds audited retired resource")
+NEW: /* Load 0x303a6000..0x303ab400 < retired AMP storage end 0x303ac000; run 0x2030f000..
+   0x20314400 < retired amp-model arena end 0x2031b000. */
+ASSERT(SIZEOF(.banktext)<=0x5400,"Preset code exceeds audited re
+
+[L31 ASSISTANT]
+I'm checking whether copying the banktext data to its flash offset would overwrite anything else in that range, and the stock content at the end of it is retired AMP storage, so that's fine. Next I'll add the BANKCODE_END constant and the ARENA_END value to the builder, along with their checks.
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD: OWNED_END = 0x303ac000
+CODE_LOW, CODE_HIGH = 0x1f35c, 0x20730
+NEW: OWNED_END = 0x303ac000
+# r14: 0x5400 B of copied code (was 0x5000). Run span stays inside the retired stock
+# amp-model arena 0x202e4000..0x2031b000; load span inside retired AMP storage < OWNED_END.
+BANKCODE_LOW, BANKCODE_HIGH,
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:         source, code_base = 0x303a6000, 0x2030f000
+NEW:         source, code_base = BANK_LOAD, BANKCODE_LOW
+        require(BANKCODE_HIGH <= AMP_ARENA_END and BANK_LOAD + (BANKCODE_HIGH - BANKCODE_LOW) <= OWNED_END,
+                'BANKCODE outside retired resources')
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:                     require(start == code_base and end <= 0x20314000 and symbols['__bank_load'] == source,
+NEW:                     require(start == code_base and end <= BANKCODE_HIGH and symbols['__bank_load'] == source,
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:     require(0x2030f000 <= symbols['mpp_probe_query'] - 1 < 0x20314000, 'mpp_probe_query must be BANKCODE')
+NEW:     require(BANKCODE_LOW <= symbols['mpp_probe_query'] - 1 < BANKCODE_HIGH, 'mpp_probe_query must be BANKCODE')
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/space_image_builder_v5.py]
+OLD:         require(CODE_LOW <= tgt < CODE_HIGH or 0x2030f000 <= tgt < 0x20314000, f'Jump target outside new code {tgt:#x}')
+NEW:         require(CODE_LOW <= tgt < CODE_HIGH or BANKCODE_LOW <= tgt < BANKCODE_HIGH, f'Jump target outside new code {tgt:#x}')
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5.py]
+OLD: BANKCODE = (0x2030f000, 0x20314000)
+NEW: BANKCODE = (0x2030f000, 0x20314400)
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/stock_refs.py]
+OLD:        (0x2030f000, 0x20314000), (0x202e4020, 0x2030f000)]
+NEW:        (0x2030f000, 0x20314400), (0x202e4020, 0x2030f000)]
+
+[L32 ASSISTANT]
+I'll check that no firmware source hard-codes the old `0x20314000` bound, then run the real build.
+
+I'm checking whether audit_candidate verifies flash span ownership, since it only compares refs and the banktext writes land at 0x303a6000. I also want to confirm the mpp_stock_amp_init cache clean loop covers __bank_end, which it does generically, and look for any V5 code hard-coding 0x20314000.
+
+I'm grepping src for any hard-coded 0x20314000 comparisons, like a `p<0x20314000` check.
+
+[L33 ASSISTANT]
+The build has finished, so now I'm moving on to inspecting the output: checking the sections, finding the symbol for mpp_global_eq, and disassembling it to confirm it sits in banktext with the DF2T ops in the right order. I'll need a disassembler for that, and I'm leaning toward capstone in Python. I also want to locate where .text ends before the kernels.
+
+The build passes every builder audit, and I'm checking the layout and disassembling `mpp_global_eq` next.
+
+[L33 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF' 2>&1 | tee out/r14-work/layout-r14.log
+import json,struct
+from elftools.elf.elffile ]
+
+[L34 ASSISTANT]
+I'm checking that the compiler's VMLA/VMLS instructions are non-fused, so each product is rounded before the add, which makes them match separate multiply and add results. The `-ffp-contract=` flag is the next thing I'm looking at.
+
+Checking the operand order in the multiply-accumulate sequence, and confirming each subtraction and addition gives the expected value. The bss and code-size numbers fit with room to spare. Next I need to update the payload pin and output suffix in the seeder script.
+
+Placement and the bit-exact coefficient table check out, and the compiler's vmla/vmls usage matches the Python model. Next I'll seed the bank, updating the seeder's payload pin and output suffix.
+
+[L36 ASSISTANT]
+I'm keeping the slot levels (`p[84]`) unchanged from r13, so the EQ's roughly +3 dB shows up as the intended level increase. I'll update the seeder pin and suffix, then seed.
+
+I'm keeping p[84] as it is, since the EQ's roughly +3 dB boost is what the user wants. The task asks for output around 1.4 times higher, so I'll leave the seed levels at r13.
+
+[L36 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: OUT_SUFFIX = '_r13'
+
+# Unseeded r12 payload: r11 (global-EQ call removed, cab enabled) plus the fixed NAM
+# makeup x2.5 in mpp_stock_amp_process and the narrowed listen-settle scan, VERIFICATION-V5.md §21.
+# r13 is seed-only on the same payload (§22).
+V5_PAYLOAD_SHA = '8a16ed603c69b099525286e88
+
+[L37 ASSISTANT]
+I'm running the audio gate probe on the seeded r14 build with dual input over 250 blocks. Next I'll run the r5 level probes across seven slots at three levels each, 21 runs total, comparing them against r13, and I'll launch them in parallel in the background since each one takes a while. After that come the IRQ cost probe and a comparison of last_output_bits, which the audio gate probe should report in its link state alongside an r13 reference.
+
+I'm planning to compare last_output_bits from the level JSONs, treating the single-sample link value as noisy and using the pre_vol RMS ratio as the main metric. Before running anything, I want to check how the r13 level runs were invoked, since the default symbols file now points at r14 and the r13 runs need their own symbols from the r13 prebuild directory.
+
+r14 is packaged (container SHA-256 8b52941e…, 15,009,675 B), and I'm now starting the audio gate, IRQ cost probe and 21 level runs in the background with r13's arguments.
+
+[L37 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && head -3 out/r13-work/r13-p0.3-s0.log; python3 -c "
+import json;d=json.load(open('out/r13-work/r13-p0.3]
+
+[L38 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && W=out/r14-work; P=out/spcnam01-v5-payload-seeded_r14.bin
+python3 probe_audio_gate.py $P input=dual blo]
+
+[L39 ASSISTANT]
+That finished in 15 seconds, which is suspiciously fast for 23 emulation runs. I'll check the logs for errors.
+
+The 15-second result looks suspiciously fast, so I want to check the logs to see what actually happened.
+
+[L40 ASSISTANT]
+I'm comparing the slot 0 pre-volume level, which went from about −12.3 to −7.9 dBFS, a rise of roughly 4.4 dB. That's more than the +3 I expected, likely because the pluck through the NAM and cab carries a lot of low-frequency energy, and that looks like the stock voicing. Pre-volume peaks near +6.5 dBFS, and at master 50 the TX level is −22.2 against −26.7 before. I'm also noting the IRQ cost at 76,831 versus 74,164.
+
+Next I'm putting together a side-by-side of r13 and r14 across all 21 runs, along with the last_output_bits. I'll write verify_r14.py to handle that, checking the container and payload hashes, that the bank region matches r13 and the unseeded r14 outside it, the ELF section bounds and load addresses, that the banktext bytes in the payload match the ELF, that the geq coefficients match the JSON, and that the geq state sits outside the reserved range.
+
+I'm checking the remaining verification items: confirming the call order in mpp_probe_audio, that the stock EQ literal is absent, and that the geq coefficients pass the import check. Then I want a stronger test, an emulated hook on mpp_global_eq that compares its float32 input and output buffers bit-for-bit against the Python model.
+
+I'm planning a bit-exact check: hooking mpp_global_eq so its float32 input and output buffers get captured from the first call onward, then comparing the concatenated stream against the Python model. I still need to confirm that the EQ runs on every IRQ, including when listen is warm.
+
+I'm working through the verification probe for the EQ: the remaining checks are a second phase that sets settings byte 6 to 1 and confirms the EQ leaves the buffers unchanged, plus level comparisons across all 21 runs. I still need to confirm the r14 pre-volume shift versus r13 falls in the expected band for each run, and that the steady-state IRQ cost holds.
+
+I'm setting up the remaining checks for the verification script: the increase in steady-state IRQ cost against a 5k bound, and a comparison of the last_output_bits values from the level JSONs for each slot. Since a single sample can go either way, I'll judge the pass criterion on RMS ratios for pre_vol and tx_main and report the last_output values as they are. I also want a probe that tests the EQ output directly.
+
+I'm also making a few checks on the container and payload, then I'll run the extended emulator in the background since it takes a while. First, I'm writing the probe for the EQ.
+
+All runs finished with no faults; the EQ raised slot 0's pre-volume level by 4.4 dB and the IRQ window by 3.6%, mostly from the plucked signal's energy in the 82–200 Hz band. Next I'll write a probe to compare the firmware's EQ input and output bit-for-bit against the float32 model, including the headphone bypass.
+
+[L40 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_geq_r14.py]
+#!/usr/bin/env python3
+"""r14 offline probe: the emulated firmware's mpp_global_eq against geq_coeffs_r14.py.
+
+Boot as probe_audio_gate.py (input=dual, 1 kHz), then audio IRQs. Every block the
+main L/R buffers are read at mpp_global_eq entry (input) and at the following
+mpp_output_volume entry (outp
+
+[L41 ASSISTANT]
+I've confirmed the output is bit-exact over 4800 samples per channel, with the 1 kHz gain landing at the +1.085 dB target and the headphone path left alone. The 650 callbacks are well under the 2000 latch threshold. A broadband check on the firmware looks unnecessary, since the model already matches across frequencies. Next I'm writing the r13 versus r14 level summary and the last_output_bits comparison into verify_r14.py.
+
+Now I'm checking the timing estimate: the r13 build measured 108 µs at 74,164 instructions, and scaling that to the r14 count of 76,831 gives about 111.9 µs, comfortably under the 150 µs budget. I'll write verify_r14.py next.
+
+The emulated EQ matches the float32 model bit-exactly on both channels, measuring +1.085 dB at 1 kHz, and leaves the headphone buffers untouched. Next I'm writing verify_r14.py based on verify_r13.py.
+
+[L41 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && grep -n "^BANK\|^SLOT\|BANK_OFFSET\|^RF\|BANK_END =" seed_v5_bank.py | head; python3 - <<'EOF'
+from el]
+
+[L42 ASSISTANT]
+The call order is confirmed: `mpp_usb_finish`, then `mpp_global_eq`, then `mpp_output_volume`, then `mpp_output_protect`. Now I'll write the verifier.
+
+The call order checks out: usb_finish, then global_eq, then output_volume, then protect. Next I'll write verify_r14.py.
+
+[L42 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r14.py]
+#!/usr/bin/env python3
+"""r14 verification: r13 + fixed factory software global EQ (mpp_global_eq), BANKCODE 0x5400.
+
+Checks the r13 inputs are untouched, confines r13 -> r14 to firmware (bank records
+byte-identical), audits the new code's placement (BANKCODE/.bss bounds, coefficient
+bytes, call ord
+
+[L43 ASSISTANT]
+`verify_r14.py` passes 52/52. Next I'll check the extended emulation run, then archive the artifacts.
+
+I'm checking the 52 of 52 result, plus the last-output comparison, which holds in 17 of 21 cases despite the noisy single-sample metric. I'm also noting the concern that pre-volume peaks rise about 5 dB, so the limiter may engage at lower master settings for some presets, though the TX setting at master 50 still looks fine.
+
+Peak levels at master 50 look like they'll push hard-playing Twin presets into the output protection limiter, since a +3 dB pre-volume rise would land around +3 dBFS against the −1.16 threshold. The stock ±4.5 clamp would have hard-clipped those same peaks before the master stage, so the V5 path is gentler but still worth flagging. Next I'll check the emulate_v5_extended result.
+
+[L44 ASSISTANT]
+I'm archiving the r14 sources and logs into out/r14-base, and I'll also write a .sha256 file for the container and compute the hashes for the doc table.
+
+The extended emulation passes all checks, including the IRQ word and the button and colour handlers. I'm archiving the r14 artifacts and collecting their SHA-256 hashes next.
+
+[L45 ASSISTANT]
+The linker-script diff against r13 is only the size change plus its comment, as intended. Next I'll add Section 23 to `VERIFICATION-V5.md`.
+
+The diff came back with just the comment I expected. Next I'll add Section 23 to VERIFICATION-V5.md, appending it after the existing end, so I'm checking the last few lines first to see how the file finishes.
+
+[L46 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && cat >> VERIFICATION-V5.md <<'EOF'
+
+## 23. r14 (2026-11-20): fixed factory global EQ in V5 code (`mpp_g]
+
+[L47 ASSISTANT]
+I built r14 with the global EQ working: `verify_r14.py` passes 52/52, and emulation shows r14 louder than r13 on every slot. It is ready to flash, but start with the master knob low.
+
+**Container:** `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r14.bin`
+**SHA-256:** `8b52941e53ac534f6e882dc0bfbbd08bfa357ea38d0cc5c0745985df7fe08e89` (15,009,675 B)
+
+The primary software EQ worked, so the fallback that calls stock `0x16004` (Task 7) was not used. Section 23 in `VERIFICATION-V5.md` has the full write-up.
+
+**One correction to the task premise:** the stock EQ is not just 8 biquads. It also runs a 3rd-order RC filter set by two of the factory bytes (73 and 81), and that filter carries most of the bass boost. I included it, split into a first-order stage and a biquad so float32 round-off stays clean. The firmware therefore runs 10 sections per channel, with the two level gains (≈1.0 at factory) folded in.
+
+**1. Coefficients used** (float32, `y = b0·x + b1·x₁ + b2·x₂ − a1·y₁ − a2·y₂`):
+
+| # | stage | b0 | b1 | b2 | a1 | a2 |
+|---|---|---|---|---|---|---|
+| 0 | RC filter, first-order | 1.90047884 | −1.53005195 | 0 | −0.629028678 | 0 |
+| 1 | RC filter, biquad | 1.0 | −1.9713937 | 0.97141242 | −1.97969365 | 0.979712248 |
+| 2 | band 1 | 1.02323079 | −1.99740064 | 0.974240601 | −1.96582747 | 0.965898275 |
+| 3 | band 2 | 1.01519156 | −1.891222 | 0.876267314 | −1.87304604 | 0.873282909 |
+| 4 | band 3 | 0.998234928 | −1.68619025 | 0.688716829 | −1.68761516 | 0.688376606 |
+| 5 | band 4 | 1.04310119 | −1.58824432 | 0.547974527 | −1.56144273 | 0.564274073 |
+| 6 | band 5 | 0.947340786 | −1.214185 | 0.275920659 | −1.23891187 | 0.247988239 |
+| 7 | band 6 | 0.9955948 | −0.89775002 | −0.0746466964 | −0.899291515 | −0.0775104314 |
+| 8 | band 7 | 0.994874418 | −0.616003275 | −0.320194215 | −0.617331803 | −0.323991269 |
+| 9 | band 8 | 0.890925109 | −0.285140097 | −0.467154115 | −0.298968554 | −0.56240052 |
+
+**2. Frequency response:** every key frequency is within ±0.05 dB of target, well inside the ±0.5 dB requirement.
+
+| Hz | 50 | 82 | 200 | 400 | 1k | 2k | 3k | 5k | 8k | 12k | mean 100 Hz–5 kHz |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| target | +7.1 | +6.9 | +4.7 | +2.5 | +1.1 | +1.9 | +2.8 | +3.9 | +4.6 | +5.0 | +3.0 |
+| r14 | +7.10 | +6.87 | +4.71 | +2.49 | +1.09 | +1.89 | +2.85 | +3.94 | +4.62 | +5.05 | +2.97 |
+
+**3. Verification:**
+- In emulation, the firmware's EQ output matched the Python model bit for bit over 4,800 samples on each channel.
+- With headphones selected, the EQ leaves the audio untouched, as on stock.
+- The bank data is byte-identical to r13. The builder audits, the audio gate and the extended emulation all pass, with 0 faults in all 21 level runs.
+- CPU cost rises 3.6% (76,831 vs 74,164 instructions per block). Scaling r13's 108 µs gives about 112 µs against the 150 µs limit. That is an estimate, not a measurement.
+
+**4. Code space:** the EQ didn't fit anywhere in the existing regions; the main code area has only 16 B free before the fixed NAM data. I grew the region that is copied into RAM at boot from 0x5000 to 0x5400 bytes. The extra 1 KB comes from stock amp-model memory and flash that earlier audits marked unused. I updated the linker script and the image builder to match, and the builder now also checks that bound. The EQ state is 160 B of zero-initialised RAM, clear of the stock EQ's memory.
+
+**5. r13 vs r14 output level** (emulated, before the master volume):
+
+| slot | Twin | SSS | ODS | JTM45 | Mesa | Fishman | AC30 |
+|---|---|---|---|---|---|---|---|
+| gain vs r13 | +4.44 dB | +2.63 dB | +3.89 dB | +4.58 dB | +2.51 dB | +2.52 dB | +4.09 dB |
+
+- At the reference input level the average is +3.52 dB, about 1.5× amplitude, a bit above your 1.4× estimate. The bass-heavy captures gain most because the factory curve adds +5 to +7 dB below 200 Hz.
+- `last_output_bits` is higher in magnitude in 17 of 21 runs. It is a single sample and the EQ shifts phase, so I used the level averages above as the real evidence.
+
+**6. Concerns:**
+- **Limiter on clean slots:** played hard, Twin now peaks about 3 dB over the output ceiling at master 50, so the block limiter will engage where r13 had about 2 dB of margin. If it pumps, lower slots 0 and 5 by about 12 level steps (−3 dB), or reduce the NAM makeup gain from 2.5 to 1.78.
+- **The EQ is fixed at the factory curve:** it ignores the amp's stored global-EQ setting and the app's speaker-EQ controls. I left it fixed deliberately, because reading the stored bank is part of the stock path that went silent in r10.
+- **Not reproduced from stock:** the ±4.5 clamp after the EQ. The existing output protection limits level instead.
+- **Spread and bass:** at the reference level the slots now spread about 2 dB instead of 0.15 dB, and the drive slots may sound boomy (+6.9 dB at 82 Hz). Both come from the factory voicing.
+- **Not yet tested on the amp:** the extra 1 KB of memory. A problem there would most likely show at boot as a fault or crash, not as quiet audio.
+
+The new scripts are `geq_coeffs_r14.py` (computes the coefficients and checks the response), `probe_geq_r14.py` (the emulation comparison) and `verify_r14.py`. Artifacts are archived in `out/r14-base/` and the evidence logs are in `out/r14-work/`.
+
+I'm checking the slot and makeup gain figures, and they hold up: 12 steps at 0.24 dB is about 3 dB, and the 2.5 to 1.78 change is about −2.95 dB. The Twin peak at master 50 also works out to roughly +3 dBFS.
+
+I'm confirming that the bank copy in amp_init covers anything past 0x5000, so a corrupted BANKCODE would show up at boot. The fallback for Task 7 turned out to be unnecessary, so I'm moving on to the final summary.
+
+[L47 ASSISTANT FINAL_SUMMARY]
+r14 is built with a working factory global EQ, and verify_r14 passes 52/52. Container `NGA30W_SPCNAM01_v5_seeded_r14.bin`, SHA-256 `8b52941e…7fe08e89`.
+
+- The firmware EQ matches the factory curve within ±0.05 dB, and in emulation its output matched the Python model bit for bit.
+- Emulated output is +2.5 to +4.6 dB louder than r13 (average about 1.5×). CPU cost rises 3.6%.
+- The stock EQ also has a 3rd-order RC filter, which I included. To fit the code, the boot-copied code region grew by 1 KB into memory earlier audits marked unused; that is untested on the amp.
+- Risks: hard playing on the clean slots now hits the output limiter at master 50. The EQ is fixed at factory settings and ignores the app's speaker-EQ controls.
+
+[L48 ASSISTANT]
+I built r14 with the Space global EQ working. `verify_r14.py` passes 52/52, and emulation shows r14 louder than r13 on every slot. It's ready to flash, but start with the master knob low.
+
+**Container:** `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r14.bin`
+**SHA-256:** `8b52941e53ac534f6e882dc0bfbbd08bfa357ea38d0cc5c0745985df7fe08e89`
+
+The software EQ worked, so I didn't need the fallback that calls stock `0x16004`. Section 23 in `VERIFICATION-V5.md` has the full write-up.
+
+**One correction to the task:** the stock EQ is more than 8 biquads. It also runs a 3rd-order filter set by two of the factory bytes (73 and 81), and that filter provides most of the bass boost. I included it, split into a first-order stage plus a biquad so float32 rounding stays clean. The firmware therefore runs 10 sections per channel.
+
+**1. Coefficients** (float32, `y = b0·x + b1·x₁ + b2·x₂ − a1·y₁ − a2·y₂`):
+
+| # | stage | b0 | b1 | b2 | a1 | a2 |
+|---|---|---|---|---|---|---|
+| 0 | 3rd-order filter, first-order part | 1.90047884 | −1.53005195 | 0 | −0.629028678 | 0 |
+| 1 | 3rd-order filter, biquad part | 1.0 | −1.9713937 | 0.97141242 | −1.97969365 | 0.979712248 |
+| 2 | band 1 | 1.02323079 | −1.99740064 | 0.974240601 | −1.96582747 | 0.965898275 |
+| 3 | band 2 | 1.01519156 | −1.891222 | 0.876267314 | −1.87304604 | 0.873282909 |
+| 4 | band 3 | 0.998234928 | −1.68619025 | 0.688716829 | −1.68761516 | 0.688376606 |
+| 5 | band 4 | 1.04310119 | −1.58824432 | 0.547974527 | −1.56144273 | 0.564274073 |
+| 6 | band 5 | 0.947340786 | −1.214185 | 0.275920659 | −1.23891187 | 0.247988239 |
+| 7 | band 6 | 0.9955948 | −0.89775002 | −0.0746466964 | −0.899291515 | −0.0775104314 |
+| 8 | band 7 | 0.994874418 | −0.616003275 | −0.320194215 | −0.617331803 | −0.323991269 |
+| 9 | band 8 | 0.890925109 | −0.285140097 | −0.467154115 | −0.298968554 | −0.56240052 |
+
+**2. Frequency response:** every key frequency is within ±0.05 dB of the target, well inside the ±0.5 dB requirement.
+
+| Hz | 50 | 82 | 200 | 400 | 1k | 2k | 3k | 5k | 8k | 12k | mean 100 Hz–5 kHz |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| target | +7.1 | +6.9 | +4.7 | +2.5 | +1.1 | +1.9 | +2.8 | +3.9 | +4.6 | +5.0 | +3.0 |
+| r14 | +7.10 | +6.87 | +4.71 | +2.49 | +1.09 | +1.89 | +2.85 | +3.94 | +4.62 | +5.05 | +2.97 |
+
+**3. Verification:**
+- **Matches the model:** in emulation, the firmware's EQ output matched the Python model bit for bit over 4,800 samples per channel.
+- **Headphones:** with headphones selected the audio passes through untouched, as on stock.
+- **Everything else unchanged:** the preset bank is byte-identical to r13. The build audits and emulation checks all pass, with 0 faults in all 21 level runs.
+- **CPU cost:** up 3.6% (76,831 vs 74,164 instructions per block). Scaling r13's measured 108 µs gives about 112 µs against the 150 µs limit. That's an estimate, not a measurement.
+
+**4. Memory:**
+- **RAM:** the filter state is 160 bytes of zeroed RAM, clear of the stock EQ's memory.
+- **Code space:** the EQ didn't fit in any existing code region; there are only 16 bytes free before the fixed NAM data. I grew the region that is copied into RAM at boot from 0x5000 to 0x5400 bytes. The extra 1 KB comes from stock amp memory and flash that earlier audits marked unused. The linker script and image builder were updated to match.
+
+**5. r13 vs r14 output level** (emulated, before the master volume):
+
+| slot | Twin | SSS | ODS | JTM45 | Mesa | Fishman | AC30 |
+|---|---|---|---|---|---|---|---|
+| gain vs r13 | +4.44 dB | +2.63 dB | +3.89 dB | +4.58 dB | +2.51 dB | +2.52 dB | +4.09 dB |
+
+- **Average:** at the reference input level the gain is +3.52 dB, about 1.5× amplitude, slightly above your 1.4× estimate. Bass-heavy captures gain most, because the factory curve adds +5 to +7 dB below 200 Hz.
+- **`last_output_bits`:** higher in magnitude in 17 of 21 runs. It is a single sample and the EQ shifts phase, so the averages above are the real evidence.
+
+**6. Concerns:**
+- **Limiter on clean slots:** played hard, Twin now peaks about 3 dB over the output ceiling at master 50. The limiter will engage there, where r13 had about 2 dB of margin. If it pumps, lower slots 0 and 5 by about 12 level steps (−3 dB), or reduce the NAM makeup gain from 2.5 to 1.78.
+- **Fixed EQ:** it always uses the factory curve and ignores the app's speaker-EQ controls. I kept it fixed on purpose, because the stock EQ code that reads those settings is still the main suspect for the r10 silence.
+- **Not reproduced from stock:** the ±4.5 clip after the EQ. The existing output protection limits level instead.
+- **Slot balance and bass:** at the reference level the slots now differ by about 2 dB instead of 0.15 dB, and the drive slots may sound boomy (+6.9 dB at 82 Hz). Both come from the factory curve.
+- **Untested on the amp:** the extra 1 KB of memory. If something were wrong there, it would most likely show at boot as a fault or crash, not as quiet audio.
+
+The new scripts are `geq_coeffs_r14.py` (computes the coefficients and checks the response), `probe_geq_r14.py` (the emulation comparison) and `verify_r14.py`.
+
+[L49 USER]
+<timestamp>Friday, Nov 20, 2026, 3:49 PM (UTC+5:30)</timestamp>
+<user_query>
+The r14 binary you built has the EQ working correctly. However the preset bank is still identical to r13 and needs 3 cab assignment corrections from a parallel analysis. Please apply these changes and produce the final r14 binary.
+
+## 3 cab changes to make in seed_v5_bank.py
+
+In the CAPTURES list in `seed_v5_bank.py`, change only the `cab=` value for 3 slots:
+
+- Slot 1 (Dumble Steel String Singer): `cab=2` → `cab=15` (MATCH212 - Matchless DC-30 2x12 open-back, warm articulate)
+- Slot 2 (Dumble ODS #102): `cab=2` → `cab=11` (SLO412 - Soldano SLO-100 4x12, warm mids, shares ODS design heritage)
+- Slot 5 (Fishman Loudbox Mini): `cab=1` → `cab=34` (M-D45 - Martin D-45 acoustic body IR, correct for acoustic amp simulation)
+
+All other slots keep their current cab values:
+- Slot 0 (Fender Twin): cab=3 (TR212) - already correct
+- Slot 3 (Marshall JTM45): cab=7 (GB412) - already correct
+- Slot 4 (Mesa IIC+): cab=13 (RECT412) - already correct
+- Slot 6 (Vox AC30): cab=18 (A212) - already correct
+
+All values 11, 15, and 34 are within the valid range 1-34.
+
+## Steps
+
+1. Edit seed_v5_bank.py with the 3 cab changes above
+2. Re-run the seed script to produce a new seeded binary (same build commands as before, just re-seed step)
+3. Overwrite `out/NGA30W_SPCNAM01_v5_seeded_r14.bin` with the new binary
+4. Record new SHA-256
+5. Run verify_r14.py to confirm it still passes
+6. Update Section 23 in VERIFICATION-V5.md to note the cab corrections
+
+## Also check: limiter concern
+
+You noted that the Fender Twin (slot 0, level=62) and Fishman (slot 5, level=78) may hit the output limiter at master 50 with the EQ boost. If the re-seeded r14 emulation shows these slots clipping (output > 0.875 or limiter engaging), reduce their level bytes:
+- Slot 0 (Twin): try level=50 if clipping at 62
+- Slot 5 (Fishman): try level=66 if clipping at 78
+
+Only reduce if emulation confirms clipping. Otherwise keep current levels.
+
+## Return
+1. New SHA-256 of final r14
+2. Confirm 3 cab changes applied
+3. Verify pass/fail count
+4. Whether limiter adjustment was needed
+</user_query>
+
+[L50 ASSISTANT]
+I'll make the three cab changes, re-seed, re-run the level emulation, and check whether the limiter actually engages on slots 0 and 5.
+
+I'm checking the CAPTURES in seed_v5_bank.py next. The verifier currently expects the bank region and pre-EQ taps to match r13, but the cab changes will alter the bank's p[9] and record CRC, so that check needs updating. The NAM output tap sits before the cab in the chain, so it should be unaffected, though the levels will shift.
+
+I'm checking whether the limiter engages at master 50 by looking at the tx_main peak in the r14 JSONs for s0 and s5, since the earlier table only showed RMS.
+
+[L50 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && grep -n "cab" seed_v5_bank.py | head -40; python3 - <<'EOF'
+import json
+for pk in ('0.3','1.0'):
+  for]
+
+[L51 ASSISTANT]
+The old r14 run has slots 0 and 5 at peak 1.0 with the transmit peak at exactly −1.16 dBFS, so the limiter is engaged. Slot 5's cab is changing from JZ120 to M-D45, so I'll re-run it after the swap before deciding anything. Slot 0's cab stays the same and it clipped at level 62, so I'm planning to drop it to 50, expecting the same result if the new emulation confirms it. The order is to apply the cabs, seed, then run the levels at peak.
+
+I'm checking the peak-1.0 results for slots 0 and 5 and then adjusting. At reference 0.3 there's no clipping, so the reduction only matters for the hard-playing case, which the emulation confirmed. Even at level 50, my estimate puts the transmit peak above −1.16 dBFS, so some limiting will likely remain, and I'll report that rather than hide it. I'm editing the seeder at lines 78, 83, and 92.
+
+The r14 emulation already shows the limiter engaging on slots 0 and 5 at hard input, with no clipping at the reference level. Slot 5's cab is changing, so I'll re-measure after re-seeding and do the cab edits first.
+
+[L52 ASSISTANT]
+Before editing, I'll confirm that IR indices 11, 15 and 34 are the named cabs in the platform reference.
+
+I'm going to check the cab names in section 5 of the space platform reference to confirm that 11, 15 and 34 map to SLO412, MATCH212 and M-D45.
+
+[L53 ASSISTANT]
+The reference confirms SLO412 = 11, MATCH212 = 15 and M-D45 = 34. Applying the three edits:
+
+[L53 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:          cab=2),   # DR112 — Fender 1×12 open-back; closest to Dumble's preferred open-back 1×12
+NEW:          cab=15),  # MATCH212 — Matchless DC-30 2×12 open-back, warm/articulate (r14; was DR112)
+
+[L53 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:          cab=2),   # DR112 — same as SSS
+NEW:          cab=11),  # SLO412 — Soldano SLO-100 4×12, warm mids, ODS design heritage (r14; was DR112)
+
+[L53 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:          cab=1),   # JZ120 — neutral cab, enabled (not bypassed); user loads own IR
+NEW:          cab=34),  # M-D45 — Martin D-45 acoustic body IR for the acoustic amp (r14; was JZ120)
+
+[L53 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: #   1=JZ120  2=DR112  3=TR212  7=GB412  13=RECT412  18=A212 (Vox AC30 2x12)
+NEW: #   3=TR212  7=GB412  11=SLO412  13=RECT412  15=MATCH212  18=A212 (Vox AC30 2x12)  34=M-D45
+
+[L54 ASSISTANT]
+The re-seed is clean: p[9] = 0x0f / 0x0b / 0x22 on slots 1 / 2 / 5. Next I'll re-run all 21 level runs plus the audio gate on the new seed to check the limiter.
+
+[L54 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && W=out/r14-work/cab; mkdir -p $W; P=out/spcnam01-v5-payload-seeded_r14.bin
+python3 probe_audio_gate.py ]
+
+[L55 ASSISTANT]
+Slots 1 and 2 measure the same as before the cab change, while slot 5 moved by +5.1 dB. That suggests the emulator doesn't model every cab IR, so I'll compare the full-precision numbers.
+
+I'm checking whether slots 1 and 2 stayed the same after the cab change, since their levels match the earlier values exactly while slot 5 moved. That makes me suspect the emulator isn't applying some cab IR models, because the cab IR data is loaded from flash by the main loop, which the emulator doesn't execute.
+
+I'm wondering how slot 5 changed when the emulator doesn't run the main-loop loader that brings in cab IR data. Cab type 34 might take a different processing path, since the acoustic IRs are handled differently, while the others seem to load the same no matter what IR is in RAM. Before going further, I want to check at full precision whether slot 1's stats are bit-identical to the pre-cab values, which would mean the IR effect isn't modelled at all.
+
+[L55 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import json
+for s in (0,1,2,5):
+  a=json.load(open(f'out/r14-work/r14-p0.3-s{s}.json]
+
+[L56 ASSISTANT]
+The cab output being identical across slots 1 and 2 suggests the emulator isn't actually loading the IR data, so the stock cab node is just reading whatever sits in the IR RAM buffer. Slot 5 differs, which I'll check against the acoustic-range path, so for now I can't say the emulated levels for slots 1 and 2 match the hardware.
+
+The limiter is engaging on slots 0 and 5 at peak 1.0, so clipping is real and I'll drop those two by 50 and 66 as asked. The Fishman with M-D45 now reads about 5 dB hotter than the others at reference, so 66 should bring it down to roughly −7.6 dB, which is still the loudest. I'll rerun slots 0 and 5 afterward and see how much limiting remains.
+
+Slots 1 and 2 match the earlier output exactly, so the emulator doesn't use per-model cab IR loading and the new SLO412/MATCH212 levels can only be checked on hardware. Slot 5 rose by 5.1 dB with M-D45 over JZ120, and since the limiter holds TX peaks at −1.16 dBFS, I'm lowering slot 0 to 50 and slot 5 to 66.
+
+[L56 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:          file='slot1_Fender_Twin_Reverb_1973.bin', character='clean', level=62, out=48,
+NEW:          file='slot1_Fender_Twin_Reverb_1973.bin', character='clean', level=50, out=48,
+
+[L56 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:          file='slot6_Fishman_Loudbox.bin', character='acoustic', level=78, out=48,
+NEW:          file='slot6_Fishman_Loudbox.bin', character='acoustic', level=66, out=48,
+
+[L57 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: # label = preset name p[100..115]
+NEW: # r14: slots 0 (Twin) 62 -> 50 and 5 (Fishman, now M-D45) 78 -> 66, because the software
+# global EQ made both hit mpp_output_protect at master 50 under hard playing (§23.6).
+# label = preset name p[100..115]
+
+[L58 ASSISTANT]
+I'm testing levels 50/66, which cut the peaks by 2.88 dB, but hard playing still clips the limiter at about +0.3 dBFS unlimited, 1.5 dB over the ceiling. The reference and soft cases are fine. A fuller fix would need roughly 43/59, but the user asked for 50/66 specifically, so I'll apply those values and report the remaining overage rather than go further on my own.
+
+I'm working out how much more reduction would be needed: about 1.5 dB further, roughly seven steps down to 43/59, which I'll mention. I also notice the Twin dropped from −7.89 to −10.77 at reference, now about 2 dB quieter than the other slots. Next I'm updating the verification script so the bank checks allow differences only in the expected slots and bytes.
+
+I'm reworking the expected-gain check in the verification script: for most slots the EQ gain should follow the level change, and for slot 5 I'll only report the numbers since its cab changed. I'm also adding a limiter check that flags any slot reaching the limiter at the lower input peak, and pointing the cost log and emulation paths at the final work directory.
+
+Hard-playing peaks still hit the limiter on slots 0 and 5 at the new levels, about 1.5 dB over the ceiling, though peaks fell by 2.88 dB. I'm updating verify_r14.py for the changed bank and then running it against the final emulation.
+
+[L58 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r14.py]
+OLD: """r14 verification: r13 + fixed factory software global EQ (mpp_global_eq), BANKCODE 0x5400.
+
+Checks the r13 inputs are untouched, confines r13 -> r14 to firmware (bank records
+byte-identical), audits the new code's placement (BANKCODE/.bss bounds, coefficient
+bytes, call order before mpp_outp
+
+[L58 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r14.py]
+OLD: OUT = HERE / 'out'
+W, W13 = OUT / 'r14-work', OUT / 'r13-work'
+NEW: OUT = HERE / 'out'
+W, W13 = OUT / 'r14-work', OUT / 'r13-work'
+WF = W / 'final'
+CABS = (3, 15, 11, 7, 13, 34, 18)
+LEVELS = (50, 31, 51, 54, 34, 66, 47)
+R13_CABS = (3, 2, 2, 7, 13, 1, 18)
+R13_LEVELS = (62, 31, 51, 54, 34, 78, 47
+
+[L58 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r14.py]
+OLD:     check('r14 bank region byte-identical to r13 (seed data unchanged)', r14[bank_lo:bank_hi] == r13[bank_lo:bank_hi])
+    for s in range(7):
+        off = bank_lo + s * S.SLOT_PAIR
+        if not S.validate_against_v5(r14[off:off + S.SLOT_RECORD], s):
+            check(f's{s} Bank::valid() rep
+
+[L59 ASSISTANT]
+Now the emulation section: switch to the final run, compare like-for-like (subtracting the level-byte change, excluding slot 5's modelled cab change), and add an explicit limiter check.
+
+[L60 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+p='verify_r14.py'; s=open(p).read()
+start=s.index("    print('\\nEmulation evidence ]
+
+[L61 ASSISTANT]
+`verify_r14.py` passes 58/58. Next I'll record the SHAs, refresh the archive and update Section 23.
+
+All 58 tests passed, so next I'll record the SHAs and update section 23 of the doc, adding the artifact table and a new 23.6. The edits cover the seed SHA changes, the seeded payload SHA, the container SHA, and the verify SHA, and I'll keep the container's .sha256 file too. Then everything gets archived into r14-base.
+
+[L62 ASSISTANT]
+Now updating Section 23: the title/scope, the artifact table, the verification summary, and a new §23.6 for the cab and limiter changes.
+
+[L62 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+p='VERIFICATION-V5.md'; s=open(p).read()
+i=s.index('## 23. r14')
+head, sec = s[:i], ]
+
+[L63 ASSISTANT]
+I'm checking the §23.5 limiter bullet, which cites Twin +17.2 and similar figures. Those numbers belong to the first image, which §23.4 already says they refer to, so the bullet is fine as written and I can mark it done.
+
+[L63 ASSISTANT FINAL_SUMMARY]
+The final r14 is built with the 3 cab corrections, and verify_r14 passes 58/58. SHA-256 is `9a3fdafe3510c038d5db4ff2414d1b8299a7a535b4f54b185b60129e4da352d2`.
+
+- Emulation confirmed limiting on Twin and Fishman under hard playing, so I lowered them to levels 50 and 66 as you specified. The hardest strums at master 50 still pump about 1.5 dB; 43 and 59 would clear it fully.
+- The emulator doesn't simulate the two new Dumble cabs (slots 1 and 2), so their levels are unmeasured until tested on the amp. The new Fishman acoustic IR is 5 dB hotter, making it the loudest slot.
+- Section 23 of the verification doc is updated.
+
+[L64 ASSISTANT]
+The final r14 is built with the three cab changes, and `verify_r14.py` passes 58/58. Emulation confirmed limiting on two slots, so I also lowered the Twin and Fishman levels as you specified. The hardest playing still touches the limiter on those two slots.
+
+**1. Final r14:** `out/NGA30W_SPCNAM01_v5_seeded_r14.bin`
+SHA-256: `9a3fdafe3510c038d5db4ff2414d1b8299a7a535b4f54b185b60129e4da352d2` (15,009,675 B)
+
+The earlier r14 (`8b52941e…`) is superseded and kept in `out/r14-work/` as `-preCab`.
+
+**2. Cab changes applied:**
+- Slot 1 (Dumble SSS) is now 15, MATCH212.
+- Slot 2 (Dumble ODS) is now 11, SLO412.
+- Slot 5 (Fishman) is now 34, M-D45.
+- Slots 0, 3, 4 and 6 keep 3, 7, 13 and 18, and no slot is set to bypass.
+
+I checked all three numbers against the cab list in the platform reference. The firmware code is unchanged; only the seed step was re-run.
+
+**3. Verification:** 58/58 pass. Against r13, the only preset changes are the cab bytes on slots 1, 2 and 5, the level bytes on slots 0 and 5, and each record's checksum. In emulation the audio gate passes, the EQ check still matches the model bit for bit, and all 21 level runs had 0 faults. CPU cost is unchanged.
+
+**4. Limiter:** emulation confirmed limiting, so I applied your levels: Twin 62 to 50 and Fishman 78 to 66.
+- **Before the change:** with hard playing (the highest of the three test input levels), both slots hit the −1.16 dBFS output ceiling at master 50.
+- **Normal and soft playing:** no slot comes near the limiter; the loudest output peak is −10.97 dBFS.
+- **Hard playing:** Twin and Fishman still reach the ceiling, about 1.5 dB over. Levels of about 43 (Twin) and 59 (Fishman) would clear it fully. I didn't go below the values you gave; say if you want that.
+
+**Two things to listen for on the amp:**
+- **Slots 1 and 2:** the emulator gave identical results for the old and new cabs on these slots, so it evidently doesn't simulate them. Their levels with MATCH212 and SLO412 are unmeasured and could shift by several dB.
+- **Slot 5:** the emulator does simulate M-D45, and it is 5 dB hotter than the old cab. Even after the trim, Fishman is the loudest slot at a normal playing level (−7.64 dBFS against −7.86 to −10.77 for the others).
+
+Section 23 of `VERIFICATION-V5.md` now records the cab changes, the limiter results, the final levels and the new SHAs.

@@ -1,0 +1,253 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: c2e1f54c-c1a8-4f1b-bb5a-eb7e9b9672c6.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/c2e1f54c-c1a8-4f1b-bb5a-eb7e9b9672c6.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 18, 2026, 3:17 PM (UTC+5:30)</timestamp>
+<user_query>
+Accuracy-first firmware emulation task. Do NOT flash anything. Do NOT modify files outside ~/Guitar/mighty-tone/firmware/v5/. Write all outputs to v5/out/. Be token-efficient. Run commands outside the sandbox (required_permissions: all) where Zig or Unicorn write to home dirs.
+
+CONTEXT
+Project: NUX Mighty Space NAM firmware mod (SPCNAM01 v5). The V5 fix is built and boot-emulation passed: stock and V5 both reach the amp-init caller without faults; V2 (every previous flash) faults at 0xf9a5f000 during amp_init — this was reproduced in emulation, proving the emulator is accurate. Full evidence in ~/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md and out/emulation-v5.json.
+
+All emulation harness code is already in ~/Guitar/mighty-tone/firmware/v5/: emu.py, emulate_v5.py, vfp_dp.py, reset_probe.py, assert_probe.py.
+
+RESIDUAL GAPS (what has NOT been emulated yet):
+1. Audio callback path: mpp_probe_audio (0x20091 in v5) is never reached because the I2S/DMA interrupt is not triggered.
+2. Preset switching: mpp_stock_preset_select (0x2023d) has not been called.
+3. Active dispatch: mpp_active_dispatch (BANKCODE 0x2030f57d) has not been called.
+4. Runtime patches: mpp_stock_amp_init does runtime-patch button_handler (0xc718) and color_cycling (0xd034). Whether those patches are applied has not been verified.
+5. One unexplained write to 0x2000027c..0x2000027f during the boot (outside the declared spans). This is at codec table +0xa — the intended ADC short-delay write — but was not confirmed.
+
+TASK
+A. Extend the emulation to cover the residual gaps. Approach:
+   - After the boot reaches 0x5b30 (amp-init caller), call mpp_stock_amp_init directly with appropriate stub args, then check:
+     * banktext copied to 0x2030f000 (already passing; re-verify)
+     * runtime patches applied: bytes at 0xc718 and 0xd034 must differ from stock after amp_init runs
+     * the write to 0x2000027c: does it write exactly one value at a specific codec register? Is it the same value stock writes?
+   - After amp_init, inject a fake I2S interrupt to trigger mpp_probe_audio. Provide minimal stubs: audio input buffer (zeros), output buffer. Verify: no fault, control returns, output buffer written (nonzero is fine, zero is fine — we just need no crash).
+   - Call mpp_stock_preset_select with slot 0 and slot 1. Verify: no fault, returns without crashing.
+   - Call mpp_active_dispatch with minimal node setup (can be a zeroed structure — we want crash-or-not). Verify: no fault.
+
+B. For V5 only — also run V2 through the same extended steps (it faults before amp_init, so steps after that are skipped) to confirm the control.
+
+C. Check the 11 source address changes from VERIFICATION-V5.md §4 against the ELF symbols in out/spcnam01-v5-symbols.json. Confirm each corrected address appears in the correct ELF section and is reachable. Flag any that look wrong.
+
+D. Update ~/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md §6.1 with the extended emulation results, and update §8 hardware test ladder if any rung conditions change. Add a final overall confidence statement (use VERIFIED / LIKELY / UNKNOWN labels, no percentages).
+
+E. Return a summary of <=20 lines: what each extended emulation step showed (pass/fail/unknown), confidence statement, and whether V5 is ready for hardware testing.
+
+IMPORTANT: Keep each emulation run short and focused. If Unicorn's IT-block bug (documented in VERIFICATION-V5.md §6) interferes, work around it the same way the existing harness does (no UC_HOOK_MEM_WRITE). Log everything to out/emulation-v5-extended.json and out/emulation-v5-extended.log.
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the existing verification doc and harness to see how emulation is set up.
+
+I'm going to read the verification doc and the harness code first, keeping it efficient.
+
+[L4 ASSISTANT]
+The previous run never got past amp_init: it timed out in the main-loop area, so none of the later steps ran. Next I'll read the source for the four target functions and the runtime-patch logic.
+
+I'm trying to work out why the earlier run hung: amp_init, called through 0x5b30 and then 0x5672, seems to have never returned, and the timeout landed in the main loop around 0x6abc. That could mean 0x5672 itself never finishes, or that the stock init has a loop of its own.
+
+Now I'm thinking that the run stalled because 0x5672 might be the main loop itself and never returns, so the steps after it never ran. Next I'll pull up the source for mpp_stock_amp_init, mpp_probe_audio, mpp_stock_preset_select, and mpp_active_dispatch, along with the runtime patches at 0xc718 and 0xd034.
+
+[L6 ASSISTANT]
+The `mpp_stock_amp_init` body I read doesn't patch 0xc718 or 0xd034 directly, so I'm searching the source for any code that writes those addresses.
+
+I need to find where mpp_stock_amp_init patches the addresses 0xc718 and 0xd034 at runtime. It doesn't seem to be in the function body I've seen, so I'll check mpp_bank_init next and search for the 0xc71 and 0xd03 prefixes.
+
+[L7 ASSISTANT]
+I'm checking the "runtime patches" claim in VERIFICATION-REPORT.md, which refers to the old firmware, since nothing in the v5 source patches 0xc718 or 0xd034. My prediction is that those bytes will match stock after amp_init, because no code writes them and the claim looks unsupported. I'll look at the report's context to confirm.
+
+[L8 ASSISTANT]
+I'm going to scan the ELF for any stores or literal references to 0xc718 and 0xd034, and check whether those addresses fall in code in the stock region. I'll also compare the v5 payload against stock at those offsets. The Plug Pro detail can be skipped. For the extended harness, the last run was slow: boot took about 16 seconds, and amp_init through 0x5b30 hit the 900-second timeout.
+
+I'm puzzling over why a call at 0x5b30 to the amp_init routine at 0x5672 would lead into the main loop, since stock returns from 0x5672 once. I'll disassemble around 0x5b30 in the stock binary to see what that call actually reaches.
+
+The VERIFICATION-REPORT's claim that 0xc718 and 0xd034 are "runtime patched" has no support in the v5 source, so I'm checking the ELF for code touching those addresses and disassembling the 0x5b30 call site.
+
+[L9 ASSISTANT]
+The tail call at 0x5b30 hands off to 0x5672, so when it returns, control goes to main and then its loop. That accounts for the "timeout at main loop" result: amp_init really did return into main, which means the earlier ok=false came from my harness reading the wrong return address. The real return point is LR, not 0x5b34.
+
+I'm checking whether the MOVW immediates 0xc718 and 0xd034 show up in the binary, and I'll use stock_refs_v5.json, which lists every stock address the ELF uses.
+
+Two findings: 0x5b30 is a tail call, so amp_init never returns to 0x5b34, and the earlier "timeout" was a harness artifact. The ELF has no literal pointing at 0xc718 or 0xd034, so I'm checking MOVW and branch references in stock_refs_v5.json next.
+
+[L10 ASSISTANT]
+Checking whether v5 touches the stock bytes at 0xc718 or 0xd034. It doesn't reference either address, so the emulation should show them unchanged. The "must differ from stock" premise looks wrong, and the runtime-patch claim from the old VERIFICATION-REPORT isn't supported, so I'll flag that as a finding. Maybe the mighty-nam Plug Pro patched the button handler or color cycling, but v5 doesn't do that, so stock behavior holds.
+
+Flagging the discrepancy as something to note rather than a defect, since it's unclear whether the intended features need it. The ITCM is code memory, so writing there is possible at runtime. Next I'm checking the 0x2000027c write in mpp_codec_startup_write by reading codec_startup.cpp.
+
+The v5 ELF never references 0xc718 or 0xd034, so the "runtime patched" claim in the older VERIFICATION-REPORT looks wrong. I'm reading the codec startup source for the 0x2000027c write next.
+
+[L13 ASSISTANT]
+I'm checking whether v5's write to 0x2000027e depends on the stock value being 0 or 0x22, and the emulation should compare stock's value at that address against v5's. The diff report covered words 0x2000027c through 0x20000280, which includes 0x2000027e. I also need to look at the 0xff writes at 0x200002a8 and 0x200002b2.
+
+I'm planning an extended harness, emulate_v5_ext.py, to measure the stock value at 0x2000027e against v5's 0x22, since v5 writes that byte deliberately as an ADC short delay. I expect stock to hold 0 there, and I'll check that directly. The plan is to boot to 0x5b30 and call each version's amp init from there, keeping the real stack pointer.
+
+I'm going to use the real stack pointer minus some margin, since we never return to main and the existing call path's SP could clobber frames. The plan is to call through 0x5672 so the hook path gets exercised and I can confirm it reaches 0x1ff58. After that I'll check the ITCM bytes at 0xc718 and 0xd034 against the stock payload, and read the table starting at 0x20000274 to see the codec byte at 0x2000027e.
+
+Next I'm looking for the callers of 0x11444 in the stock image, since the upstream tests call it directly with the buffer arguments. Before going further I want to see how the stock DMA IRQ handler reaches it, so the audio path can be driven more like a real interrupt. Then I'll check whether mpp_probe_audio behaves differently when mpp_link.running is still zero.
+
+Next I'm checking whether the running flag is still zero when probe_audio runs, since bank service is what normally sets it after a model loads. I'll run the path both as-is and with running forced to 1, and label the forced case as synthetic. Then I'll look at what probe_audio does past that early return before deciding how deep to take it.
+
+Now I'm setting up the amp init call through 0x73d0 for slots 0 and 1, which should take the hook path into the bank request, and I'll run stock alongside for comparison. Next is active_dispatch at 0xda00, first with the preset pointer from the boot state, then with a zeroed 128-byte preset record, then with a null pointer, checking the callbacks from table 0x20000520.
+
+Next I'm checking the time budget, since the stock run spent a long stretch in the amp init path, so I'll need to set limits on each version's run.
+
+Next I'm looking for the I2S DMA interrupt path that calls 0x11444, so the audio callback can be driven the way the hardware would drive it rather than by a direct call.
+
+The codec hook writes 0x22 to that table byte only when the stock value is 0 or 0x22, so the emulation must match it between stock and v5. Next I'll trace which stock IRQ path calls the 0x11444 audio callback so the injected interrupt follows the real dispatcher.
+
+[L14 ASSISTANT]
+The IRQ word at 0x25fe0 resolves to the stock handler at 0xac4d, which calls into 0x11444. In v5 that slot points to mpp_link_irq at 0x20281, which I think wraps the same handler, so firing a fake I2S interrupt just means invoking the IRQ word. Next I'll disassemble 0xac4c through 0xacb0 to see which DMA status bit it tests.
+
+Deciding which half of the buffer to use depends on the DMA status bit that the disassembly will reveal.
+
+The IRQ word at 0x25fe0 dispatches through the stock I2S/DMA handler to the audio callback, and in v5 it is `mpp_link_irq`. I'm disassembling the handler next to see which status bits select the buffer half.
+
+[L15 ASSISTANT]
+I'm tracing the fake I2S interrupt path: the IRQ word handler gets called with the eDMA status, and I'm checking whether 0x40071018 holds the channel 0 source/destination address that gets compared against 0x2001aaa0 to pick the buffer half. That would mean setting it to 0x2001aaa0 for half 0 and something else for half 1, and 0x11cbc reads another DMA channel status.
+
+I'm going to set the input buffer to zeros and fill the output buffer with a 0xA5 sentinel so I can see what gets written. I also want to force mpp_probe_audio to run with running=1, so I'll check what that function calls next.
+
+[L16 ASSISTANT]
+I'm checking a set of clock registers to confirm the forced running state is configured correctly. After that I'll trace the stock chain through to the amp process hook and the NAM model's process call, which should exercise the whole audio path. I plan to stub those registers, since they belong to the stock PLL setup.
+
+I'll set the running field to 1 in the forced variant, but first I need its offset inside mpp_link, so I'm searching the header for the struct definition.
+
+[L19 ASSISTANT]
+I'm going through the mpp_link struct offsets, then planning emulate_v5_ext.py to run each image's steps, with the stock 0x11444 audio chain as a reference.
+
+I'm setting up the emulation run: boot to 0x5b30, snapshot the state as `pre`, then call amp_init and check the ITCM payloads, banktext, codec table and mpp_link fields afterward. I'll also hook the codec write function at 0x9e6d to log every register write for device 0x20, and compare the codec table between stock and v5 to find which byte changed.
+
+Next I'm zeroing the rx input buffers and filling the tx regions with 0xA5, then injecting IRQs by pointing the word handler at each half's buffer. I'll repeat that four times and check that the callback fires, the tx region changes, and the callbacks counter goes up. Last, a v5-only variant forces `running=1` and runs four more IRQs, logging faults, runs and running afterward.
+
+Next I'm covering the remaining steps for each image: calling the preset selector for both slots, running the bank service twice, and then exercising the active dispatcher in three ways, including a zeroed scratch record and an invalid pointer, before restoring the original state. I'll record the graph stats after that, fire one more IRQ at the end, and skip the rest of the v2 run if amp_init faults.
+
+I'm adding timing and tee logging to the script, and I'm hooking the codec write at 0x9e6c to read the arguments and the byte at r2. I'm checking that the v5 path reaches 0x9e6d after the modification, which should make the stock and v5 values comparable. I'm also adding hit counters on the entry points.
+
+I'm adding hit counters for the extra entry points, including 0x1ff58, 0x20090, 0x9e6c and a few others, and building my own hooks instead of reusing the lambdas in machine(). I'm also checking that the stock amp_init at 0x5672 returns cleanly with LR set to RET, and that the call helper's stack at 0x20035f00 is fine to use.
+
+I have the pieces for the extended harness, so I'll hook the I2S interrupt through the stock handler and log the codec register writes read-only.
+
+[L19 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5_ext.py]
+#!/usr/bin/env python3
+"""Extended emulation (offline only): residual gaps after boot -> 0x5b30.
+
+Per image (stock reference, v2 control, v5):
+  1. reset -> 0x5b30 (same machine/stubs as emulate_v5.py), logging every stock
+     codec write 0x9e6d(device, reg, data, size) with the byte at *data;
+  2.
+
+[L20 ASSISTANT]
+I'm noticing the log only gets written from main at the end, so running the images separately through argv would have each run overwrite the previous outputs. I'll run all three in one go. Before that, I'm considering a quick debug run of v5 first, though it would overwrite the outputs too, so I'll start v5 in the background now and do the final run over everything afterward.
+
+[L21 ASSISTANT]
+Every v5 step returned without a fault, but boot finished in 0.8 s against the 16 s the report quotes, so I'll check the JSON details before trusting the run.
+
+Boot finished in 0.8 seconds, which is far faster than the roughly 16 seconds I had noted before, so that's surprising and worth a second look. It could be a faster machine or a different setup, but the earlier figure may also have been off. For now I'll confirm the boot itself completed cleanly, then go through the JSON output for hits, link states, audio transmit writes, forced running results, and graph stats.
+
+[L22 ASSISTANT]
+I'm sorting through the boot-time codec writes. The hook at 0x9e6c never fired during boot, and the earlier 0xa114 hits came from the amp_init path, not boot. That suggests codec startup happens later, possibly in the main loop.
+
+I'm working out how to stop the run cleanly: 0x5b30's tail returns into main, where codec init happens after amp_init. The original v5 run ran to the main loop at 0x6aa8 but timed out mid-loop with no stop point, so I'm considering a time-boxed run from 0x5b30 that halts wherever it lands, then bounded calls once the state is steady.
+
+I'm planning to find the main loop's start by checking the LR at 0x5b30 and disassembling around it. I'll also time a run from 0x5b30 and log the 0xa114 hits to see when codec writes finish.
+
+I'm checking the forced run's fault. It got past the clock check, so the failure is the end check on the tick counter at 0x2001492c, which reads 0 because the timer isn't modelled. Stubbing that counter might keep the run going.
+
+I'm deciding whether to pin the RAM tick counter at 0x2001492c to 50, but only during the forced phase so it doesn't leak into later steps, possibly via a toggle flag. I also want to confirm the NAM path runs in forced mode by watching the amp_process hook at 0x5460 and the v5 marker, and I'll add those addresses to the entry table.
+
+I'm checking the remaining items in the list, and the dispatch path looks fine since the zeroed record gets rejected and the stock call count stays at one. The preset slot change looks small enough to accept for now. Next I need to locate the main loop so the codec writes can be captured properly.
+
+Two harness gaps came up: no codec writes happen before 0x5b30, and the forced audio pass disarms itself because the GPT tick word 0x2001492c isn't modelled. I'm now finding where main goes after amp_init.
+
+[L24 ASSISTANT]
+I'm looking at a decoding failure at address 0x5c50, which probably means the decoder landed in the middle of an instruction or in a data region. The next step is to restart decoding at 0x5c60 or 0x5c5e.
+
+[L25 ASSISTANT]
+Tracing the boot path now: after amp_init returns to 5c66, the init routine runs a series of calls, starting with the codec setup at 0xa05c and 0xa0e8, which includes the 0xa10a/0xa114 loop.
+
+Next I'm planning to run the main init from 0x5c66 up to the main loop head at 0x5c9a, which covers codec startup and audio start at 0xa83c. The loop waits on a tick counter that a timer interrupt would normally advance, and that won't be modelled here, so I'll bound the run with a timeout and watch for where it stalls. The earlier 900-second timeouts near 0x6aa8 make me suspect this stretch may not finish.
+
+I'm checking whether main's stack pointer stays clear of the space amp_init uses, since E.call hardcodes SP. It's safer to call amp_init directly with the saved SP, so I'll do that manually in the script.
+
+Main's init runs through 0xa05c, 0xa0e8 (with the codec loop at 0xa114), and 0xa83c before reaching the loop head at 0x5c9a. I'll have the harness execute that real code on main's stack, from 0x5c66 to 0x5c9a, before the bounded calls.
+
+[L25 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5_ext.py]
+OLD:     r, d = step(e, 'amp_init (0x5672, LR=RET)', 0x5672, timeout=120)
+    R['steps']['amp_init'] = r
+    R['amp_init_writes_codec_table'] = [hex(a) for a in d if CODEC_TABLE <= a < CODEC_TABLE + 0x40]
+NEW:     main_sp, main_lr = e.u.reg_read(UC_ARM_REG_SP), e.u.reg_read(UC_ARM_REG_LR)
+    R['mai
+
+[L25 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5_ext.py]
+OLD:     if not r['ok']:
+        log('  amp_init failed -> remaining steps skipped')
+        R['skipped'] = 'amp_init fault'
+NEW:     if not r['ok']:
+        log('  amp_init/main init failed -> remaining steps skipped')
+        R['skipped'] = 'amp_init or main-init failure'
+
+[L26 ASSISTANT]
+Next I'll add a conditional pin for the GPT tick word during the forced-running pass, plus hit counters for the amp_process and stock-chain entries.
+
+I'm setting up a conditional pin on 0x2001492c for the forced-running GPT tick, plus entry hooks for the amp_process and stock chain. Calling pin() again would overwrite self.pins and drop the CCM hook, so I'll add a separate read hook instead. I also need to switch codec_compare over to codec_writes_main_init plus boot.
+
+[L26 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5_ext.py]
+OLD:         l = link(e)
+        e.u.mem_write(LINK + 0x24, (1).to_bytes(4, 'little'))
+        R['steps']['audio_irq_forced_running'] = audio('audio(forced running=1)')
+NEW:         l = link(e)
+        e.u.mem_write(LINK + 0x24, (1).to_bytes(4, 'little'))
+        R['steps']['audio_irq_forced_running
+
+[L26 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5_ext.py]
+OLD:          'stock_irq': 0xac4c, 'v5_link_irq': SYMS['mpp_link_irq'] & ~1, 'stock_158ad': 0x158ac}
+NEW:          'stock_irq': 0xac4c, 'v5_link_irq': SYMS['mpp_link_irq'] & ~1, 'stock_158ad': 0x158ac,
+         'stock_chain_6f99': 0x6f98, 'amp_process_stub': 0x5460, 'v5_amp_process': SYMS['mpp_stock
+
+[L26 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5_ext.py]
+OLD:         s, v = res['stock'], res['v5']
+        tb = lambda x: bytes.fromhex(x)
+        a, b = tb(s['codec_table_after_boot']), tb(v['codec_table_after_boot'])
+        res['codec_compare'] = dict(
+            table_bytes_differing_after_boot=[dict(addr=hex(CODEC_TABLE + i), stock=hex(a[i]), v5=h
+
+[L27 ASSISTANT]
+I've confirmed the codec_writes_main_init key isn't needed for v2, since the comparison only covers stock and v5, and the audio step's link name check is fine. The forced link in audio for v2 won't be reached either. I'll run all three, background the stock main init since it was slow before, and await the results.
+
+[L28 ASSISTANT]
+I've got the codec answering now, so the next thing is the main init stalling at 0x6abc/0x6aa4 on both stock and v5. I'll find the function containing 0x6aa4 and trace its caller chain via LR, using block hooks on call returns to see which of main's calls is in progress, with a 20-second timeout.
+
+I'm checking which of main's calls had already returned before the hang.
+
+Codec check is done: v5 differs from stock in exactly one register value (register 10, 0x22 vs 0x00) across 21 writes. Init stalls in the same 0x6aa4–0x6abc region on both builds, so I'm tracing which init call is waiting there.
+
+[L29 ASSISTANT]
+I'm still inside the codec init routine at 0xa0e8, after returning from the call at 0x5c66. The 21 codec writes already went through, and the code seems to be looping while polling a register at 0x40cc0000. I'm trying to work out which peripheral that address belongs to.
+
+The I2C readback loop looks like the same harness limit in both stock and v5, so it's not something my changes caused. Since all 21 codec writes have already gone through, I'm weighing whether to cap the rest of main init with a time budget, or call the remaining init functions individually with bounded runs.
+
+I'm going to check what 0xa0e8 does after the codec loop, to see whether the stall is just the readback. I'll keep the bounded-call plan for the rest of main init, since it holds for both stock and v5.
+
+Main init hangs in codec init at 0xa0e8 after all 21 writes, polling a status register the MMIO escape can't satisfy, and stock behaves the same way. I'm checking what 0xa0e8 does after the write loop.
+
+[L30 ASSISTANT]
+Hmm, the stall seems to be in the codec readback at 0x9f3e, an I2C read loop. I'm considering stubbing that address as a register file that returns whatever was last written, then checking that the readback mismatch count stays under six.
+
+I'd hook the stall at 0x9f3e to return the last value written to that register, so the readback matches and the mismatch count stays at zero. The hook goes into the run_image setup before boot, and I'll use the same PC-setting pattern as the existing ai() stub.
+
+The codec readback at 0x9f3e stalls the generic poll, so I'm modeling the codec as a register file that returns the last written value, matching how the harness already stubs the analog interface.
+
+[L30 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/emulate_v5_ext.py]
+OLD:     e.u.hook_add(UC_HOOK_CODE, cw, begin=0x9e6c, end=0x9e6c)
+NEW:     e.u.hook_add(UC_HOOK_CODE, cw, begin=0x9e6c, end=0x9e6c)
+    regs = {}
+    def cw_val(u, a, s, d):
+        r = [u.reg_read(x) for x in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)]
+        if r[3] == 1:
+      
+
+[L31 TURN_ENDED error: [unavailable] HTTP/2 session not established after 20002 ms]

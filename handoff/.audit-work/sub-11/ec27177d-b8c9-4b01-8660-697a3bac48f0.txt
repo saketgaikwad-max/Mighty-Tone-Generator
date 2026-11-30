@@ -1,0 +1,652 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: ec27177d-b8c9-4b01-8660-697a3bac48f0.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/ec27177d-b8c9-4b01-8660-697a3bac48f0.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 10:17 AM (UTC+5:30)</timestamp>
+<user_query>
+Technical feasibility analysis: can we make all 11 chain slots on the NUX Mighty Space accept ANY DSP effect algorithm (not just their stock type), and can we build a phone-side DSP library that lets the user pick and assign effects to slots?
+
+This is a research/analysis task only. No code to write.
+
+## Context
+
+The user's intermediate-term vision (before fully dynamic chain is built):
+- Keep the 11-slot chain limit for now
+- BUT: remove the type binding (WAH slot can only have WAH types, etc.)
+- Any of the 11 slots can run any compiled DaisySP algorithm
+- Example: slot 0 runs Chorus, slot 2 runs PitchShifter, slot 6 runs AutoWah, slot 7 runs another Chorus (duplicate!)
+- This would allow duplicate effects (two chorus = use two slots both set to Chorus)
+- The Space Tones app shows a library of DSP effect algorithms on the phone
+- User picks from library, assigns to any available slot
+
+Firmware: SPCNAM01 V5 r21 on NUX Mighty Space (Cortex-M7 @ 1GHz, 2MB SRAM)
+
+## Files to read
+
+- `mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp` — understand the per-node dispatch: does each node call a fixed function, or look up a function pointer? Can we intercept/replace per-node dispatch with a universal dispatcher?
+- `mighty-tone/firmware/v5/src/target/link/` — look for `fx_blocks.cpp`, `nam_controls.cpp`, any file showing how algorithms are selected per node
+- `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — §1.7 CC map (CC 0-10 select algorithm types per node), §3 chain architecture
+
+## Questions to answer
+
+### 1. How does the current per-node dispatch work?
+
+- When CC 6 (modType) is sent with value 0 (Chorus), where does the firmware route audio for node 6?
+- Is it: (a) a lookup table indexed by [node][algorithmIndex], or (b) a fixed function call per node that internally switches on algorithm?
+- For option (a): can we replace the lookup table with a universal one?
+- For option (b): can we intercept the per-node call and replace it with a universal dispatcher?
+
+### 2. Universal slot dispatcher
+
+If we implement a universal dispatcher:
+- ALL compiled algorithms are addressable by a single index (0–N)
+- Each slot stores one algorithm index (not a type-specific index)
+- CC for type selection is repurposed: upper bits = algorithm category, lower bits = specific algorithm
+- OR: a new SysEx command assigns a specific algorithm index to a slot
+
+Is this feasible? What would the CC/SysEx protocol look like?
+
+### 3. Duplicate effects
+
+If slot 2 and slot 6 both run Chorus:
+- Do they share state (bad) or have independent state/buffers?
+- How much SRAM does each Chorus instance need?
+- Is there enough SRAM for 2 independent Chorus instances running simultaneously?
+- Same question for Delay (delay lines are large — how big is each instance?)
+
+### 4. Phone-side DSP library
+
+The user wants to browse DSP effects on the phone (like a catalog) and assign them to slots.
+
+Feasibility and design:
+- Each DSP effect has: name, description, parameter list (types/ranges/defaults), algorithm index in firmware
+- These are stored in the app as a local catalog JSON (not downloaded dynamically, since they're compiled into firmware)
+- App lets user: view available effects, tap to preview (description + params), drag to a slot or tap a slot then pick
+- When assigned: app sends the assignment command (CC or SysEx) to the amp
+- Effect parameters are controlled via the existing CC range (CC 23–72 or similar)
+
+What challenges exist here?
+- Parameter CC mapping: if Chorus in slot 2 and Chorus in slot 6 both use the same CCs, how do we target slot-specific params?
+- Is there a per-slot parameter CC offset mechanism already in the protocol?
+- If not, what protocol extension is needed?
+
+### 5. NUX app coexistence
+
+If we implement universal slot assignment:
+- The NUX stock app sends CC 6 = 0 (Chorus in MOD slot). If slot 6 no longer maps CC 6 to chorus, does the NUX app break?
+- Can we maintain backward compatibility (NUX CC values still work, but our new SysEx extension also works)?
+
+### 6. Effort estimate
+
+Score this approach:
+- Firmware changes needed: (list them specifically)
+- Protocol changes: (new SysEx commands or CC extensions)
+- App changes: (DSP library screen, slot assignment UI)
+- Timeline: weeks / months
+- Risk: Low / Medium / High
+
+### 7. Critical feedback on the approach
+
+Be direct and honest:
+- Is this a good intermediate step, or does it create more problems than it solves?
+- Are there simpler approaches to give the user "any effect anywhere" within 11 slots?
+- What are the edge cases or failure modes?
+- How does this compare to just waiting for truly dynamic chains?
+
+## Return
+
+1. Current dispatch mechanism (from source reading)
+2. Universal dispatcher feasibility (yes/no, what it needs)
+3. Duplicate effects: SRAM analysis (can two Chorus / two Delay instances coexist?)
+4. Phone-side DSP library design (what works, what's tricky with param CCs)
+5. NUX app coexistence assessment
+6. Effort table (firmware / protocol / app)
+7. Honest critical feedback and recommendation
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the relevant files to understand the current firmware architecture before answering the technical feasibility questions.
+
+[L3 ASSISTANT]
+Let me read the specific files mentioned in the query.
+
+[L4 ASSISTANT]
+Let me read the key files in parallel.
+
+[L5 ASSISTANT]
+Now I have a thorough understanding of the architecture. Let me also read a few more key files to get deeper insight.
+
+Let me now look at the nam_controls.cpp, active_chain.cpp, and the firmware architecture JSON.
+
+[L6 ASSISTANT]
+Now I have a very clear picture of the entire architecture. Let me also check the fx_blocks.hpp to understand the Engine struct.
+
+[L7 ASSISTANT]
+Now let me read the active_chain.hpp and fx_blocks.hpp to understand the Graph::Plan structure.
+
+[L8 ASSISTANT]
+Now I have a very thorough understanding of the firmware architecture. Let me also check the preset_bank.hpp to understand the slot definitions.
+
+[L9 ASSISTANT]
+Now let me check the fx_runtime.cpp for FX state independence details:
+
+Now I have a very thorough understanding of the firmware. Let me also check the fx_runtime.cpp to understand how the FX blocks state is managed, specifically how independent each FX slot is.
+
+[L10 ASSISTANT]
+Now I have all the information needed to provide a comprehensive, detailed answer to the user. Let me synthesize everything I've learned into a thorough technical feasibility analysis.
+
+Here's my understanding after reading all the source files:
+
+## 1. How does the current per-node dispatch work?
+
+From `active_chain.cpp` (`mpp_active_dispatch`):
+
+```cpp
+auto callback=(void(*)(const float*,const float*,float*,float*))(uintptr_t)word(0x20000520+id*12);
+```
+
+This is **option (a): a callback TABLE**. The callback table is at `0x20000520`, with 12-byte entries. Each node ID maps to a fixed function pointer (the first 4 bytes of the 12-byte entry). These are hard-wired: node 0 = WAH, node 1 = CMP, node 2 = EFX, node 3 = AMP, node 4 = EQ, node 5 = NG, node 6 = MO
+
+, node 7 = DLY, node 8 = RVB, node 9 = CAB, node 10 = SR.
+
+The `compile()` function builds an ordered `Plan` of nodes from the preset bytes and FX config, which the dispatcher then iterates through, invoking each node's fixed callback in sequence. The key constraint is that the node ID → DSP algorithm mapping is baked into that callback table, so CC 6 just sets a parameter value rather than remapping which function runs.
+
+The MOD callback internally switches on the stored value of `p[6]` to choose between chorus, flanger, or other modulation algorithms, so the node ID picks the DSP block while the parameter byte picks the sub-algorithm inside it. The callback pointer itself lives in SRAM at `0x20000520 + id*12`, written during stock initialization and invoked through a cast function pointer in `active_chain.cpp`.
+
+Importantly, V5 already overrides one of these: when `id==4`, it swaps in `mpp_cut_eq_process` instead of the stock EQ handler, proving the callback table is mutable RAM and the override mechanism already exists. So `mpp_active_dispatch()` builds an ordered plan of node IDs, looks up each callback from that RAM table, already substitutes a custom function for node 4's cut-EQ type, while FX slots A/B (IDs 11, 12) get handled through a separate inline path.
+
+Now I'm thinking about whether a universal dispatcher is possible: node IDs 0-10 are stock with callbacks pulled from the table, while 11-12 route through the FX graph processor separately. To make any slot run any algorithm, one option is extending the callback table with new node IDs (13-21) so each extra slot gets its own entry, though the Plan only holds 11 nodes and compile() currently restricts node IDs to 1-9 from the preset's reorderable slots -- a constraint I'd need to work around.
+
+A second option swaps algorithms within the existing 9 reorderable node IDs by letting a SysEx command reassign which algorithm runs at each slot's callback entry, while a third generalizes the FX A/B mechanism into many more FX-style slots, each tracking its own algorithm index and parameters, though that needs more RAM. The most practical path seems to lean on the fact that the callback table is RAM-resident and already overridable, since V5 already patches it.
+
+Looking at the FX A/B model as a template, I'm considering generalizing it into ten FX slots (IDs 11-20), each with its own algorithm index, giving "any algorithm anywhere in 10 slots plus one fixed NAM slot" — but I need to check if there's enough SRAM headroom to support that many parallel engine structs.
+
+Working through the Engine struct size, the delay lines dominate at roughly 16 KB each, with the allpass filters, feedback terms, and various pitch/envelope/YIN tracking state adding only a few dozen bytes on top — so each Engine instance comes in at around 16.4 KB total.
+
+With two Engine instances running (FX A and FX B), that's roughly 32 KB of SRAM, nearly all of it consumed by the 2048-sample stereo delay buffers needed for effects like delay, even though simpler effects like Chorus don't require anywhere near that much buffer space.
+
+Vibrato needs ~670 samples and Pitch needs up to 1488, so everything still fits comfortably within the 2048-sample buffer. This confirms the Engine's single buffer design handles all modes, meaning with only 644 bytes free, adding another Engine instance (needing 16 KB) is simply out of reach without major restructuring.
+
+Actually, reconsidering the SRAM math: the existing firmware already runs two Engine instances (FX A and FX B), so that 644 B free figure is the leftover *after* both are allocated—meaning the current two-slot FX architecture is already baked in, and a third instance is what's being evaluated now.
+
+I should also check whether the stock nodes (CMP, EFX, AMP/NAM, EQ, NG, MOD, DLY, RVB, CAB) have their own pre-allocated state structs in ROM that might free up or compete for the same SRAM region, since the MOD and DLY callbacks likely reference fixed stock data segments rather than dynamically allocated buffers.
+
+So tallying up the SRAM usage: stock nodes 1-10 occupy pre-allocated regions in stock ROM, the NAM model eats 84 KB, and the two FX A/B engines cost roughly 32 KB combined, leaving only ~644 B free. This means any universal slot design built on the DaisySP Engine struct runs into the same 16 KB-per-instance wall, since there's no room left to add more engine instances without restructuring the SRAM layout.
+
+For the universal dispatcher idea, I'm considering whether a stock slot could run any stock algorithm. The MOD node already internally dispatches between 13 algorithms based on a parameter byte, but retargeting another slot's callback to point at the MOD DSP won't work cleanly since each slot's preset bytes are laid out differently -- the MOD DSP expects parameters at specific offsets that a WAH slot's preset data doesn't match, so the DSP would just read garbage.
+
+The other interpretation is running actual DaisySP algorithms universally across all slots, but each Engine instance costs 16 KB, and with only 644 B of SRAM left, even a few universal slots are impossible unless SDRAM gets involved.
+
+SEMC-based SDRAM at 0x80000000 could theoretically hold all 176 KB needed, with higher latency that's likely tolerable for sequential delay-line reads on the M7, though this remains a real unknown worth flagging. I'm also considering what the CC/SysEx protocol would need to look like to support universal slot assignment, building on the existing CC map for node types.
+
+For universal algorithm selection I'm weighing whether to pack category and index into separate bit ranges within the 7-bit CC value, or just use a flat index across all algorithms. But the harder problem is parameter addressing—currently CC 47-52 always maps to node 6's parameter bytes, which breaks if the same algorithm (like Chorus) can live in multiple slots.
+
+This reveals the core protocol limitation: CCs address effects by type globally, not by slot position, so there's no way to send parameters to a specific slot. A new SysEx message format would be needed with a "Universal Slot" identifier plus slot number and algorithm index to properly route parameter data.
+
+Now I'm analyzing SRAM usage for duplicate effects, starting with the Chorus engine's delay buffer and state memory footprint per instance.
+
+Checking whether two Chorus instances can coexist — turns out FX A and FX B already support this independently since each engine struct has its own delay buffer, so running two Chorus instances today works fine within that subsystem, just not across arbitrary slots.
+
+Now I'm working through the stock Delay node's memory requirements, calculating buffer size for Analog Delay mode based on its 300ms max delay time at 48kHz stereo.
+
+A digital delay at max 2-second time needs roughly 768 KB, which the stock firmware clearly doesn't allocate per-instance in SRAM — meaning two full stock delay instances simultaneously is basically infeasible, whereas the DaisySP engine's 2048-sample buffer only gives about 42.7ms, enough for chorus-type effects but far short of a real delay effect.
+
+Thinking through the firmware effort required: extending the chain compiler to support more node IDs, finding SRAM/SDRAM space for additional engine instances, building a universal algorithm table with function pointers, adding new SysEx handlers and per-slot parameter storage, and updating validation logic — plus the corresponding protocol changes for a new SysEx message format for universal slot assignment.
+
+On the app side, this would need a DSP library catalog screen, drag-and-drop slot assignment UI, per-slot parameter mapping, and a backward compatibility mode so existing stock CC messages still map correctly to the new universal slots. I'm also considering how the NUX app's existing CC-based protocol would coexist with this new system.
+
+For coexistence, the firmware would need to detect whether a slot is still bound to its original stock function (like MOD) versus reassigned to a universal algorithm, and handle incoming CCs differently in each case—updating the parameter directly for backward-compatible slots, but ignoring or remapping the CC for reassigned ones. The cleanest approach is probably to treat universal slot mode as an opt-in state that overrides the stock CC behavior only for slots the user has explicitly reassigned.
+
+Now I'm hitting a real wrinkle though: the 128-byte preset layout isn't type-agnostic. Each node type has its parameters stored in fixed byte ranges mapped to specific CCs, so if a stock type like Chorus gets placed into a slot normally occupied by a different effect type (say the EFX position), its parameter bytes would conflict with whatever byte range that slot expects.
+
+Three options come to mind: reuse the existing preset bytes (confusing but workable), extend the record format to hold universal slot parameters separately (keeps backward compatibility intact), or extend the preset format itself beyond 128 bytes (breaks everything). The record-extension approach seems cleanest since it leaves the stock 128-byte layout untouched and mirrors how the NF config already handles FX A/B — I'd just need to extend that same protocol to cover all 11 slots.
+
+I'm sketching a storage structure for a universal chain config with a magic number, an algorithm index per slot, and 16 bytes of parameters per slot, fitting neatly into the existing record extension area. But solving the storage and protocol side doesn't fix the bigger issue — the RAM cost of running multiple Engine instances is still the real blocker.
+
+So I'm reconsidering the problem itself. Rather than asking whether any DaisySP Engine can run in any slot, the real question is about the dispatch architecture: 11 slots times roughly 16 KB each adds up to far more than available RAM, pushing toward SDRAM as the only realistic option. There are really three different ways to interpret "any algorithm in any slot" — starting with just reusing stock algorithms across slots, which runs into trouble because each stock callback hardcodes which parameter bytes it reads, so running a MOD-block algorithm as an EFX slot would read the wrong parameter range and produce garbage unless the callback is parameterized to know which preset bytes belong to it.
+
+Since those stock callbacks live as fixed ROM code, I'd need wrapper functions in BANKCODE that forward to the original addresses while supplying correct parameter pointers, but duplicating something like Chorus this way runs into a deeper problem: the original callback keeps its internal state (delay line, oscillator phase) at a fixed RAM address, so two simultaneous instances can't safely share it.
+
+The second interpretation extends the existing FX Engine (already used for FX A/B) to more slots, but each instance costs 16 KB of SRAM, which doesn't scale. The third option is to build a "light" Engine with a much smaller buffer for effects that don't need large delay lines — phaser, auto-wah, tremolo — which would let duplication fit within SRAM constraints.
+
+So I'm settling into a tiered answer: what's possible today without firmware changes (two different algorithms on FX A/B, limited to 7 modes), a medium-effort near-term option (extending to FX C/D/E with 3 more Engine instances needing 48 KB of SRAM, likely requiring SDRAM or new memory regions, plus new SysEx commands), and a high-risk long-term option (a full 11-slot universal system requiring complete protocol redesign). I'm now breaking down the Engine struct's memory footprint, starting with the size of its delay buffers.
+
+With the two existing instances already consuming roughly 33 KB of BSS and only 644 bytes of SRAM free, adding even one more Engine instance is impossible without SDRAM, which confirms SDRAM is the only viable path for scaling beyond the current two. Now I want to walk through the current per-node dispatch mechanism in active_chain.cpp, where FX A/B route through the fx_graph_process call while other node IDs look up callback function pointers from a fixed memory address table.
+
+This confirms it's a lookup table approach: node IDs 0-10 map to fixed function pointers stored at a specific SRAM address, with each entry 12 bytes wide, and the ordered list of active nodes comes from the Plan struct built by compile(). I note that the actual algorithm choice (like Chorus vs Flanger) happens inside the callback itself by switching on a header byte, not by the dispatch table — so node 6 always routes to the mod-DSP function which then decides internally. The crucial insight is that since this table lives in writable SRAM and V5 already overrides one entry (node 4 to the cut EQ), we could potentially override additional entries the same way.
+
+Now I'm thinking through whether a universal slot dispatcher is actually feasible. The dispatch layer itself seems close to universal already — the table is RAM-based and overridable, and compile() already iterates through all nine reorderable node slots in any order. But there are real constraints: each stock callback's internal state lives at a fixed stock RAM address, so two instances of the same algorithm in different slots would collide and share state. Parameter reads are also hardcoded to specific byte offsets rather than being slot-relative, and allocating fresh state for new algorithms is expensive given how little free SRAM remains.
+
+I'm sketching how the FX A/B mechanism already handles two of these problems for just two slots, at the cost of 32 KB SRAM for duplicate engine instances, then designing a SysEx protocol extension for setting per-slot algorithm IDs and parameters, encoding operation type, slot index, algorithm ID, and parameter bytes with a checksum. I'm also considering an alternative encoding that packs category and algorithm info into existing CC value bits instead of adding a new SysEx payload.
+
+I'm leaning toward recommending a brand-new SysEx letter for universal chain control rather than overloading the CC range, since the existing 7-bit value space and bypass-bit convention are too constrained. Then I'm walking through the memory layout of the Engine struct to tally up its SRAM footprint, noting that the dual delay buffers dominate at 16 KB, with allpass filters, feedback, phase/pitch tracking floats, and state counters adding smaller amounts on top.
+
+Running the numbers for duplicate effects: two Chorus instances already fit fine since FX A and FX B each get their own 16 KB engine, but a third Chorus instance would need another 16 KB that the remaining ~644 bytes of free SRAM simply can't provide without offloading to SDRAM. I'm now second-guessing my assumption about the stock Delay's buffer size, since using 16-bit integers instead of floats would change the SRAM math for a two-second stereo delay line.
+
+Similarly, two Vibrato, Phaser, Tremolo, or AutoWah instances already work via FX A/B, but three or more of any DaisySP effect, or two stock Delay or Reverb nodes, fail due to SRAM limits and state conflicts. If SDRAM is used instead, potentially unlimited instances could work, though latency remains uncertain, and I'm moving on to think about phone considerations next.
+
+Now I'm sketching the phone-side DSP library design: a static local catalog JSON storing algorithm metadata matches firmware/app versioning, an algorithm browser lets users preview effects without downloading, an assignment UI lets users tap a slot and pick an algorithm which sends NF-style SysEx, and parameter editing shows sliders for each algorithm's named parameters. The tricky part is that the current stock CC mapping uses global addresses by node type, which complicates how I'll map parameters cleanly.
+
+I'm weighing two solutions for parameter CC mapping mismatches: Solution A reuses existing stock param CC slots and just relabels them per algorithm (accepting unused params when counts differ), while Solution B abandons CCs entirely in favor of a new SysEx message that bundles algo_id and parameters together.
+
+Solution B seems cleaner as it avoids ambiguity, and since each slot already uses distinct preset bytes, duplicate algorithms in different slots don't actually conflict on CCs for stock algorithms. The DaisySP FX A/B approach already sidesteps this by sending parameters through NF SysEx with a slot index instead of CCs.
+
+For NUX app coexistence, I'm thinking through how legacy CC writes (like CC 6 for slot 6's algorithm selection, or CC 47-52 for MOD params) interact with our new SysEx protocol — if slot 6 holds a DaisySP algorithm, the firmware would just preserve the vestigial `p[6]` byte without using it for DSP, while the actual algorithm ID comes from the extended record instead.
+
+This creates a risk of confusing state in the NUX app since it believes stock params are in effect when they aren't, so my backward compatibility plan is to make universal assignment per-preset via magic bytes in the record extension, defaulting to pure stock behavior whenever no universal assignment is present — which naturally covers all presets saved through the legacy app.
+
+This mirrors exactly how NAM and FX A/B already coexist invisibly with the NUX app via the record extension, so there's no direct conflict since both apps read the same 128-byte preset while our metadata lives separately. For effort estimation, I'm breaking down the firmware work: extending node ID validation in the chain compiler (1-2 days, low risk), building a per-slot algorithm dispatch table mapping algo IDs to function pointers (2-3 days, medium risk), and figuring out engine instance allocation through either SDRAM initialization or shrinking the Engine buffer.
+
+The allocation sizing issue is the big wildcard here—high risk, could take 1-4 weeks, and it's the critical blocker for shipping. The rest of the firmware tasks are more straightforward: a new SysEx handler for universal chains, per-slot parameter storage, extending valid_effects(), and updating the mute-mask logic, each taking 1-2 days at low risk.
+
+Overall firmware effort lands at medium-high, with the SRAM/SDRAM question as the deciding factor on feasibility. Protocol-wise I need a new SysEx command for universal slot assignment and extended NF/NS save formats, each a few days of combined firmware and app work. On the app side, there's a decent chunk of UI work—a DSP library screen, slot assignment interface, per-slot parameter editor, backward compatibility handling, plus catalog content authoring—totaling several weeks. If the SDRAM problem gets resolved, I'm looking at a 2-3 month timeline to ship; if not, we're stuck with only 3-4 slots instead of the full 11, which changes the whole value proposition.
+
+Weighing the risks: SRAM/SDRAM is the fundamental blocker, stock algorithm duplication is risky because the fixed-state callbacks need careful isolation or a rewrite to DaisySP equivalents, while protocol correctness and NUX app coexistence are both low-risk since there are good existing patterns to follow.
+
+Now I'm turning to the critical feedback section—my honest take is that removing the type binding so any of 11 slots can run any algorithm isn't actually a good intermediate step as stated. The real constraint isn't the 11-slot limit, it's SRAM: the 9 reorderable stock slots have state fixed in stock SRAM, so any universal approach needs new storage. I'm also noting that duplicate effects already partially work today—FX A and FX B support running the same DaisySP effect twice at independent positions—which is essentially a preview of the fuller vision.
+
+Stock algorithms can't be trivially duplicated since things like the CE-1 chorus have state tied to a fixed SRAM address, so two instances would collide unless ported to DaisySP or given separate state blocks, which just reopens the SRAM problem. I'm weighing two simpler paths: Option X extends FX A/B into four SDRAM-backed DaisySP slots so any of four positions can run any of the seven-plus algorithms, enabling duplicate effects like two Chorus instances at different points in the chain; Option Y instead keeps the nine stock slots as-is, leans on the fact that reordering already works today, and just improves the UI to make that reordering clearer, while accepting that running two of the same stock type remains a limitation.
+
+For most users "any effect anywhere" really just means flexible ordering, which already works, so a full Option Z rewrite of all nine stock algorithms into DaisySP with per-instance SDRAM state would be a much bigger V6-scale undertaking spanning months or quarters. I'm also flagging failure modes: CPU budget is tight since the fault latch trips at 150 µs per 8-sample block and NAM alone eats 50-60 µs, so stacking expensive algorithms like pitch shift across many universal slots isn't feasible; chain changes need to correctly trigger the 200 ms mute window to avoid clicks; and preset persistence is tricky since universal config lives in a record extension that stock EEPROM-loaded presets won't have.
+
+I'm weighing the universal-slot approach against waiting for a truly dynamic chain system - the standalone firmware vision with compile-time chain generation and proper SDRAM management would solve this cleanly but takes months, whereas the intermediate universal-slot approach is roughly 60% of that effort for only about 30% of the benefit, since SRAM constraints still prevent running eleven fully independent effects simultaneously.
+
+My recommendation is to leave the stock slot type bindings alone for now given the SRAM wall and algorithm state collision risks, but extend FX A/B into four freely assignable DaisySP universal slots, build the phone-side DSP library UI around those four slots, and treat SDRAM access as the real prerequisite if the eleven-slot goal is non-negotiable - without it you're capped at four slots, but with SDRAM unlocked eleven becomes achievable, and the whole extension stays transparent to the NUX app just like FX A/B does today.
+
+[L11 ASSISTANT]
+I've read all five key files in depth. Here is the full technical analysis.
+
+---
+
+# Technical Feasibility Analysis: Universal Slot Dispatch + Phone-Side DSP Library
+
+## 1 — Current Per-Node Dispatch Mechanism
+
+**Short answer: option (a), a RAM callback table, with one writable-pointer override already in V5.**
+
+### How the chain is walked
+
+The V5 dispatcher lives in BANKCODE as `mpp_active_dispatch()` (`active_chain.cpp`):
+
+```80:90:mighty-tone/firmware/v5/src/target/link/active_chain.cpp
+  for(unsigned n=0;n<plan.count;++n){
+   const unsigned id=plan.nodes[n];
+   if(fading){
+    mpp_graph_fades(audio[at][0],audio[at][1],gain,plan.fade_steps[n]-fades);fades=plan.fade_steps[n];
+   }
+   if(id>=11){mpp_fx_graph_process(id-11,audio[at][0],audio[at][1]);++mpp_graph_stats[3];}
+   else{
+    auto callback=(void(*)(const float*,const float*,float*,float*))(uintptr_t)word(0x20000520+id*12);
+    if(id==4)callback=mpp_cut_eq_process;
+    callback(audio[at][0],audio[at][1],audio[at^1][0],audio[at^1][1]);
+```
+
+The `Plan` (produced by `compile()` in `active_chain.hpp`) is an ordered list of active **node IDs**. For each node ID, the dispatcher does:
+1. `word(0x20000520 + id × 12)` — reads a 4-byte function pointer from a **12-byte-stride table in SRAM**.
+2. If `id == 4`, it overrides that pointer with `mpp_cut_eq_process` — **V5 already replaces one callback slot at runtime**.
+3. If `id ≥ 11`, the FX A/B path is taken (`mpp_fx_graph_process`).
+
+### What actually selects the algorithm
+
+The **callback decides which algorithm runs**, not the dispatcher. For node 6 (MOD), the callback at `0xe017` internally switches on `p[6] & 0x3f` to pick CE-1 Chorus vs Flanger vs Phase 90, etc. So:
+
+- Node ID → fixed callback (table lookup)
+- Callback + head byte `p[node]` → specific algorithm within that effect category
+
+### CC 6 = 0 (Chorus in MOD slot): full trace
+
+1. CC 6 = 0 arrives → `0xcc78` latches it → `0xf216` applies → writes `p[6] = 0`.
+2. At the next audio block, `active_chain.cpp::compile()` checks `p[6] & 0x40` (bypass bit); since bit 6 is clear, node 6 is included in the Plan.
+3. `mpp_active_dispatch()` looks up `word(0x20000520 + 6×12)` → callback = `0xe017` (stock MOD DSP).
+4. That callback reads `p[6] & 0x3f = 0` and executes… nothing useful — `0` is a "no algorithm" index. Valid MOD types are 1–13. So CC 6 = 0 would actually bypass or mute node 6 internally (confirmed by the `mpp_fast_dispatch` bypass logic: `cmp r0, #0 / beq 3f` = jump to bypass path when type byte = 0).
+
+The working example is CC 6 = 1 → CE-1 Chorus.
+
+---
+
+## 2 — Universal Slot Dispatcher: Feasibility
+
+**The dispatch layer: Yes, feasible. The state/parameter layer: hard, with one large blocker.**
+
+### The table is already writable
+
+`0x20000520` is in DTCM/SRAM (`0x2XXXXXXX`). V5 writes over one entry at runtime (`id == 4` → `mpp_cut_eq_process`). We can write over any of the 11 entries the same way.
+
+V5 also replaces the AMP callback via a patch at `0x5460` → `mpp_amp_process`. The pattern of "replace a stock callback with a custom one" is already the core V5 firmware-modding primitive.
+
+### What "universal" actually requires (the three hard problems)
+
+**Problem A — State collision.** Stock callbacks (MOD at `0xe017`, DLY at `0xe3d7`, RVB at `0xe63f`) have state at **fixed stock SRAM addresses**. Two Chorus instances both calling `0xe017` would write to the same state → aliased oscillator phase, shared delay ring → they'd sound like one effect, or worse, corrupt each other's output. You can't duplicate a stock algorithm without duplicating its state, and the state addresses are not parameterizable from outside.
+
+**Problem B — Parameter byte binding.** Every stock callback reads from hardcoded offsets into the 128-byte preset. MOD always reads from `p[54..59]`. If Chorus moves to the EFX slot, it still reads `p[54..59]`, not `p[20..25]`. This is a silent wrong-params bug if you reassign by node ID alone. You would need wrapper functions in BANKCODE that forward to the stock callbacks but supply the correct parameter pointer — OR replace the stock callbacks with fully-owned DaisySP implementations.
+
+**Problem C — SRAM.** See §3 below. The DaisySP `mpp::fx::Engine` is ~16 KB/instance. Only 644 B of SRAM is free.
+
+### The FX A/B mechanism already solves all three problems — for 2 slots
+
+```10:11:mighty-tone/firmware/v5/src/target/link/fx_runtime.cpp
+mpp::fx::Engine engines[2];uint8_t settings[2][32];volatile unsigned selected;
+```
+
+Each slot has an **independent Engine instance** (independent delay ring, independent state) and **independent settings bytes** (not from `p[…]` at hardcoded offsets, but from `settings[slot]` controlled via NF SysEx). Parameters are addressed by slot index, not by node position. Duplicate Chorus in both slots is already valid today — just set both `c[0]` (mode) to 3.
+
+The path to universal dispatch is therefore: **generalize FX A/B from 2 slots to N slots**.
+
+### CC/SysEx protocol options
+
+**Option 1 (cleanest): New SysEx letter `'U'` under the existing `'N'` family.**
+
+```
+Request:  F0 43 58 70 04 02 'N' 'U' pack7(payload) F7
+Payload: {
+  op:      u8,    // 0=get, 1=set, 2=get-saved(for slot)
+  slot:    u8,    // 0..10 (chain position)
+  nonce:   u16,   // nonzero
+  algo_id: u8,    // 0=use stock, 1=Pitch, 2=AutoWah, 3=Chorus, … N
+  params:  u8[16], // per-algorithm parameter bytes
+  model_crc: u32, // from NP page 5
+  crc32:   u32
+}
+```
+
+Stored in record extension (like `FX13` today) as `UC11` magic at offset ~7844+.
+
+**Option 2 (hackier): Re-encode CC 0–10 with upper bits.**
+
+`CC k = (category<<5) | algo_local_index`, where `0x40` bypass bit convention must be preserved. Messy; don't do this.
+
+**Option 3 (stock-compatible fallback):** Keep CCs 0–10 exactly as stock for type selection, but add SysEx for the OVERRIDE mode. When no `'NU'` override is active for a slot, the stock CC behavior is fully intact (NUX app works). When `'NU'` assigns a DaisySP algorithm to a slot, that slot's stock CC is acknowledged for `p[k]` writes but ignored by the DSP.
+
+Option 3 is the right architectural choice. It enables backward compat (see §5).
+
+---
+
+## 3 — Duplicate Effects: SRAM Analysis
+
+### Engine struct size
+
+```13:28:mighty-tone/firmware/v5/src/target/link/fx_blocks.hpp
+struct Engine {
+#ifdef MPP_DAISY_WAH
+ mighty_wah::State wah;
+#endif
+ float delay[2][delay_size], allpass[2][4], feedback[2];
+...
+ float phase, pitch_phase, envelope, wet, ratio;
+ float pitch_window,target_window,yin_sum,yin_previous,yin_before;unsigned yin_lag;
+ unsigned write, filled, previous_mode, previous_position, previous_enabled;
+```
+
+With `delay_size = 2048`:
+
+| Field | Size |
+|---|---|
+| `delay[2][2048]` (stereo ring, 42.7 ms @ 48 kHz) | **16,384 bytes** |
+| `allpass[2][4]`, `feedback[2]` | 40 bytes |
+| Scalar state (phase, pitch, YIN, etc.) | ~104 bytes |
+| **Total per Engine** | **≈ 16,528 bytes (~16 KB)** |
+
+### Current SRAM allocation for FX
+
+Two `Engine` instances in BANKCODE BSS: `engines[2]` = **~33 KB already committed**.
+
+Remaining free SRAM per SPACE-PLATFORM-REFERENCE.md §6: **~644 bytes**.
+
+### Duplicate Chorus (DaisySP mode 3)
+
+**Already works today.** Set FX A mode=3, FX B mode=3, different positions. `engines[0]` and `engines[1]` are completely independent structs with separate delay rings and separate oscillator phase. No shared state. This is the proof-of-concept for the whole vision.
+
+**A third Chorus instance** would need another 16 KB → requires SDRAM or a resizing of the delay buffer.
+
+### Duplicate Delay (stock DLY node 7)
+
+The stock DLY callback at `0xe3d7` has its delay state at a fixed stock SRAM address. A second independent instance is impossible without duplicating that state. Even the PHYSICAL size is prohibitive: a full Tape Echo / Digital Delay at 2-second max:
+
+```
+48,000 samples/s × 2 s × 2 channels × 4 bytes (float) = 768 KB per instance
+```
+
+The stock likely uses int16 and a shorter max, but even at 300 ms:
+
+```
+48,000 × 0.3 × 2 × 2 = 57.6 KB per instance
+```
+
+**Two stock Delay instances: impossible in existing SRAM.** The DaisySP Engine's "delay" mode (mode 4 = short flanger-style delay, max ~183 samples ≈ 3.8 ms) is not a musical delay replacement; it's a modulation-range delay.
+
+### SRAM summary table
+
+| Scenario | SRAM needed | Available | Feasible? |
+|---|---|---|---|
+| Two Chorus (FX A + FX B, today) | ~33 KB | allocated | ✅ Already works |
+| Three Chorus (FX C) | +16 KB | 644 B | ❌ Needs SDRAM |
+| Any 3+ DaisySP instances | +16 KB each | 644 B | ❌ Needs SDRAM |
+| Two stock Delay (DLY node × 2) | +57–768 KB | 644 B | ❌ Impossible |
+| 11 universal DaisySP slots | 11 × 16 KB = ~176 KB | 644 B | ❌ Needs SDRAM |
+| 11 slots via SDRAM (`0x80000000`) | 176 KB | SDRAM (unverified) | ⚠️ Depends on U12 |
+
+**SDRAM is the prerequisite gate for 11 universal slots.** Per the reference, the chip has a SEMC at `0x80000000` and a boot-time SDRAM presence test at `0x5956`. This needs a hardware validation session — it's listed as Unknown U12.
+
+---
+
+## 4 — Phone-Side DSP Library: Design Analysis
+
+### What works cleanly
+
+**Catalog JSON on the phone** — absolutely correct design. The algorithms are compiled into the firmware binary. The catalog is a static data file version-locked to the firmware version:
+
+```json
+{
+  "firmware_version": "SPCNAM01-V5-r21",
+  "algorithms": [
+    {
+      "id": 1, "name": "Pitch Shift", "category": "Pitch",
+      "params": [
+        {"name": "Mix", "index": 0, "range": [0,100], "default": 100},
+        {"name": "Semitones", "index": 3, "range": [0,24], "default": 12},
+        ...
+      ]
+    },
+    {"id": 3, "name": "Chorus", "category": "Modulation", ...},
+    ...
+  ]
+}
+```
+
+The app ships a JSON for each supported firmware variant. No server download needed.
+
+**Slot assignment UX:** Tap slot → picker showing effect categories → tap effect → app sends `'NU'` SysEx. Standard modal/sheet pattern.
+
+**Preview:** Description + parameter list visible before assignment. No audio preview possible (the firmware has no "preview mode").
+
+### What's tricky: the per-slot parameter CC problem
+
+**This is the core challenge.** The existing stock CC map is globally addressed by effect category, NOT by chain position:
+
+```
+CC 47-52  → MOD P1-P6 → always p[54..59]
+CC 17-22  → EFX P1-P6 → always p[20..25]
+```
+
+If Chorus is in BOTH slot 2 (EFX position) and slot 6 (MOD position):
+- CC 47-52 controls Chorus in slot 6 (through the MOD bytes)
+- CC 17-22 controls Chorus in slot 2 (through the EFX bytes)
+- **No CC conflict for STOCK algorithms at different node positions** — the bytes are different
+
+But for a THIRD Chorus at some other node position (say, node 1 / CMP):
+- CC 13-16 → CMP params → `p[15..18]` — only 4 params, but Chorus needs 6
+- **Param count mismatch**
+
+And for two Chorus instances using the DaisySP `Engine` path:
+- The `'NF'` SysEx specifies which ENGINE (A or B) with the slot index in the payload
+- NO CC is used; parameters go entirely through SysEx
+- **No CC conflict at all for DaisySP slots**
+
+**Recommendation:** For universal DaisySP slots, do not use CCs for parameter control. Use `'NU'` SysEx with slot index + param array, mirroring the NF pattern. The app sends a single SysEx to update any parameter of any slot. This eliminates the CC addressing problem entirely.
+
+### Is there a per-slot parameter CC offset mechanism already?
+
+**No.** The stock protocol has no such mechanism. The CC map is a flat address space. The only per-instance parameterization is the `'NF'` SysEx (for FX A/B) which uses slot index in the message body. This is exactly the pattern to extend.
+
+---
+
+## 5 — NUX App Coexistence
+
+**Short answer: Maintainable and transparent, using the same model as NAM and FX A/B.**
+
+### How coexistence already works for NAM and FX A/B
+
+The NUX app has no knowledge of:
+- NAM (it sees node 3 as a stock amp with p[3] bits; it ignores the NAM marker at p[125-127])
+- FX A/B (the NF config is in the record extension; NUX app never reads or writes it)
+
+When the NUX app edits a preset, it modifies the 128 preset bytes. The V5 firmware applies those bytes through the standard CC path, then stores them. The extended data (NAM model, FX A/B config) lives in the record extension and is untouched by the NUX app.
+
+### For universal slots
+
+Same model:
+- Universal slot assignments stored in `UC11` record extension (at ~@7844, beyond the existing `FX13` at @7808)
+- NUX app CC 0-10 still write `p[k]` as normal
+- When a slot has a universal assignment: firmware uses the DaisySP algorithm + its extension params; ignores `p[k]` for DSP decisions
+- When no universal assignment: behavior is 100% stock
+
+**Scenario: NUX app sends CC 6 = 0 (Chorus type) for MOD slot**
+- `p[6]` is updated to 0 (stock path unchanged)
+- If slot 6 has a universal DaisySP assignment: our firmware uses the DaisySP algo; CC 6 is acknowledged (for round-trip) but not DSP-applied
+- If slot 6 has no universal assignment: stock MOD runs (backward compatible)
+
+**Scenario: NUX app saves a preset**
+- If using `0x75 0x30 slot` (EEPROM save): saves 128 bytes only → record extension (universal config) is NOT overwritten — same behavior as NAM marker
+- If using NS op2 from our app: saves the full record including universal config
+
+**Switching back to NUX app:**
+- Our app can send a "clear universal assignments" SysEx (or just preset-recall a stock preset)
+- Or: on a PC from the amp buttons (stock path), the V5 record is recalled. If that record has no `UC11` magic, all slots revert to stock behavior
+
+**Breaking change risk: Low.** The pattern is proven by NAM + FX A/B coexistence in production today.
+
+---
+
+## 6 — Effort Estimate
+
+### Firmware changes
+
+| Change | Complexity | Risk | Est. |
+|---|---|---|---|
+| Extend `compile()` to accept node IDs 13–21 (extra DaisySP slots) | Low | Low | 1 day |
+| Universal dispatch in `mpp_active_dispatch()`: table of algo_id→fn-ptr for extended IDs | Low | Low | 2 days |
+| New SysEx handler `'N''U'` (Universal Chain), mirroring NF | Low | Low | 2 days |
+| `UC11` record extension storage (read/write in record @7844) | Low | Low | 2 days |
+| `valid_effects()` extension to validate universal assignments | Low | Low | 1 day |
+| Mute-mask update: add universal slot bytes to `listening.cpp` change mask | Low | Low | 1 day |
+| **SDRAM access for Engine state** (init SEMC, map `0x80000000`, cache policy) | Very High | High | 3–8 weeks |
+| Expand Engine pool to N instances using SDRAM | Medium | Medium (after SDRAM) | 1 week |
+| **OR**: reduce delay buffer for non-delay effects (smaller "light Engine") | Medium | Medium | 2 weeks |
+| Mute transition handling on slot reassignment | Low | Low | 2 days |
+
+### Protocol changes
+
+| Change | Complexity | Est. |
+|---|---|---|
+| `'N''U'` SysEx definition + firmware handler | Low | see above |
+| Extend NS save to include `UC11` block | Low | 1 day |
+| New NP page reporting available algo count | Trivial | 0.5 day |
+| App-side Dart implementation of `'NU'` messages | Low | 2 days |
+
+### App changes
+
+| Change | Complexity | Est. |
+|---|---|---|
+| DSP catalog JSON authoring (names, params, ranges) | Low (content) | 1 week |
+| DSP library screen (browse by category, search) | Medium | 1–2 weeks |
+| Slot assignment UI (tap slot → picker) | Medium | 1 week |
+| Per-slot parameter editor (dynamic sliders based on algo) | Medium | 1–2 weeks |
+| Backward compat / "clear universal" flow | Low | 3 days |
+
+### Timeline and risk summary
+
+| Phase | Deliverable | Timeline | Risk |
+|---|---|---|---|
+| **P1** (no SDRAM needed) | Extend FX A/B → FX A/B/C/D (4 DaisySP slots, existing SRAM only partially allows it) | ⚠️ SRAM problem hits at 3rd instance | — |
+| **P2** | Validate SDRAM access; allocate Engine pool there | 4–10 weeks | **High** |
+| **P3** | Full 11-slot universal dispatch + phone-side library | 6–10 weeks after P2 | Medium |
+| **Total** | 11-slot universal, phone library, NUX coexistence | **3–6 months** | Medium–High |
+
+---
+
+## 7 — Critical Feedback and Recommendation
+
+### Is this a good intermediate step?
+
+**Partially, but as stated it conflates two different problems.** Be precise about which problem you're solving:
+
+**Problem A** — "Effects can be in any ORDER": Already solved. The 9 reorderable stock nodes can be placed in any chain order via CC 0x0D + SysEx. The active chain compiler in V5 already handles arbitrary permutations. If your users want "EQ before NAM before Delay," that works today.
+
+**Problem B** — "Effects can be DUPLICATED (two Chorus)": Partially solved for DaisySP effects. FX A and FX B already support this for 7 DaisySP modes. For stock effects (the 13 MOD types, 5 delay types, etc.), duplication is blocked by shared state in fixed SRAM addresses.
+
+**Problem C** — "Stock slot types are removed (WAH slot can run Chorus)": The hardest problem. Requires (1) state isolation, (2) parameter re-mapping, (3) SRAM for new instances. This is what "type-binding removal" means and it's the most work.
+
+The intermediate goal as described is **Problem B + C combined**, which requires SDRAM and is a 3–6 month project.
+
+### Simpler approaches
+
+**Option X (best near-term, no SRAM blocker):**
+Extend FX A/B to FX A/B/C/D (4 DaisySP slots). The 3rd and 4th instances need ~32 KB more SRAM. If ~32 KB can be found by reclaiming retired stock code regions (the reference mentions `0x1f360–0x206e2` is "full" for `.text`, but retired-model data regions at `0x303adxxx` total ~217 KB of flash, not RAM), you get 4 freely assignable DaisySP effects from a 10–15 algorithm library. This delivers ~70% of the "any effect anywhere" experience with ~20% of the work and low risk.
+
+**Option Y (zero firmware change, just better UX):**
+The 9 reorderable nodes can already go in any order. What most users experience as "limitation" is actually the UI hiding this. A UI that makes reordering explicit (drag-and-drop chain, bypass per slot) captures most of the practical value. Build this first to validate demand before investing in the deep firmware work.
+
+**Option Z (the right long-term path):**
+Port all stock algorithms to owned DaisySP equivalents in BANKCODE, allocate all Engine state in SDRAM, generalize to 9+ owned slots. This is effectively the standalone firmware concept from `firmware-architecture.json`. It's 6–12 months but architecturally correct.
+
+### Edge cases and failure modes
+
+1. **CPU budget is a hard ceiling.** NAM alone uses 50–60 of the 150-tick budget. Each DaisySP effect costs ~5 (Tremolo/AutoWah) to ~25 (Pitch Shift) ticks. 11 universal slots all running Pitch Shift = ~275 ticks → fault latch fires → amp goes silent. The app must enforce a "CPU budget" check before assignment, using NP page 8 (worst `timer_max`) as feedback.
+
+2. **Preset round-trip is fragile.** The `valid_effects()` gate (`preset_bank.cpp`) rejects saves with unsupported EFX/MOD types. Universal assignments stored in the extension bypass this gate but need their own validation. A firmware downgrade (back to stock V5) would silently drop the `UC11` extension on next recall.
+
+3. **BLE rate.** Each `'NU'` SysEx for slot parameter updates (est. ~30–50 bytes packed) sends fine. But if the app broadcasts parameter changes for all 11 slots on preset load, that's 11 × 50 = 550 bytes → within the 3.1 kB/s BLE rate but requires a brief serialized sequence, not simultaneous.
+
+4. **Mute on slot reassignment.** The `mpp_listen_warm = 1200` (200 ms mute) triggers on FX A/B changes. Universal slot reassignments must trigger the same mute fence to avoid audio glitches during algorithm handover.
+
+5. **Boot-state restoration.** On recall (`NS op3` or PC), the firmware reloads the preset from the record. The `UC11` extension bytes must be re-applied to the universal slot state at that point—same as FX A/B restoration today (`fx_blocks.hpp` via `mpp_fx_set()`).
+
+### Direct recommendation
+
+> **Don't try to remove type-binding from all 11 slots yet. SRAM is the physical wall.**
+
+Concretely, the recommended path:
+
+1. **Now**: Ship the FX A/B UI properly (slot picker, algorithm library for 7 modes, parameter editor, duplicate-effect support). Users get Chorus+Chorus, Chorus+AutoWah, etc. This is the proof-of-concept for the full vision and has zero firmware risk.
+
+2. **Next sprint**: Validate SDRAM access. This one measurement session (send SEMC init sequence, allocate 64 KB at `0x80000000`, verify read-back, measure cache-miss impact on audio timing via NP page 8) either unlocks the whole roadmap or tells you to find another SRAM source.
+
+3. **If SDRAM works**: Extend the Engine pool to 4–6 instances in SDRAM, generalize the FX dispatch to `FX A through FX F`, ship the DSP library screen in the app. This delivers "6 universal DaisySP slots at any chain positions" — which is the meaningful part of the goal.
+
+4. **If SDRAM doesn't work** (latency causes timing faults): Reconsider whether a "light Engine" with a 256-sample buffer (1 KB/instance instead of 16 KB) covers enough use cases (Chorus, Phaser, AutoWah, Tremolo, Vibrato all work at 256 samples; Pitch Shift needs 1536). A 256-sample Engine pool of 6 instances = 6 KB total → fits in remaining SRAM with margin.
+
+5. **NUX app coexistence**: Free. The `UC11` record extension model is exactly the same as `FX13` and the NAM marker — zero NUX app impact, proven pattern.
+
+**The honest summary:** The CC dispatch mechanism is a RAM table that's already overridable. The chain compiler already walks node IDs in arbitrary order. The architecture supports universal dispatch. The blocker is not the dispatch layer — it's that each DaisySP algorithm instance costs ~16 KB of state, and there are ~644 bytes of SRAM left. SDRAM validation is the single most important risk-reduction action before committing to the 11-slot approach.
+
+I've read all the required files and have a thorough understanding. Let me now write the comprehensive technical feasibility analysis.
+
+[L11 ASSISTANT FINAL_SUMMARY]
+Completed a detailed feasibility analysis across all 7 requested areas. Key findings:
+
+- **Dispatch mechanism**: It's a RAM callback table at `0x20000520` (12-byte entries, one per node ID). V5 already overrides one entry at runtime (node 4 → cut EQ). The structure is already "overridable" — the dispatch layer itself is not the blocker.
+- **Universal dispatcher**: Feasible structurally, but blocked by three problems: stock algorithm state lives at fixed SRAM addresses (can't duplicate), parameter bytes are hardcoded per node type (not slot), and each DaisySP Engine instance costs ~16 KB of SRAM with only ~644 B free.
+- **Duplicate effects**: Two Chorus already works TODAY via FX A + FX B (independent 16 KB Engine structs). A third instance needs SDRAM. Two stock Delay instances are impossible (shared fixed state + 57–768 KB per instance).
+- **Phone-side library**: The catalog-JSON + SysEx-assignment design is clean and feasible. The parameter CC problem is solved by using SysEx (slot index in message body) instead of CCs, exactly like the existing NF protocol for FX A/B.
+- **NUX coexistence**: Transparent — same model as NAM and FX A/B. Universal config goes in the record extension; NUX app never sees it.
+- **Effort**: 3–6 months if SDRAM works. The single most valuable near-term action is a hardware session to validate SDRAM access at `0x80000000` via the SEMC controller.
+- **Recommendation**: Don't remove type-binding from all 11 slots yet. Instead: (1) ship FX A/B UI with duplicate-effect support now (zero firmware risk), (2) validate SDRAM as the foundational step, (3) extend to 4–6 universal DaisySP slots once SDRAM is confirmed.
+
+[L12 ASSISTANT]
+The analysis across all 7 questions is above. The critical findings to act on first:
+
+**The dispatch layer is already the right shape.** `mpp_active_dispatch()` reads function pointers from a writable SRAM table (`0x20000520 + id×12`). V5 already overrides one entry. Generalizing to N universal slots requires extending this table — that part is straightforward.
+
+**SRAM is the actual wall.** Each `mpp::fx::Engine` instance is ~16 KB (dominated by the 16,384-byte `delay[2][2048]` stereo ring). With 644 B of free SRAM, you can't add even a third instance. Two Chorus already works today (FX A + FX B). Everything beyond that needs SDRAM.
+
+**The single most valuable next action** is not writing firmware — it's one hardware test session: initialize the SEMC controller, allocate 64 KB at `0x80000000`, verify read-back integrity, and play audio while measuring `NP page 8` (`timer_max` in µs ticks). If it passes under 150 ticks with NAM running, the entire 11-slot roadmap unlocks. If it pushes the timer over budget, you redesign around a "light Engine" with a 256-sample buffer (~1 KB each), which still supports Chorus/Phaser/Tremolo/AutoWah/Vibrato — just not Pitch Shift.

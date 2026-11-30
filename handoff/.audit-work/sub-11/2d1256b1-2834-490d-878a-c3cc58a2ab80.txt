@@ -1,0 +1,363 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 2d1256b1-2834-490d-878a-c3cc58a2ab80.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/2d1256b1-2834-490d-878a-c3cc58a2ab80.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Nov 21, 2026, 3:03 PM (UTC+5:30)</timestamp>
+<user_query>
+You are working on the Space Tones Flutter app at /Users/saket.gaikwad/Guitar/mighty-tone/.
+
+The user has given comprehensive UI/UX feedback comparing two design versions of the app. Your job is to compile this into a formal design specification document at:
+`/Users/saket.gaikwad/Guitar/mighty-tone/docs/DESIGN-SPEC-V1.md`
+
+First read these files for context:
+- /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md
+- /Users/saket.gaikwad/Guitar/mighty-tone/docs/NORTH-STAR-VISION.md
+- /Users/saket.gaikwad/Guitar/mighty-tone/docs/ref/DESIGN-TOKENS.md
+
+Then write the spec document based on ALL the feedback below. Structure it clearly by screen/section.
+
+---
+
+## FEEDBACK SUMMARY
+
+### GLOBAL / DESIGN LANGUAGE
+- Follow the OLD design's color tokens, spacing, UI element treatments, button styles — NOT the new design's simplified look
+- The new design feels like it lost the visual personality of the old one
+- Dark surfaces, the existing BossColors/BossTheme system is the right direction
+
+### AMP SCREEN — PATCH HEADER SECTION
+- Use collapsible module with collapsed and expanded states
+- Collapsed state: shows preset carousel (← name BANK A · SLOT N →), OUT and CPU meters flanking it, patch vol fader
+- Expanded state: adds actions row + bank strip
+- REMOVE the SINGLE/WHOLE BANK toggle — just use whole bank mode always
+- KEEP the actions row: Save, Mobile, Share QR, Load QR, Undo, Redo, More, Optimize
+- Patch name should be user-editable (tap to rename)
+- Patch state indicator below name: show 'STOCK', 'MODIFIED · UNSAVED', 'SAVED TO AMP', 'SAVED TO PHONE' — user must know if switching will lose changes
+- OUT meter (vertical LED bar) on left, CPU meter (vertical LED bar) on right, flanking the preset carousel — same layout as old design
+- Patch Volume fader in expanded state
+- Carousel navigation (left/right arrows) + bank strip (7 colored dots with names) for switching presets
+- Save to Amp: writes preset to amp firmware bank slot
+- Save to Phone: saves current state to phone-side library; when you switch presets or quit, the last state is preserved in phone library so you can reload it later
+- Level comparison feature: in expanded patch header, show each preset's last measured peak output level as a small bar. Add 'MATCH LEVELS' button that auto-adjusts all 7 patch volumes based on measured output to normalize them. This is feasible via BLE — app reads output from NP page 8 while user plays, then writes adjusted p[84] values. Very high priority feature.
+
+### AMP SCREEN — SIGNAL CHAIN SECTION
+- Use the OLD design's grid layout: blocks flow left-to-right then wrap to next row (NOT horizontal scroll)
+- Grid is typically 4 columns per row, 2 rows = 8 slots + 1 ADD block tile at the end
+- One block should always be selected by default (NAM block auto-selected)
+- Block editor panel opens below the chain when a block is selected
+- STEREO toggle: REMOVE — hardware is mono, this feature is not feasible
+- 'Optimize Chain' button in signal chain header: smart button that rearranges blocks to follow sound design principles (gate → comp → amp → cab → eq → mod → delay → reverb). On second press gives alternate valid configuration. Flag as V1 feature but can be rule-based logic.
+- CPU budget warning: when blocks added would exceed ~85% CPU, show visual warning on the offending block and prevent adding more
+- Chain starts EMPTY conceptually — but since firmware has fixed node slots, the UI shows active/inactive blocks rather than truly adding/removing. The 'empty' visual state (TAP TO ADD) for inactive nodes is the correct approach. Users add blocks which activate firmware nodes, remove blocks which bypass them.
+
+### AMP SCREEN — BLOCK CARDS (in signal chain grid)
+Create a THIRD hybrid design that combines:
+- FROM OLD DESIGN: icon in dark square background, short label below (GATE/COMP/NAM/CAB/DLY/RVB/EQ), LED dot for on/off state in top-right corner, blue highlight ring when selected
+- FROM NEW DESIGN: type badge tag (NAM / DSP / STOCK) somewhere on the card
+- NEW ADDITION: small category icon hinting at block type (amp = waveform shape, cab = speaker circle, reverb = concentric arcs, delay = clock, compressor = bar chart, gate = gate symbol)
+- On/off state: LED dot top-right (green = on, dim = off, red = bypassed)
+- Block name shown below icon (short abbreviation like old design: NAM, CAB, DLY, RVB)
+
+### AMP SCREEN — BLOCK EDITOR PANEL
+- Follow old design's block editor layout
+- Header: type badge (NAM / DSP / STOCK) + block name (e.g. 'Fishman Loudbox') + ON/OFF footswitch control (the chrome knob with LED dot from old design) in top right
+- Parameters: horizontal sliders with tick marks + numeric value box on right
+- Tap the numeric value box to type in a value directly
+- Each parameter has a ? info button — tapping shows tooltip explaining what this control does tonally and how it interacts with other settings (bake in descriptions for known NAM params: gain affects input saturation, bass/mid/treble are EQ curves applied pre-model, mix is wet/dry, output is post-model level)
+- Extra params section below sliders: mode selectors (CLEAN/CRUNCH/LEAD style segmented controls) and toggle controls for boolean params
+
+### LIBRARY SCREEN (NAM tab / block store)
+- Use segmented navigation at the top: NAM | DSP | STOCK | PATCHES
+- For NAM tab:
+  - Browse TONE3000 button at TOP (not buried at bottom)
+  - Device storage LCD display showing slots used + KB used (from old design — keep this)
+  - Blocks grouped by category: AMP HEADS / CABS / AMP+CAB combos
+  - Each block row: LED dot (green = on amp, dim = on phone only), name, size, format badge
+  - Status control: not just a badge — 'INSTALLED' pill is tappable to view details; 'OFFLOAD' is a destructive action button
+  - Better affordance: installed state = filled teal pill, offload = outlined destructive button
+  - Filter within tab: ON AMP / ON PHONE / ALL toggle — not separate sections
+  - Batch offload: long press to enter multi-select mode, then batch offload action
+- For DSP tab: same structure, grouped by: REVERB / DELAY / MODULATION / DYNAMICS / FILTER
+- For STOCK tab: list of stock NUX DSP effects built into firmware (always available, no install needed)
+- For PATCHES tab: same as patches screen — ACTIVE IN AMP / MOBILE LIBRARY toggle
+
+### PATCHES SCREEN
+- Becomes a tab within Library section (NAM/DSP/STOCK/PATCHES segmented nav)
+- Two views: ACTIVE IN AMP (7 slots from firmware) and MOBILE LIBRARY (phone-saved patches)
+- Each patch row: slot number, color swatch, name, signal chain summary (NAM · TWIN + HALL), chevron
+- Keep the QR code icon in row for share/load QR
+
+### DRUMS SCREEN
+- Use OLD design's layout — much better than new design
+- Reorder sections: LOOPER section at TOP, drum machine below it
+- Mode selector at top: DRUMS | METRONOME | LOOPER ONLY (3 modes, all independently controllable)
+- Metronome gets its own expanded section with settings (time signature, accent, visual pulse)
+- Tempo module: BPM display (7-segment LCD style) + VALUE knob + tap buttons (-5, -1, TAP, +1, +5)
+- Drum Machine section: pattern carousel (← ROCK BEAT 1 4/4 · STANDARD KIT →), tapping the label opens genre-categorized pattern picker list; volume/bass/mid/treble sliders
+- Looper section: waveform visualization, REC / PLAY+DUB / UNDO buttons, loop vol slider, transport controls
+- Feasibility note: software metronome through phone speaker is fully independent. Metronome through amp + looper simultaneously needs V2 BLE investigation.
+
+### SETTINGS SCREEN
+- Firmware module: clearly show CUSTOM FIRMWARE vs STOCK. For custom firmware show: firmware name (SPCNAM01), version (r17), what it enables ('NAM captures active · 7 slots · Software EQ'). For stock firmware show warning card.
+- Device module: CONNECTION (BLE · MIGHTY SPACE + teal dot), GUITAR INPUT (show if 1/4" cable detected vs wireless receiver — read from device if possible), BATTERY (bar graph like old design + percentage)
+- Audio module (keep from new design): Tuner, Speaker EQ, USB Routing, Delay Unit toggle
+- ADD: Global EQ module — the app should allow adjusting the software biquad EQ curves (the 10-section EQ we baked into firmware). Show as a simple graphic EQ with the 10 bands adjustable. This requires firmware support to accept EQ coefficient updates — flag as V2 firmware + app feature.
+- Tuner accessibility: add a persistent tuner button in the AMP screen header (small icon in status bar area) so it's always one tap away without going to Settings.
+- TONE3000 module (from new design): avatar, email, CONNECTED status, My Library count, Auto-sync toggle
+- App module: Appearance (DARK/LIGHT), Keep Screen On, MIDI Controllers, Version
+
+---
+
+## DOCUMENT STRUCTURE
+
+Write the spec as `DESIGN-SPEC-V1.md` with these sections:
+1. Design Language Principles (follow old design tokens/spacing/style)
+2. Navigation Structure (tab bar: AMP | LIBRARY | DRUMS | SETTINGS)
+3. AMP Screen spec (patch header, signal chain, block cards, block editor)
+4. Library Screen spec (segmented nav, NAM/DSP/STOCK/PATCHES tabs)
+5. Drums Screen spec
+6. Settings Screen spec
+7. Cross-screen components (tuner button, meters, state indicators)
+8. Feature flags (what's V1 / V2 / V3 / firmware-dependent)
+9. Technical constraints (stereo = NO, flexible chain = firmware-bound, level matching = feasible)
+
+Be specific and actionable. Reference actual Flutter widget names from the existing codebase where relevant. This document will be used by implementation agents to build the app.
+
+After writing the doc, return a brief summary of what was written and flag anything ambiguous that needs user clarification.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the context files to understand the existing codebase, design system, and vision before writing the specification document.
+
+[L3 ASSISTANT]
+Now let me also look at some of the existing Flutter code files to understand the current widget system and architecture before writing the spec.
+
+[L4 ASSISTANT]
+Let me read a few more key files to understand the current screen implementations before writing the spec.
+
+[L5 ASSISTANT]
+Now I have a thorough understanding of the codebase. Let me also quickly look at a few more key files before writing the spec.
+
+[L6 ASSISTANT]
+Now I have a thorough understanding of the codebase - the existing widgets, screens, theme system, and architecture. Now I can write a comprehensive, actionable DESIGN-SPEC-V1.md document that:
+
+1. Follows the existing BossColors/BossTheme system
+2. Specifies changes to each screen based on the feedback
+3. References Flutter widget names from the existing codebase
+4. Is structured clearly by screen/section
+5. Includes feature flags and technical constraints
+
+Let me write this spec now.
+
+[L7 ASSISTANT]
+Now I have all the context I need. Let me write the specification document.
+
+Now I have all the context I need to write a thorough and actionable DESIGN-SPEC-V1.md. Let me write it now.
+
+The document needs to:
+1. Design Language Principles (follow old design tokens/spacing/style)
+2. Navigation Structure (tab bar: AMP | LIBRARY | DRUMS | SETTINGS)
+3. AMP Screen spec (patch header, signal chain, block cards, block editor)
+4. Library Screen spec (segmented nav, NAM/DSP/STOCK/PATCHES tabs)
+5. Drums Screen spec
+6. Settings Screen spec
+7. Cross-screen components (tuner button, meters, state indicators)
+8. Feature flags distinguishing V1/V2/V3 and firmware-dependent capabilities
+9. Technical constraints to document, like no stereo support, the firmware-bound nature of flexible chain ordering, and the feasibility of level matching
+
+I'll now draft the full comprehensive spec covering all these areas.
+
+[L7 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/docs/DESIGN-SPEC-V1.md]
+# Space Tones — Design Specification V1
+
+**Status:** Authoritative UI/UX spec for V1 implementation.  
+**Source:** Compiled from user design feedback comparing the old and new app designs.  
+**Audience:** Implementation agents building the Flutter app at `mighty-tone/app/`.  
+**Last updated:** 2026-11-21
+
+---
+
+## How to Read This Document
+
+- **[V1]** = Must ship in first build.
+- **[V2]** = Planned but needs firmware or BLE work before it can ship.
+- **[V3]** = Long-term vision; don't block on it.
+- **[FW]** = Requires a custom firmware change; flag and skip for now.
+- **Widget references** point to files in `lib/widgets/` and `lib/features/`.
+- Color references use `BossColors.*` from `lib/core/theme/boss_theme.dart`.
+
+---
+
+## 1. Design Language Principles
+
+The old design has the right visual personality. The new design simplified it too much. **Follow the old design's color tokens, spacing, and UI element treatments throughout.**
+
+### 1.1 Color System — Use Only `BossColors`
+
+All colors must come from `BossColors` in `lib/core/theme/boss_theme.dart`. No hardcoded hex values anywhere in the codebase. Key tokens:
+
+| Role | Token | Hex |
+|---|---|---|
+| Scaffold background | — (ThemeData) | `#242A2F` |
+| Card/module surface | `BossColors.surface` | `#3A3D42` |
+| Recess/inset | `BossColors.recess` | `#1A1C1F` |
+| LED on (teal) | `BossColors.led` | `#04FDBF` |
+| LED off | `BossColors.ledOff` | `#2C2D33` |
+| LED red (warning) | `BossColors.ledRed` | `#E74C3C` |
+| Primary text | `BossColors.textPrimary` | `#FFFFFF` |
+| Dim text / labels | `BossColors.textDim` | `#5A5D62` |
+| Selection ring | `BossColors.glowBlue` | `#3388FF` |
+
+Block type colors are pre-defined in `BossColors.blockColors` (gate/comp/nam/cab/eq/mod/delay/reverb). Always use those; do not redefine them.
+
+### 1.2 Typography
+
+| Style | Font | Size | Weight | Letter Spacing |
+|---|---|---|---|---|
+| Screen label (kicker) | Archivo | 7–8 px | — | 1.6, UPPERCASE |
+| Module label | Archivo | 9 px | 600 | 1.4, UPPERCASE |
+| Body text | Archivo | 12 px | 400 | — |
+| Section title | Archivo | 17 px | 500 | 1.0 |
+| App wordmark | Archivo | 19 px | 600 | 2.4 |
+| Seven-segment / readouts | ShareTechMono | 12–18 px | — | 0.5 |
+| Block name inside chain card | Archivo | 6.5 px | — | 0.5–0.8 |
+
+Rule: **labels are always UPPERCASE with letterSpacing ≥ 1.4**. Use `TextStyle(fontSize: 9, fontWeight: FontWeight.w600, letterSpacing: 1.4)` as the baseline for module labels.
+
+### 1.3 Module / Card Surfaces
+
+Every grouping of controls is a `BossModule` widget — a rounded card with:
+- Enclosure gradient: top `BossColors.enclosureTop` → bottom `BossColors.enclosureBottom`
+- Border: `BossColors.enclosureBorder`
+- Inset shadow (the "drilled into metal" look)
+- `borderRadius: 22.0` (outer module), `14.0` (chain block recess)
+
+Do not build raw `Container` wrappers that mimic these; always use `BossModule`.
+
+### 1.4 Interactive Controls
+
+| Control | Widget |
+|---|---|
+| Fader | `BossFader` — horizontal slider, tick marks, numeric box on right |
+| Toggle (on/off) | `BossFootswitch` — chrome knob with LED dot |
+| Segmented selector | `BossSwitcher` — pill or box style |
+| Button | `BossActionButton` — boss-grey button with label + optional icon |
+| LED indicator | `BossLed` — 9 px default, `isBig` for 13 px, `isRed`, `pulse` animation |
+| LCD panel | `BossLcdPanel` — dark recessed panel for readouts |
+| Seven-segment display | `BossSevenSegment` — ShareTechMono digits |
+| Stomp pad | `BossStompPad` — large pressable rubber pad area |
+| Switcher (box style) | `BossSwitcher(isBoxStyle: true)` for tab-style navigation |
+
+### 1.5 Dark-only
+
+The app is **dark mode only**. `BossTheme.dark` is the only theme. No light mode variant.
+
+---
+
+## 2. Navigation Structure
+
+```
+Bottom Tab Bar: [ AMP ]  [ LIBRARY ]  [ DRUMS ]  [ SETTINGS ]
+```
+
+Four tabs. The current router has 5 tabs (includes a separate Patches tab). **Patches moves inside Library as a tab segment** — see §4.4. The fifth route slot can be reused or removed.
+
+Tab bar uses `BossColors.recess` background with teal highlight on active tab icon. Active icon uses `BossColors.led`; inactive uses `BossColors.textDim`.
+
+**Tab order:** AMP (index 0) → LIBRARY (index 1) → DRUMS (index 2) → SETTINGS (index 3).
+
+---
+
+## 3. AMP Screen
+
+File: `lib/features/amp/amp_screen.dart`
+
+The AMP screen is a scrollable `ListView` with three stacked modules:
+1. Patch Header (collapsible `BossModule`)
+2. Signal Chain (`BossModule` containing `ChainStrip`)
+3. Block Editor (`EffectEditor` — always visible below chain)
+
+There is also a **persistent tuner quick-access button** in the app bar — see §7.1.
+
+---
+
+### 3.1 App Bar
+
+The existing `_AmpAppBar` is largely correct. Add:
+- **Tuner icon button** (small, right of the BLE indicator) — see §7.1
+- Keep: `SPACE TONES` wordmark, BLE indicator dot, battery percentage
+
+---
+
+### 3.2 Patch Header Module
+
+**Widget:** `_PatchHeaderModule` (ConsumerStatefulWidget, existing)  
+**Collapsible:** Yes — `AnimatedCrossFade` between collapsed and expanded states.
+
+#### 3.2.1 Collapsed State (default)
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ [OUT meter]  ← BANK A · SLOT 1  Patch Name  →  [CPU meter]  │
+│              [color tile]  [name + meta]                     │
+└──────────────────────────────────────────────────────────────┘
+```
+
+Exactly as implemented: vertical OUT meter on left, preset carousel in center (color tile + name + left/right arrows + bank/slot meta), CPU meter on right. The expand/collapse button is a small circle in the top-right corner.
+
+**Remove the SINGLE/WHOLE BANK toggle** (`BossSwitcher` with `['Single', 'Whole Bank']`). Always use whole-bank mode. Delete `_bankModeIndex` state and the `BossSwitcher` widget from `_buildCollapsibleBody`.
+
+#### 3.2.2 Expanded State
+
+The expanded body adds these elements in order:
+
+1. **Patch state indicator** (§3.2.3)
+2. **Patch Volume fader** — `BossFader(label: 'Patch Vol', ...)` (already exists, keep)
+3. **Actions r
+
+[L9 ASSISTANT FINAL_SUMMARY]
+Wrote `mighty-tone/docs/DESIGN-SPEC-V1.md` (891 lines) covering all 9 required sections. Key highlights:
+
+- **Design Language**: Locks in `BossColors`/`BossTheme` — dark-only, enclosure gradients, existing 11 Boss widgets. No new color tokens.
+- **AMP Screen**: Collapsible patch header (remove SINGLE/WHOLE BANK), patch state indicator (STOCK / MODIFIED · UNSAVED / SAVED TO AMP / SAVED TO PHONE), tappable rename, two distinct Save actions, bank strip with per-slot peak level bars and MATCH LEVELS button (called out as high priority and confirmed BLE-feasible).
+- **Block Cards**: Hybrid design — icon in dark square + LED dot (old) + type badge NAM/DSP/STOCK (new) + per-category `CustomPainter` icons (new addition). Grid layout stays, no horizontal scroll.
+- **Block Editor**: Existing layout, adds tappable numeric boxes and `?` help tooltips with baked-in NAM param descriptions.
+- **Library Screen**: NAM | DSP | STOCK | PATCHES segmented nav; BROWSE TONE3000 at top; ON AMP / ON PHONE / ALL filter; Patches absorbed here with QR icon in rows.
+- **Drums Screen**: Looper moved to top, full metronome expansion (time sig, accent, visual pulse), pattern name taps open genre picker.
+- **Settings**: Dedicated Firmware module, Guitar Input row, Global EQ module (V2/FW gated), TONE3000 and App modules.
+- **Feature Flags**: Clear V1/V2/V3/FW labels for every feature.
+- **Technical Constraints**: Stereo = NO, chain = firmware-bound, level matching = feasible V1, all never-do protocol rules included.
+
+**8 open questions flagged in Appendix C** that need user clarification before implementation, most importantly: whether to hide or show the Drums tab on SPCNAM01 firmware (conflicting guidance between NORTH-STAR-VISION.md and the feedback), and whether "Save to Phone" is automatic-on-switch or explicit-button-only.
+
+[L10 ASSISTANT]
+Done. The spec is at `mighty-tone/docs/DESIGN-SPEC-V1.md` (891 lines). Here's a summary of what was written and the open questions to resolve:
+
+---
+
+### What's in the spec
+
+The document covers all 9 requested sections, grounded in the actual codebase (widget names, file paths, BossColors tokens, firmware constraints from EXECUTION-PLAN.md):
+
+- **§1 Design Language** — Locks in `BossColors`/`BossTheme` as the only color source, typography scales, `BossModule` as the only card wrapper, all 11 existing Boss widgets as the control vocabulary.
+- **§3 AMP Screen** — Collapsible patch header with collapsed/expanded states; removes SINGLE/WHOLE BANK toggle; adds patch state indicator (STOCK / MODIFIED · UNSAVED / SAVED TO AMP / SAVED TO PHONE); tappable patch rename; two distinct Save actions (Save to Amp vs Save to Phone, with the difference clearly explained); bank strip with per-slot peak level bars and **MATCH LEVELS** button (high-priority, BLE-feasible via CC 73 + NP page 8).
+- **§3.4 Block Cards** — Hybrid design: old-design dark square icon + LED dot + selection ring, new-design type badge (NAM/DSP/STOCK), plus new per-category `CustomPainter` icons (waveform for amp, speaker arcs for cab, concentric arcs for reverb, etc.).
+- **§3.5 Block Editor** — Keeps existing layout, adds tappable numeric input on each fader, `?` help buttons with baked-in descriptions for all 6 NAM tone params.
+- **§4 Library Screen** — NAM | DSP | STOCK | PATCHES segmented nav; BROWSE TONE3000 at top; ON AMP / ON PHONE / ALL filter replaces separate sections; Patches absorbed as a tab with QR icon in rows; batch offload via long-press multi-select.
+- **§5 Drums** — Looper moved to top; full metronome expansion (time sig, accent, visual pulse); drum pattern carousel with genre-categorized picker.
+- **§6 Settings** — Dedicated Firmware module (SPCNAM01 details vs stock warning card); Guitar Input row; Global EQ module flagged V2/FW.
+- **§8 Feature Flags** — Every item labeled V1/V2/V3/FW.
+- **§9 Technical Constraints** — Stereo = NO, chain = firmware-bound nodes, level matching = V1 feasible, all protocol never-do rules.
+
+---
+
+### 8 open questions for you (Appendix C)
+
+1. **Bank strip names** — Do the 7 colored slot tiles show short preset names under the number, or just numbers?
+2. **Looper when SPCNAM01** — Hidden, shown-disabled with V2 badge, or shown fully interactive (silent)?
+3. **Drums tab on SPCNAM01** — NORTH-STAR-VISION.md says hide it on NAM firmware; your feedback says show it. Which wins?
+4. **Save to Phone trigger** — Automatic silent save on preset switch/quit, or only on explicit button tap?
+5. **Patch Volume in collapsed state** — Should a mini volume control appear in the collapsed header, or only in expanded?
+6. **Block card category icons** — `CustomPainter` (in-code vectors) or icon assets from a design file?
+7. **Global EQ V1** — Read-only sliders with tooltip, or simply omit the module until V2 firmware ships?
+8. **Drum pattern picker** — `showModalBottomSheet` list, or full-screen picker?

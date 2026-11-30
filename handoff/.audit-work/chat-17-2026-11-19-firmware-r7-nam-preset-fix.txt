@@ -1,0 +1,686 @@
+# SOURCE: 17-2026-11-19-firmware-r7-nam-preset-fix
+# FILE: /Users/saket.gaikwad/Guitar-handoff/chats/17-2026-11-19-firmware-r7-nam-preset-fix/raw.jsonl
+
+[L1 USER]
+<timestamp>Thursday, Nov 19, 2026, 12:28 PM (UTC+5:30)</timestamp>
+<user_query>
+Fix the NAM preset byte layout in the V5 seeding script and build r7. This is a precision task with zero tolerance for byte errors.
+
+## Context — read all of these first
+- `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — the master reference, specifically Section 2 (preset format, full 128-byte map) and Section 3 (effects chain, NAM slot layout)
+- `mighty-tone/firmware/rea-global-analysis.md` — firmware-verified preset record format
+- `v5/seed_v5_bank.py` — the seeder to fix
+- `v5/out/NGA30W_SPCNAM01_v5_seeded_r6.bin` — r6 binary (base for r7)
+- `mighty-tone/firmware/rea-audio-analysis.md` — for NAM parameter ranges
+- `mighty-tone/app/lib/core/models/preset.dart` — app's current (wrong) preset model for reference
+
+## The bugs to fix in `seed_v5_bank.py`
+
+The seeder is building preset records with the wrong byte layout. The platform reference found:
+
+1. **Wrong record size**: seeder uses 125 bytes. Firmware-verified size is **128 bytes**. Fix: produce 128-byte records.
+
+2. **Preset volume at wrong byte**: currently at byte 100 (which is actually byte 0 of the name string). Firmware-verified preset volume byte is **byte 84**. Fix: write volume to byte 84.
+
+3. **NAM dry/wet mix wrong default**: the NAM "level" control is actually a dry/wet mix. Default of 50 = 50% NAM + 50% dry guitar (terrible for NAM). Correct value is **100** (100% NAM signal, 0% dry). Find the byte that holds this value and set it to 100 for all 7 slots.
+
+4. **Cabinet IR bypassed**: the cab simulation is currently disabled in the seeded presets. For NAM amp captures, the cabinet IR **must be enabled** (set the cab enable byte to 1/on). Find the cab enable byte offset from the platform reference Section 3 and set it correctly for all 7 slots.
+
+5. **CC marker bytes 33–34**: V5's NAM validity marker must be `p[33] == 78`, `p[34] ∈ {1, 2}`. Verify these are correct in the seeder. If the byte layout was wrong before, these may be in the wrong position — fix them.
+
+## Additional fixes from the platform reference
+
+6. **NAM controls bytes 27–32**: these are the 6 NAM control values (input gain, bass, mid, treble, presence, output level). Confirm they are at the correct byte offsets per the platform reference Section 2. The per-slot output level normalization values from r5 (97/56/87/90/58/55/80 for slots 0–6) must be preserved at the correct byte.
+
+7. **Chain order bytes 0x59–0x63**: the NAM block must appear at the correct chain position (amp position). Verify from the platform reference what value at byte 0x59 (or the relevant chain byte) enables the NAM block at the amp slot.
+
+## Build process
+
+1. Fix `seed_v5_bank.py` with all corrections above
+2. Build r7 by running the seeder against the r6 firmware payload (use r6 as the base — it has the EQ fix and SysEx hook from r6)
+3. Output: `v5/out/NGA30W_SPCNAM01_v5_seeded_r7.bin`
+4. Verify:
+   - File size: 15,009,675 bytes
+   - Dump preset record for slot 0 (Fender Twin): print every byte 0–0x7F with field labels
+   - Confirm: byte 33 = 78, byte 34 ∈ {1,2}
+   - Confirm: dry/wet byte = 100
+   - Confirm: cab enable byte = 1
+   - Confirm: volume at byte 84 has expected value (not name chars)
+   - Confirm: per-slot output levels 97/56/87/90/58/55/80 at correct bytes
+   - Diff r7 vs r6: should only differ in preset record bytes, EQ code and SysEx hook unchanged
+5. Record SHA-256 of r7
+6. Append r7 section to `v5/VERIFICATION-V5.md`
+
+## Critical rules
+- Do NOT guess byte offsets. Every byte position must come from `SPACE-PLATFORM-REFERENCE.md` Section 2 or `rea-global-analysis.md`. If a byte offset is MEDIUM or LOW confidence, flag it explicitly.
+- If the platform reference and global analysis disagree on a byte offset, use `rea-global-analysis.md` (firmware RE beats app-side analysis)
+- Do NOT change any V5 firmware code, hooks, or addresses — only the seeder and the resulting preset data
+- Do NOT remove the per-slot output level normalization (97/56/87/90/58/55/80) — these are critical for even volume across NAM models
+- If you find that the platform reference Section 2 is incomplete for any required byte, check `rea-global-analysis.md` Part 1.3 (preset record) for the firmware-verified layout
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the reference docs and the seeder.
+
+I'm going to start by reading the files, since this is a precision task and I need to be careful about what I find.
+
+
+
+[L2 tool Shell: cd /Users/saket.gaikwad/Guitar && ls v5 v5/out && wc -l v5/seed_v5_bank.py mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md mighty-tone/firmware/rea-global-analysis]
+
+[L3 tool Shell: cd /Users/saket.gaikwad/Guitar && rg --files | rg -i "seed_v5|v5_seeded|VERIFICATION-V5|SPACE-PLATFORM|rea-global|rea-audio|preset.dart"]
+
+[L4 tool Glob: ]
+
+[L5 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+
+[L5 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+
+[L6 ASSISTANT]
+The record 128 effects block is the 128-byte preset, and the seeder already writes 128 bytes of effects. So the user's claim that the seeder only writes 125 bytes is off, and the volume at byte 100 is already handled at e[84]. Those reports probably come from the app's preset model rather than the seeder. I want to be careful here and keep the analysis honest about what's actually wrong, which means turning to the real bugs listed in the reference.
+
+Now I'm checking the reference's list of real bugs against the seeder's byte layout. The NAM controls land in the EFX parameter range instead of their own slots, and several labels are off, so most of `build_effects` needs rewriting. I also need to keep the NAM output default separate from the per-slot level values, since 97 would be out of range for the NAM output byte.
+
+Next I'm settling on the NAM control values: since the marker was never set, the defaults (48/12/12/12/100/48) have always been playing, and keeping those defaults leaves the r5 loudness calibration of the per-slot levels intact. Character-specific gain changes would shift loudness and invalidate that calibration, so I'll avoid them. I'm also checking the EQ node at stage 4, which still has odd values and an enabled flag I haven't confirmed yet.
+
+I'm checking the EQ block next: its six band values put a steep cut around 6.4k, which may explain the odd tone. Slot 5 bypasses that EQ entirely, so the calibration I'm protecting depends on whether that bypass matters.
+
+Next I'm checking whether the cab node actually runs in V5, since the bypass on node 9 may be deliberate. I'm also wondering whether these captures are amp-only or amp-plus-cab, because that decides whether enabling the cab would change the tone and invalidate the loudness calibration.
+
+I'm going to check which cab model fits each capture, since the user wants a cab on all seven slots. A Fishman Loudbox is an acoustic amp, so a guitar cab IR might not suit it. Before choosing, I'll look at the capture info to see whether these are full-rig recordings that already include a cab.
+
+I'm checking whether these captures are amp-only or full rigs that already include a cab, since that determines whether enabling a cab would double up the cabinet sound. I'll also weigh the user's "cab enable = 1" request against the per-amp default cabs, and lean toward picking matching cabs and flagging the choice.
+
+I'm weighing which cab IR fits each amp, since a Dumble has no stock match and the right choice depends on whether these captures already include a cabinet. Enabling a cab will shift per-slot loudness, so I want to see whether a probe can re-measure the levels after the change.
+
+Next I'm reading through the rea-global-analysis preset section and the V5 nam_controls source to check how the controls are handled. I also want to see the end of VERIFICATION-V5.md for the r6 details, since r6 changed the EQ and added a SysEx hook. Rebuilding r7 means either taking the unseeded r6 payload or extracting it from the r6 container and rewriting the bank region.
+
+
+The seeder's 128-byte effects block uses a non-Space layout, which is the likely cause of these bugs. I'm checking the firmware RE doc, the V5 source, and the r6 build notes before changing anything.
+
+
+
+[L6 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware && grep -n "^#" rea-global-analysis.md | head -80; echo ---; grep -n "^#" v5/VERIFICATION-V5.md; echo ---; l]
+
+[L7 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-global-analysis.md]
+
+[L7 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+
+[L8 ASSISTANT]
+The firmware RE layout matches reference §2.1 exactly, with no disagreements. Next I'm checking the V5 source for the marker/decode logic and to see whether the cab node actually runs in V5.
+
+Now I'm going through the V5 source: the marker and decode logic in nam_controls.cpp, the valid_effects list in preset_bank, the active chain, and the listening path. I also want to check whether V5's chain dispatcher still runs cab node 9 through the stock cab handler, and whether any cab models were retired. The retired list I'm looking at names amp models, not cabs, and I'm wondering where the cab IRs are stored.
+
+I'm checking whether V5 still keeps cab IRs in flash.
+
+
+
+[L8 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src && find . -name "*.cpp" -o -name "*.hpp" | grep -v research | head -60; echo ---; grep -rn "78\b\|mar]
+
+[L9 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls.hpp]
+
+[L9 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.cpp]
+
+[L9 tool Grep: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link]
+
+[L10 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link && grep -rn "namespace mpp::tone\|tone::\|bool valid(const\|void decode\|void defaults" *]
+
+[L11 ASSISTANT]
+The seeder's validate copy caps EQ at 4 (maxv[2]=4), which matches MPP_CUT_EQ, so that's fine. Next I want to see how the nam engine handles mix, so I'm going through the prepare and finish paths in nam_controls.cpp to confirm what the mix setting actually does.
+
+
+
+[L11 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls.cpp]
+
+[L12 ASSISTANT]
+Checking the NAM output parameter: p[32] tops out at 96, with 48 as 0 dB, so 97 is out of range and would make the validator fall back to defaults. The per-slot levels already sit at p[84], so they belong there. Next I'm checking whether MPP_CUT_EQ is actually defined in the build, since the seeder's EQ max of 4 depends on it being active.
+
+I'm tracing how node 4 gets routed: the chain sends it to the cut EQ process no matter what type it is, so I need to check whether that runtime falls back to the stock EQ for types 1 and 3. The reference flags node 4 as a seeding defect that costs 7–10 dB, but fixing it would shift the calibrated levels and the spread, so I'm holding off on changing it.
+
+I'm weighing whether to rewrite the effects block with a correct Space layout. The EQ on node 4 is the tricky part: its current bytes give the odd treble cut the reference calls out, but the calibrated levels were measured with that stage in place. Changing it would shift the output 7–10 dB and the spread, so I'm leaning toward keeping its values and only correcting the surrounding layout.
+
+I'm weighing whether to rebuild the effects block with the correct Space layout, including the NAM controls, marker bytes, and name, and to enable the cab. The open question is node 4's EQ: keeping its current bytes preserves the calibrated levels, while flattening it would shift output by 7–10 dB and need re-measuring, which I'd check with the existing level probe.
+
+I'm still weighing whether to keep node 4's EQ bytes as they are, since the calibrated levels depend on that stage. Before deciding on the cab, I want to check the nam-captures metadata to see whether these are amp-only or full-rig captures.
+
+I'm looking at whether the NAM captures are amp-only or full-rig, since a cab IR on top of a full-rig capture would double the cabinet, which is a real risk. I'm also weighing which stock cab fits each amp, going through the defaults I know: Twin to TR212, Plexi 45 to GB412, Cali Crunch to CALI112, and noting that the acoustic body IRs don't suit an electric amp.
+
+I'm settling on p[9] as the cab switch: clearing bit 6 while keeping model index 1 gives the value 1, which enables the JZ120 cabinet without changing which cab is selected.
+
+Hmm, I keep coming back to whether the seeder's e[9]=0x41 is the real value or just my assumption, so I'll check that before deciding anything about the cab.
+
+I'm checking whether the stock cab handler needs anything set for its level, low cut, and high cut bytes at p[75..80], since the seeder never wrote them and a zero level could silence the cab entirely.
+
+I'm going to pull the factory preset image out of crt_SP.bin, since it should give firmware-verified defaults for the counts, cab parameters, and tail bytes. I'll also check the rea-audio-analysis notes for the cab and NAM parameter ranges.
+
+
+The V5 controls (p[27]–p[32]) and decode conditions are confirmed, and p[31] is the mix where 100 is fully wet. Since p[32] caps at 96, the per-slot value of 97 has to go in the preset level byte p[84] instead; I'm reading the cab-node semantics and stock presets next.
+
+
+
+[L12 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware && grep -n -i "cab\|0xeb5\|node 9\|p\[7[5-9]\]\|p\[80\]\|0x2000a944\|0x2000ae48\|factory" rea-audio-analysis]
+
+[L13 ASSISTANT]
+I'm reading the factory presets from crt_SP.bin and checking its size first.
+
+
+I'm reading the stock factory preset image directly from the firmware RAM dump, since the audio analysis has no cab parameter details.
+
+
+
+[L13 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out && ls -la crt_SP.bin crt_PP.bin && python3 - <<'EOF'
+d=open('crt_SP.bin','rb').read()
+def dump(a,n=12]
+
+[L14 ASSISTANT]
+I'm checking whether crt_SP.bin loads at base 0x20000000, since the address 0x2000a944 minus offset 0xa944 lands right on that base, and the constants decode plausibly. I'm also reading the header to see which cabinet entries are enabled.
+
+I'm reading the cabinet parameter bytes in the 64 to 99 range and matching them to the template layout. The factory values give Level 50 (0 dB), low cut off, and high cut fully open, which lines up with the P4, P5, P6 labels I noted earlier. I'm also checking the remaining bytes, including the BPM low setting at byte 87.
+
+I'm confirming the factory bytes 11 through 14 and the flags at 19, 26, 35, 48, 53, 60, 69, 74, and 81 through 83 all agree with the layout from section 2.1. Next I want to check what the r6 bank holds right now, so I'm looking for the seeded payload file to dump slot 0's effects.
+
+Next I'm planning the r7 build: starting from the unseeded r6 payload in out/, which should be the same file unless it has changed, and then running the seeder on it. Since the seeder expects an empty bank, using the unseeded file should give the same result as reseeding r6. I'll check that the r7 container differs from r6 only in the bank region.
+
+
+The factory presets decode correctly against the §2.1 map, with count bytes 2/7/7/2/4/4/3/6, cab params P4=50, P5=0, P6=100. Next I'm checking the r6 build inputs and the current r6 slot-0 bytes.
+
+
+
+[L14 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out && ls | grep -v "^probe\|^emulation" ; shasum -a 256 spcnam01-v5-payload*.bin NGA30W_SPCNAM01_v5_seed]
+
+[L15 ASSISTANT]
+The unseeded r6 payload is confirmed present, and the seeder file hasn't changed since r6. Next I need to see whether the captures in research/nam-captures are amp-only.
+
+
+The unseeded r6 payload and the unchanged r6 seeder are both present, so r7 can be built the same way. Next I'm checking whether the captures are amp-only or full-rig before deciding how to enable the cab.
+
+
+
+[L15 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/research/nam-captures 2>/dev/null && ls -la . extracted | head -40; find . -maxdepth 2 \( -name "*.md" -o -name "*.js]
+
+[L16 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/research/nam-captures && for z in *.zip; do echo "== $z"; unzip -l "$z" | awk '{print $4}' | grep -v "^$" | head -8; ]
+
+[L17 ASSISTANT]
+I can't tell from the file names whether a Slammin "S" capture is amp-only or a full rig, and I'm not sure which it is. I'll check the gear metadata in the .nam JSON, looking at whether "gear_type" is "amp" or "amp_cab", by reading the files directly with Python without writing anything out.
+
+
+
+[L17 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/research/nam-captures && python3 - <<'EOF'
+import zipfile,json,glob
+for z in sorted(glob.glob('*.zip')):
+    zf=zipfi]
+
+[L18 ASSISTANT]
+I'm treating the 'amp' gear type as amp-only, so enabling the cab is right for that case, and the Fishman gear type is unknown, so I'll just follow the user and set all seven. For the cab model, the user wants the cab enable byte set to 1, so I'm going to write p[9] = 0x01, which clears the bypass bit and selects model 1 (JZ120). Still, these captures look amp-only, so I'm reconsidering that choice.
+
+I'm weighing whether to pick cab models that match each amp or stick literally to model 1, and I'm going with the literal option since the user asked for exactly that. The cab parameters at bytes 75–80 were never set before, and Level 0 might leave the cab silent, so I'm looking at the factory defaults to fill them in.
+
+I'm settling the cab parameters at bytes 75–80 by checking the factory defaults, which vary across the factory presets for some bytes and look fixed for others. The template values look like plain initialization that the factory data would override, so I'm leaning toward the factory 0 set as the baseline.
+
+I'm going with factory 0's values for the cab parameters at bytes 75–80, since that set matches the majority of the factory presets. That gives P4=50, P5=0, P6=100, with P4 reading as level 0 dB and P6 as the high cut fully open. The bytes come straight from the firmware data, though the parameter meanings are less certain.
+
+I'm laying out the remaining preset bytes one by one: the wah, compressor, EFX, and noise gate stay bypassed, the amp slot is enabled, and the modulation and delay slots stay off. For the reverb slot I'm noting that the Mesa lead preset had it on, so I need to decide whether to carry that over.
+
+I'm settling the reverb slot now: the old seeder wrote reverb values into bytes 43–45, but the real reverb parameters sit at bytes 70–72, so I'm mapping decay, tone, and level there as 40, 30, and 25 to keep the lead's reverb present.
+
+I'm weighing whether to keep reverb on the lead slot: the old reverb level is zero, so it's probably inaudible anyway. I'm leaning toward bypassing reverb on every slot to keep the output faithful to the original calibration, though I'm not fully sure a zero level means pure dry.
+
+I'm going to use the V5 default values for the tone parameters, since the old seeder's numbers were in a different unit scale and would change the drive and level, while the calibration was done against the defaults. For the reverb on the lead slot, I'm checking whether the existing zero values amount to a pure bypass before deciding how to handle it.
+
+I'm weighing whether to leave reverb on the lead slot at zero values or bypass it, since both might sound the same. Rather than settle it on reasoning alone, I'll run the level probe on the new layout and check how the changes actually affect the output.
+
+I'm checking whether the EQ node in slot 4 actually runs the 6-band cut path, since the code seems to route that slot through a fixed handler regardless of the enable bit.
+
+
+Six slots get the cab IR, since every pack except Fishman tags its captures as amp-only, and Fishman has no tag. Next I'm checking how V5 runs the EQ node, because the seeded EQ matters for the r5 loudness calibration.
+
+
+
+[L18 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && cat src/target/link/cut_eq_runtime.cpp | head -60; echo ----; grep -n "def \|argv\|sys.argv\|slot\|see]
+
+[L19 ASSISTANT]
+I'll run the probe script on the r7 payload to take the measurement, but first I want a baseline: I'll run it on the seeded r6 payload with peak=0.3 to confirm it works and see how long it takes. I'm also checking the r5 JSON logs for the exact invocation, since the probe-level filenames don't quite match. For now I'll start the r6 baseline in the background.
+
+
+V5's EQ calls other than type 4 fall through to the stock EQ, so the seeded one does run. I'm recording an r6 loudness baseline with probe_r5_levels.py to compare r7 against.
+
+
+
+[L19 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && sed -n 1,35p probe_r5_levels.py && sed -n 140,170p probe_r5_levels.py]
+
+[L20 ASSISTANT]
+I'm checking the symbols JSON for the r6 payload in the current build. The notes say plucked DI peaks at 0.16 FS at the chain input from probe_r5_levels.py at peak=0.3, so I'll use peak=0.3 for the baseline run and start it in the background.
+
+
+
+[L20 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && time python3 probe_r5_levels.py out/spcnam01-v5-payload-seeded_r6.bin peak=0.3 --json /tmp/r6-levels.j]
+
+[L21 ASSISTANT]
+While that runs, I'm dumping the actual r6 slot-0 preset bytes.
+
+I'm going to dump the effects in slot 0 of r6 to check the actual current bytes, and take a quick look at preset.dart for reference.
+
+
+
+[L21 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out && python3 - <<'EOF'
+d=open('spcnam01-v5-payload-seeded_r6.bin','rb').read()
+B=0x30384000-0x30040000
+]
+
+[L22 ASSISTANT]
+I'm checking the slot 0 parameters against the correct layout: the NAM and the 6-band EQ are enabled, the reverb and cab are bypassed, and the SR is set to 66. The mid value of 100 in the 27 to 32 range looks out of bounds, so I'm flagging that one.
+
+I'm noticing that mix value of 50 at p[31] gets ignored because the marker at p[33] is missing, so the decode falls back to 100 even though the byte says 50. I'll also go through the EQ bands at p[36..41] and the reverb and name bytes, and keep the unexplained count and constant bytes at their factory values for safety.
+
+I'm weighing two options for the EQ: keep the node enabled with the same bytes, which leaves the unintended treble cut and the roughly 7 to 10 dB loss in place, or bypass it, which would add that level back but would mean recalibrating, and the user has ruled that out.
+
+I'm going to keep the EQ node enabled with its existing bytes, p[4] and p[36..47], since the level calibration was done with it in place and the user didn't ask me to touch it. I'll flag it as a legacy stage for review. I'll measure the level changes from the cab and report them, and if the spread grows too much I'll recommend recalibrating in a later revision rather than doing it unasked.
+
+I'm weighing whether to keep the slot 4 reverb enabled with its existing all-zero bytes, since a Room with zero settings looks like a layout accident from r6. Keeping those bytes matches the calibration I'm preserving, so I'm leaning toward that and will measure both options before deciding.
+
+I'm settling on keeping the slot 4 reverb's audio-path bytes as they were in r6, so that the only changes are the ones you asked for: the layout fields, the marker, the mix, and the cab.
+
+I'm settling on which bytes change in the effects block: the cab gets switched on with model 1, the cab's level and tone parameters get factory values since they were zero, the V5 defaults go into the slot 0 parameter range, and the marker and a related field get set. I'll keep the remaining audio bytes exactly as they were in r6.
+
+I'm checking which remaining bytes are audio-relevant: the WAH and SR nodes are bypassed, so the count and constant bytes are mostly dummies. I'm also confirming that p[10]=66 still matches the seeder's intent of a bypassed model-2 SR.
+
+I'm settling on leaving the EFX and compressor parameter bytes at their factory values, since that node is bypassed and they have no audio effect. I'm also setting the bypassed SR model byte to the factory 0x41 so the cleanup matches the rest of the block.
+
+I'm settling the remaining effects-block bytes: the stock template values could serve as a neutral default for the bypassed blocks, but the reverb in slot 4 is enabled with zeros, so the reverb settings can't follow the same pattern as the other slots.
+
+I'm settling on the structure bytes: the heads stay as in r6 except the cab gets switched on, the EQ bytes and the slot 4 reverb's audio-path bytes are kept as they were for calibration, and the rest of the effects block takes template values.
+
+I'm working out the layout of the effects block next, deciding to start from the stock template where everything is bypassed and the values are 65s. The tricky part is the chain order: the cab sits after the reverb and delay, which is unusual, but those are bypassed except the slot 4 reverb, so it doesn't change the result much.
+
+I'm checking how the NAM block's chain position is set: there's no special enable byte at 0x59, so the position comes from where node 3 sits in the chain bytes. In r6 it already sits at position 3, so I'm weighing whether to reorder the chain to the default layout, which I'd only do if moving the cab before or after the EQ doesn't change the sound.
+
+I'm settling the tail of the block: the factory values 1, 0, 0, 1, 2, 77 and the zero and seven entries go into p[116..127] over the template's trailing zero, since every factory preset uses those. I'm keeping the r6 chain order 1 through 9, which matches the seeded slots, and flagging that the cab now sits after the slot 4 reverb even though that reverb's level is zero.
+
+I'm settling on a 16-byte name field, padded with NULs, and weighing whether to cut the capture name to 15 characters so a terminator is guaranteed for any C-string reader.
+
+I'm going over the remaining fixes now: the 125 record size versus the 128 the seeder already builds, and the volume byte, which the seeder already places correctly. I'm also noting that the mix at p[31] was effectively 100 because the marker was missing, and I'm setting it explicitly to 100 with the marker in place. I'll start on the cab's position next.
+
+I'm checking the seeder's validation next: it should also confirm the marker is set, that the NAM controls are in range, and that the cab is enabled. The NAM values belong in the p[84] block rather than p[32], since p[32] tops out at 96. I'm also making sure p[89] stays at 0. I'll write a small separate verification script to dump the presets, rather than adding more inline checks to the seeder.
+
+I'm turning to the effects block now and planning to build it table-driven with comments, so the verification script can check it. I'll also pin the V5 payload hash to the r6 build and switch the output suffix to _r7.
+
+Writing the stock template constant...
+
+Writing the NAM block's byte offsets now...
+
+I'm laying out the EQ bytes for the effects block, comparing the slot 4 values against slot 0 to see where they differ.
+
+I'm laying out the EQ bytes for the effects block, keeping r6's 12 per-slot values so the calibration stays bit-exact. Slot 5 is bypassed, but its EQ bytes match slot 0's. I'm also starting to work out how the reverb bytes differ for the lead slot.
+
+I'm laying out the cab and level bytes now: the cab's slot gets its fixed values and the level byte is set from the preset's level. The tail of the block is filled with the factory-standard bytes so the record matches the stock layout.
+
+Still mapping out the template's remaining parameter bytes for the effects block...
+
+Working out the chain order for the effects block: the stock template puts the cab right after the amp, but r6 runs the nodes in 1 through 9 order and the seeded slots depend on that, so I'm leaning toward keeping r6's order and checking whether the EQ position matters for the sound.
+
+I'm weighing whether to reorder the chain to the stock template order so the cab sits directly after the NAM amp. Between the amp and the cab in the current order, only the EQ sits in the path and it's a linear-phase block that commutes with the cab, so a reorder shouldn't change the sound.
+
+I'm deciding whether to switch the chain to the stock template order so the cab sits right after the amp. Since the reverb only matters in slot 4 and its wet level is zero, the difference is negligible, and the change wasn't requested, so I'm keeping the 1 through 9 order and will flag the cab-after-reverb placement in my report.
+
+Skipping the preset.dart check, since the reference already says it's wrong (125 bytes, master 100). Next I'm checking on the probe's progress.
+
+
+The r6 bytes show a non-Space layout in a correctly sized block, which leaves the NAM marker at 50 so V5 plays its defaults, the cab bypassed, and the EQ on with the treble cut from calibration. I'm checking the baseline measurement next.
+
+
+
+[L22 tool Shell: sleep 60; cat /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/terminals/244901.txt | tail -15; cat /tmp/r6-levels.log | tail]
+
+[L23 ASSISTANT]
+The log appears empty, so I'm wondering if /tmp is blocked by the sandbox and I should write to the workspace instead. I'll run the command in the foreground so the output comes back directly.
+
+
+
+[L23 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 probe_r5_levels.py out/spcnam01-v5-payload-seeded_r6.bin peak=0.3 --json out/probe-r5levels-r6]
+
+[L24 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 probe_r5_levels.py out/spcnam01-v5-payload-seeded_r6.bin peak=0.3 slots=0; echo "exit=$?"; sed]
+
+[L25 ASSISTANT]
+The emulator crashes with SIGILL inside the sandbox (Unicorn's JIT needs executable memory), so I'm re-running it unsandboxed.
+
+Exit code 132 means SIGILL, which here points to the unicorn JIT failing inside the sandbox since it needs exec-mapped memory. I'll rerun it with full permissions.
+
+
+
+[L25 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && time python3 probe_r5_levels.py out/spcnam01-v5-payload-seeded_r6.bin peak=0.3 --json out/probe-r5leve]
+
+[L26 ASSISTANT]
+The r6 baseline reproduces the r5 calibration: pre-volume levels range from −21.17 to −21.64 dBFS, a 0.47 dB spread, with 0 faults. Now I'm rewriting `build_effects` against the firmware layout.
+
+The baseline pre-volume readings across all runs sit at about -21.2 to -21.6 dB, a spread of 0.47 dB, so that looks good. Next I'll write the seeder, starting by pulling the template bytes list exactly as it is.
+
+
+
+[L26 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out && python3 -c "
+d=open('crt_SP.bin','rb').read();o=0x2000ae48-0x20000000;b=d[o:o+128]
+for r in range(]
+
+[L27 ASSISTANT]
+The template's bytes 100 to 103 spell "NULL", and bytes 33 and 34 are both 50, so there's no marker there. I'm going to lay out each byte explicitly instead of copying the template, since a complete byte map is what's being asked for. Starting from a zeroed 128-byte buffer, I'll write each field group with a comment naming its source, and then check the final bytes.
+
+Still laying out the byte map: header, effects, amp, EQ, and so on through the chain bytes, with each block's params taken from the stock template.
+
+I'm now turning to the name field at bytes 100 to 115 and the tail at 116 to 127, which ends in a fixed run of flags and a trailing 7. I'm considering whether the lead's reverb should stay bypassed or be preserved, and I'm leaning toward preserving it so the zero-audio-delta check holds. I'm also weighing whether to shorten the names to fit the 15-character limit.
+
+Now I'm going through the remaining validator and seeder changes: adding a marker check and new invariants to the validator, updating the payload hash and output suffix, and shortening the names to fit the 15-character limit.
+
+Now I'm writing the code that carries out the plan.
+
+
+I'm rewriting build_effects as an explicit 128-byte map with each byte written once and a coverage assert, and extending the validator to cover the NAM marker and controls.
+
+
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: LISTEN_FLAG = 1
+OUT_SUFFIX = '_r5'
+
+V5_PAYLOAD_SHA = '9190d45c16d3a4ef72e551076f8df446e30a47e83efedebd3675303cd0f6faed'
+NEW: LISTEN_FLAG = 1
+OUT_SUFFIX = '_r7'
+
+# Unseeded r6 payload (stock global EQ + SysEx id 4 hook), VERIFICATION-V5.md §13.
+V5_PAYLOAD_SHA = '70959cf38febd6c6aac9d042547be8713
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: CAPTURES = [
+    dict(slot=0, name='Fender Twin Reverb 1973',
+         file='slot1_Fender_Twin_Reverb_1973.bin', character='clean', level=97),
+    dict(slot=1, name='Dumble Steel String Singer',
+         file='slot2_Dumble_Steel_String_Singer.bin', character='clean', level=56),
+    dict(slot=2,
+
+[L28 ASSISTANT]
+Now replacing `build_effects` itself:
+
+I'm swapping out the build_effects function for its replacement.
+
+
+
+[L28 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+
+[L29 ASSISTANT]
+I'm weighing whether to rewrite the whole function with a Python script instead of StrReplace, since a large exact old_string match is risky.
+
+I'm going with StrReplace on the exact old block, even though it's long, since I already have the original text from the first read.
+
+
+
+[L29 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: def build_effects(character: str, level: int) -> bytes:
+    """Build 128-byte effect chain config that passes V5's valid_effects().
+
+    V5 requires: model indices 1-based (non-zero in bits 0-5), all bytes ≤127,
+    chain order bytes 90-98 = permutation of 1-9, params in range.
+    """
+    e = 
+
+[L30 ASSISTANT]
+Now extending the validator with the `mpp::tone::decode()` gate and updating the caller:
+
+I'm updating validate_against_v5 to add the marker and tone checks, and wiring up main's call to build_effects. I also need to replicate the NAM decode logic there.
+
+
+
+[L30 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:     starts = [15, 20, 36, 49, 54, 61, 70, 75]
+    sizes = [4, 6, 12, 4, 6, 8, 4, 6]
+    for j in range(8):
+        for i in range(sizes[j]):
+            if p[starts[j] + i] > 100: return False
+
+NEW:     starts = [15, 20, 36, 49, 54, 61, 70, 75]
+    sizes = [4, 6, 12, 4, 6, 8, 4, 6]
+    for j in
+
+[L30 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:         effects = build_effects(cap['character'], cap['level'])
+NEW:         effects = build_effects(cap['character'], cap['level'], cap['label'])
+
+[L30 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+
+[L31 ASSISTANT]
+Running the seeder against the unseeded r6 payload and repackaging the container:
+
+I'm running the seeder with the --repackage flag, pulling in the NuxContainer import from research/firmware. I need to check whether the sandbox is allowed here, since this writes to the workspace.
+
+
+
+[L31 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 seed_v5_bank.py --repackage 2>&1 | tee out/seed-r7.log]
+
+[L32 ASSISTANT]
+Next I'm writing a verification script for the r7 presets. It checks the container size and SHA, dumps slot 0 with labels, and asserts the per-slot values. I also want to diff r6 against r7 and confirm every differing offset falls inside the bank region, which means working out the payload's offset within the container, since the container might be compressed.
+
+I'm checking whether the container might be compressed, and I'm also looking at the payload's position within it. The earlier offset relationship suggests the container offset is the payload offset plus a fixed amount, so I want to confirm that every differing byte in the container maps back into the bank region. I'm also planning to verify the extracted payload against the seeded one, and to confirm the EQ code region and SysEx hook bytes are unchanged between r6 and r7.
+
+
+r7 is built and passes the V5 validator, with weights unchanged from r6. Next I'm writing a standalone script to dump the bytes, check the requirements, and diff r7 against r6.
+
+
+
+[L32 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r7_presets.py]
+#!/usr/bin/env python3
+"""Verify the r7 seeded bank against r6: preset byte map, NAM marker, levels, diff scope.
+
+Usage: verify_r7_presets.py [slot=0]
+"""
+import hashlib, struct, sys
+from pathlib import Path
+
+import seed_v5_bank as S
+
+OUT = S.HERE / 'out'
+R6 = OUT / 'NGA30W_SPCNAM01_v5_seeded_r6.bin
+
+[L33 ASSISTANT]
+That name check came out convoluted, so I'm simplifying it to compare against the configured label:
+
+I'm simplifying a convoluted name check: it should confirm that e[100] is a printable character and that the decoded name matches the label, and I'm considering whether to drop the e[100] != LEVELS condition so it just compares the name against the CAPTURES label.
+
+
+
+[L33 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r7_presets.py]
+OLD:         check(e[100] != 0 and e[115] == 0 and e[100] != e[84] or e[100] != LEVELS[s],
+              f"slot {s}: name p[100..115]={bytes(e[100:116]).rstrip(b'\\0').decode()!r}")
+NEW:         name = S.CAPTURES[s]['label'].encode()
+        check(bytes(e[100:116]) == name.ljust(16, b'\0'), f'slot {
+
+[L33 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 verify_r7_presets.py slot=0 2>&1 | tee out/verify-r7.log]
+
+[L34 ASSISTANT]
+The container counts match at 986, but the offsets don't line up, so my delta calculation is probably off, since the payload may not be contiguous and the container could have per-block headers. I'll check the container diff offsets against the payload offsets, and also run NuxContainer.extract_payload on both sides to compare against the seeded payloads, looking only at the container diffs since the counts are equal.
+
+
+Every byte check passes; the only failure is the container-offset mapping, where the counts match (986 each) but my assumed fixed offset is wrong for bank addresses. I'm working out the real payload-to-container mapping next.
+
+
+
+[L34 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out && python3 - <<'EOF'
+c6=open('NGA30W_SPCNAM01_v5_seeded_r6.bin','rb').read();c7=open('NGA30W_SPCNAM01]
+
+[L35 ASSISTANT]
+The container stores its payload in 512-byte pages with 28-byte headers, so a fixed offset was wrong; I'm switching the check to NuxContainer.payload_offset_to_file() and adding a round-trip assertion against the seeded payloads.
+
+
+
+[L35 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r7_presets.py]
+OLD:     cd = [i for i in range(len(c6)) if c6[i] != c7[i]]
+    check([i - CONTAINER_DELTA for i in cd] == pd, f'container: {len(cd)} bytes differ, same set as payload')
+NEW:     sys.path.insert(0, str(S.RF))
+    from space_patcher import NuxContainer
+    check(NuxContainer(R6).extract_payload() == 
+
+[L35 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r7_presets.py]
+OLD: SIZE = 15009675
+CONTAINER_DELTA = 0x224bc - 0x202ac   # payload -> container offset (VERIFICATION-V5.md §13)
+
+NEW: SIZE = 15009675
+
+
+[L35 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 verify_r7_presets.py slot=0 > out/verify-r7.log 2>&1; echo exit=$?; grep -c PASS out/verify-r7]
+
+[L36 ASSISTANT]
+All 93 checks pass. Enabling the cab changes the audio path, so I'm re-running the emulated per-slot level measurement on r7 to see what it does to the calibration.
+
+All the checks have passed, so next I'm measuring levels on r7, since enabling the cab changes them. I'll run the emulation outside the sandbox and start with probe_r5_levels for r7, and I'm wondering whether the probe_audio_gate and emulate_v5_extended regressions should run as well.
+
+
+
+[L36 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 probe_r5_levels.py out/spcnam01-v5-payload-seeded_r7.bin peak=0.3 --json out/probe-r5levels-r7]
+
+[L37 ASSISTANT]
+I'm comparing the pre-volume readings from the two runs: r7 sits lower than r6 on every measurement, with drops ranging from about 3 to 8 dB.
+
+The r7 spread comes to about 5.2 dB, well past the ≤3 dB target, and the whole run sits roughly 5.4 dB quieter. Recalibrating slot 0 through p[84] can't close the gap, since that slot has only about 0.7 dB of headroom left. The fix would have to go through the NAM output p[32], which is a design call for the user, so I'll report the numbers and the options instead of changing the values.
+
+I'm checking whether a regression run is needed, and I'm leaning toward skipping the extended test since the code is unchanged and already verified by diff. Next I'll write the §14 section of VERIFICATION-V5.md and create the r7 .sha256 file, matching the format of the r6 one.
+
+
+The r7 calibration cut misses the 3 dB target: the cab IR costs 3.0 to 8.2 dB across slots, so the spread is 5.2 dB, and I'm keeping the levels as instructed and flagging it. Next I'll write the `.sha256` file and the verification section.
+
+
+
+[L37 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out && cat NGA30W_SPCNAM01_v5_seeded_r6.bin.sha256 && shasum -a 256 NGA30W_SPCNAM01_v5_seeded_r7.bin > NG]
+
+[L38 ASSISTANT]
+I'm appending §14 to VERIFICATION-V5.md, covering the brief findings against the requested bugs, the byte table with sources and confidence, the flagged items, artifacts, the diff, emulation levels, and hardware needs. I'm also noting the confidence flags on the §2.1 entries: byte counts marked H, the WAH and SR P1–P2 entries marked M, the cab P4/P5/P6 semantic labels marked M (Mightier only), and the 85–88 range marked M.
+
+I'm marking the remaining confidence levels in the byte list: the 116–127 range is medium, with its tail low, cab model 1 is JZ120 with high confidence per the cab list, the NAM bytes and p[84] are high, and the chain is high too.
+
+
+
+[L38 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+
+[L39 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+OLD: - **App.** The `N` protocol (NL/NG/NV/NF/NS/NU/NA/NB/NP) is now reachable over USB and BLE. Stock commands are unaffected, because id 4 A was the error stub. Whether the stock NUX app ever sends id 4 with msg[5]≠1 is UNKNOWN.
+
+NEW: - **App.** The `N` protocol (NL/NG/NV/NF/NS/NU/NA/NB/NP) is now reachable over USB and BLE. Stock commands are unaffected, because id 4 A was the error stub. Whether the stock NUX app ever sends id 4 with msg[5]≠1 is UNKNOWN.
+
+## 14. r7 (2026-11-19): seeded preset bytes rewritten in the Space layout (seed only)
+
+**Scope.** Only `seed_v5_bank.py` (`build_effects`, `validate_against_v5`, the CAPTURES labels, the input pin set to the unseeded r6 payload `70959cf3…`, and `OUT_SUFFIX`) and the bank data it writes. No V5 code, hook or address changed.
+Byte offsets come from `SPACE-PLATFORM-REFERENCE.md` §2.1 and `rea-global-analysis.md` §1.6, which agree on every byte. NAM semantics come from `src/target/link/nam_controls.cpp`. Constant and bypassed-block values come from the stock preset template at RAM `0x2000ae48` and the 7 factory presets at `0x2000a944` (`out/crt_SP.bin`).
+
+**What was actually wrong in r6.** The record was already 128 bytes and the level was already at `p[84]` (the 125-byte size and level-at-100 bugs exist only in `app/.../preset.dart`). The fault was that the remaining fields used a non-Space layout:
+- `p[33]` was 50, so V5's `decode()` ignored `p[27..32]` (80/0/100/0/50/50) and ran the defaults 48/12/12/12/100/48. The effective mix was already 100 even though `p[31]` held 50.
+- The cab `p[9]` was 0x41 (bypassed) and its parameters `p[75..80]` were all 0.
+- The count/constant bytes, name and tail held stray values.
+
+**r7 byte map** (all 7 slots; C = confidence of the field meaning in the platform reference):
+
+| Bytes | r7 value | Source | C |
+|---|---|---|---|
+| p[0..2], p[5..7], p[10] | 0x41 (model 1, bypassed) | template | H |
+| p[3] | 0x01, NAM enabled | §2.1 / §3.1 | H |
+| p[4] | 0x01 (slot 5: 0x41) | **unchanged from r6**: the 6-band EQ is part of the r5 level calibration | H |
+| p[8] | 0x41 (slot 4: 0x01, Room with P1–P4 = 0) | **unchanged from r6** (slot 4 reverb params too) | H |
+| p[9] | **0x01: cab enabled, IR 1 = JZ120** | §2.1 / §5 cab list | H |
+| p[11], 14, 19, 26, 35, 48, 53, 60, 69, 74, 81 | 2, 2, 2, 7, 7, 2, 4, 4, 3, 6, 2 | template = factory | H |
+| p[12..13], p[82..83] | 50 0 / 50 50 | template (WAH and SR params, nodes bypassed) | **M** |
+| p[15..18], 20..25, 49..52, 54..59, 61..68, 70..73 | template values | blocks bypassed; all ≤ 100 | H (layout) |
+| **p[27..32]** | **48, 12, 12, 12, 100, 48** (gain, bass, mid, treble, **mix 100**, output) | `mpp::tone::defaults()`, which is what r5/r6 played | H |
+| **p[33], p[34]** | **78, 1** | `mpp::tone::decode()` | H |
+| p[36..47] | **unchanged from r6** | calibration | H (layout) |
+| p[75..80] | 0, 0, 50, 50, 0, 100 | factory presets 0/3/4/5; P4 = level, P5 = low cut, P6 = high cut | layout H, labels **M** |
+| **p[84]** | **97/56/87/90/58/55/80** | unchanged from r6 | H |
+| p[85..88] | 0, 0, 120, 0 | template (= r6) | **M** |
+| p[89..99] | 0, 1..9, 10 | unchanged from r6. NAM = node 3 at position 3. There is no NAM "enable" value at `p[0x59]`: it must be 0 (WAH), and NAM is enabled by `p[3]` bit 6 | H |
+| p[100..115] | short ASCII name, NUL padded (e.g. `Twin Reverb 73`) | §2.1 | H |
+| p[116..127] | 1 0 0 1 2 77 0 0 0 0 0 7 | all 7 factory presets | **M** (116–124), **L** (125–127) |
+
+**Not applied, because it is wrong:** the per-slot levels belong in `p[84]`, not the NAM output `p[32]`. `p[32]` is limited to 0..96, so 97 would fail `valid()` and revert all six NAM controls to defaults.
+
+**Verification** (`verify_r7_presets.py`, `out/verify-r7.log`: 93/93 PASS):
+- Size is 15,009,675 B. On every slot, primary and backup records are identical and pass the `Bank::valid()` replica, which now includes the `decode()` marker/range gate.
+- The record header, 64-byte name, model and FX13 are identical to r6. The model CRCs (`out/seed-r7.log`) equal r6.
+- **r6 → r7 diff: 986 bytes**, all inside record bytes 128..255 or the record CRC 8184..8187, across 7 slots × 2 copies.
+  - The container diff is exactly the payload diff mapped through `NuxContainer.payload_offset_to_file`, and both containers extract to their seeded payloads.
+  - The r6 global-EQ block `0x201dc..0x201fa`, the literal at `0x202ac` and the SysEx word at `0x24407` are byte-identical.
+
+**Emulation levels** (`probe_r5_levels.py peak=0.3`, master 50, main route, 0 faults on every slot; `out/probe-r5levels-r6-baseline.json`, `out/probe-r5levels-r7.json`). `nam_out` is identical to r6 on every slot, confirming the marker is read and the controls equal the old effective defaults.
+
+| slot | p[84] | r6 pre-volume | r7 pre-volume | Δ (cab IR 1 enabled) |
+|---|---|---|---|---|
+| 0 Twin | 97 | −21.17 | −27.37 | −6.20 |
+| 1 Dumble SSS | 56 | −21.57 | −24.59 | −3.02 |
+| 2 Dumble ODS | 87 | −21.53 | −28.34 | −6.81 |
+| 3 JTM45 | 90 | −21.62 | −29.80 | −8.18 |
+| 4 Mesa IIC+ | 58 | −21.54 | −24.69 | −3.15 |
+| 5 Fishman | 55 | −21.49 | −25.95 | −4.46 |
+| 6 AC30 | 80 | −21.64 | −26.85 | −5.21 |
+
+**Open issue — level calibration is no longer met.** The cab IR costs between 3.0 and 8.2 dB depending on the capture. The spread goes from 0.47 dB to **5.21 dB** (target ≤ 3 dB), and the median falls about 5.3 dB below the stock-amp reference.
+- The levels were kept as instructed.
+- Recalibrating needs a decision. Slot 0 has only +0.7 dB of `p[84]` headroom left, so make-up gain has to come from NAM output `p[32]` (48 = 0 dB, up to +24 dB), or from per-amp cab choices with re-measured levels.
+
+| artifact | sha256 |
+|---|---|
+| `seed_v5_bank.py` (r7) | `4eb5bdaba390b58600a7efdaef4f1c99bf48d52e9e84bd2e12a9eaf7104ccb39` |
+| input payload `out/spcnam01-v5-payload.bin` (r6, unseeded) | `70959cf38febd6c6aac9d042547be8713a88b2cabd5a7f2565109f1bd0c1693e` |
+| seeded payload `out/spcnam01-v5-payload-seeded_r7.bin` | `798ef0b754a41606dfbcc6dfa55c0ffa754794ec
+
+[L40 ASSISTANT]
+Final syntax check and a review of the seeder diff:
+
+I'm running a quick py_compile lint check on the Python files, and I also want one last look at the seeder diff to make sure it's clean.
+
+
+
+[L40 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -m py_compile seed_v5_bank.py verify_r7_presets.py && echo OK && git -C /Users/saket.gaikwad/G]
+
+[L41 ASSISTANT]
+The only remaining issue is the cache write, and since both scripts already ran successfully, I can skip it and wrap up with the final summary.
+
+
+
+[L41 ASSISTANT FINAL_SUMMARY]
+r7 is built (15,009,675 B, SHA-256 `2ba4755b…2fa6`) and passes all 93 byte-level checks. Versus r6, only preset data and record CRCs changed; the EQ code and SysEx hook are byte-identical.
+- **Fixed:** NAM marker 78/1 at bytes 33–34, NAM controls at 27–32 with mix = 100, cab enabled at byte 9, per-slot levels kept at byte 84.
+- **Already correct:** the 128-byte size and the volume at byte 84; those two bugs are only in the app's `preset.dart`.
+- **Kept the levels out of byte 32:** NAM output tops out at 96, so 97 would make V5 reset all six controls to defaults.
+- **Problem:** in emulation, the cab costs 3–8 dB per slot and the loudness spread grows from 0.47 dB to 5.2 dB (target is 3 dB or less). I need your call on how to recalibrate.
+
+[L42 ASSISTANT]
+r7 is built at `v5/out/NGA30W_SPCNAM01_v5_seeded_r7.bin` and passes all 93 checks, but enabling the cab breaks the even-volume calibration in emulation. The file is 15,009,675 bytes, SHA-256 `2ba4755b4d2a90908b516037c3601475f4bd1dab429b395d3f56574d5ab02fa6`.
+
+**The cab and volume problem.** The NAM output is bit-identical to r6, but in emulation the cab costs 3.0–8.2 dB depending on the slot. The spread between loudest and quietest slot grows from 0.47 dB to 5.2 dB, past the 3 dB target, and all slots are about 5 dB quieter. I kept 97/56/87/90/58/55/80 as you asked. Recalibrating needs your decision:
+- Slot 0 is already at 97 out of 100 on the preset volume byte (84), so it can't make up its 6 dB there.
+- The make-up would have to come from the NAM output byte (32, where 48 is 0 dB and the maximum is +24 dB).
+- Or choose a cab per amp and re-measure.
+
+**The bugs you listed:**
+- **Record size and volume byte (1, 2):** already correct in the seeder. It builds 128 bytes and writes volume to byte 84; the 125-byte size and byte-100 volume bugs are only in the app's `preset.dart`.
+- **Real bug:** the rest of the 128 bytes used a non-Space layout. Byte 33 was 50, so V5 ignored bytes 27–32 and played its built-in defaults (input gain 48, bass/mid/treble 12, mix 100, output 48).
+- **Marker (5):** bytes 33–34 are now 78 and 1.
+- **NAM controls (6):** bytes 27–32 are now those same defaults, so the sound matches what r6 actually played.
+- **Dry/wet (3):** byte 31 is 100. r6 held 50 there, but because the marker was missing V5 was already running at 100.
+- **Per-slot volumes (6):** they can't go in byte 32. Its limit is 96, and 97 would fail V5's range check and reset all six controls to defaults. They stay at byte 84.
+- **Cab (4):** byte 9 is now 0x01, meaning enabled with cab model 1 (JZ120). The cab settings in bytes 75–80 were all zero in r6. They now hold 0/0/50/50/0/100, taken from the stock factory presets.
+- **Chain (7):** byte 0x59 has no NAM-enable value; it must be 0. NAM is node 3, switched on by byte 3, and it sits at chain position 3.
+
+Every byte offset matches in both reference documents; they don't disagree anywhere. The constant bytes and the settings for switched-off effects come from the stock preset template and factory presets read out of the firmware image. Fields with medium or low confidence are flagged in the byte table:
+- **Medium:** WAH/SR settings (bytes 12–13, 82–83), the cab level and cut labels, bytes 85–88, and bytes 116–124.
+- **Low:** bytes 125–127.
+
+**Diff against r6:** 986 bytes changed. All of them are preset bytes or record checksums across the 7 slots and their backup copies. The EQ code at `0x201dc`, its pointer at `0x202ac` and the SysEx hook at `0x24407` are byte-identical.
+
+**Things I left unchanged from r6 on purpose, but you should review:**
+- The EQ on byte 4 has a treble cut, and slot 4 has a Room reverb turned on with every setting at zero. Both are leftovers of the old wrong layout. I kept them because the r5 volume calibration was measured with them in place.
+- JZ120 is now the cab on every slot, including Fishman. Fishman is an acoustic amp and its pack has no gear-type tag; the other six packs are tagged as amp-only captures.
+
+The seeder changes are in `v5/seed_v5_bank.py`. The new `verify_r7_presets.py` script produces the full slot-0 dump with field labels, in `out/verify-r7.log`. The r7 write-up is section 14 of `VERIFICATION-V5.md`.
+
+[L43 USER]
+<timestamp>Thursday, Nov 19, 2026, 12:38 PM (UTC+5:30)</timestamp>
+
+<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>
+
+[L44 ASSISTANT]
+That notification is from my first attempt at the r6 baseline level measurement. It produced no measurements: inside the sandbox the emulator can't get the memory permissions it needs, so it died before printing any results.
+
+Nothing further is needed. I re-ran the same measurement outside the sandbox and saved the results in `v5/out/probe-r5levels-r6-baseline.json`. Those are the r6 numbers in the r7 level comparison, and the results I reported stand: r7 passes all 93 checks, and the cab cuts levels by 3–8 dB per slot.

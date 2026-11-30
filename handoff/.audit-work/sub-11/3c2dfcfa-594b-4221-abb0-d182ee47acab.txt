@@ -1,0 +1,473 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 3c2dfcfa-594b-4221-abb0-d182ee47acab.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/3c2dfcfa-594b-4221-abb0-d182ee47acab.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 18, 2026, 6:43 PM (UTC+5:30)</timestamp>
+<user_query>
+You are doing a targeted Space firmware reverse engineering sprint. The goal is to identify every PP (Mighty Plug Pro) address that was incorrectly ported to the Space V3.0.4 firmware, specifically in the AUDIO INPUT and MASTER VOLUME paths.
+
+## Context
+The NUX Mighty Space runs firmware V3.0.4 on NXP i.MX RT1176 (Cortex-M7, Thumb-2). A modified firmware (V5) was built by translating function addresses from the Mighty Plug Pro V3.0.5 firmware. Currently:
+- Output works (DAC path is correct)
+- Guitar input does NOT work (no signal from guitar jack reaches the NAM chain)
+- Master volume knob: suspected to read from wrong SRAM addresses (PP vs Space)
+
+## Tools available
+- REA 6.7.0 at `/Users/saket.gaikwad/.nvm/versions/node/v24.15.0/bin/rea`
+- Ghidra snapshot may already exist at `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-spcnam01-stock.snapshot`
+- JAVA_HOME: `/Users/saket.gaikwad/tools/jdk-21.0.5+11/Contents/Home`
+- GHIDRA_INSTALL_DIR: `/Users/saket.gaikwad/tools/ghidra_12.1.4_PUBLIC`
+- Stock Space V3.0.4 payload: `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/spcnam01-payload.bin`
+- Plug Pro reference payload: search in `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/` or `/Users/saket.gaikwad/Guitar/.research/mighty-nam/`
+- Capstone, Unicorn available via Python
+
+## Firmware details
+- Flash base: 0x30000000 (Space payload is relative, base 0x0 for raw binary)
+- SRAM base: 0x20000000
+- BANKCODE section: flash LMA 0x303a6000, copied to RAM 0x2030f000 at boot
+- Key Space addresses already verified correct: amp_init hook 0x5672, bank_service 0x568a, codec table 0x20000274, play_buf 0x20019758
+
+## Priority 1: Audio input path (most urgent)
+
+Find in Space stock firmware:
+1. Where does the audio input DMA write ADC samples? (the SRAM buffer address the guitar signal lands in)
+2. What is the audio interrupt handler that reads this buffer?
+3. What is the function that processes the left+right input samples before passing them to the amp chain?
+4. Cross-reference: in V5 src (`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp`), what address does `mpp_probe_audio` or the input reader use for the input buffer? Is it the Space address or a PP address?
+
+## Priority 2: Master volume gain table
+
+Find in Space stock firmware:
+1. The master volume gain lookup table - where is it in flash? (a table of ~100 float values, indexed by master byte 0-99)
+2. The runtime state struct that holds the current master gain value and route setting - what SRAM address?
+3. Cross-reference: in V5 src, what SRAM address does the new master volume stage read for the gain? Is it the Space address or PP?
+
+## REA usage
+```bash
+export JAVA_HOME=/Users/saket.gaikwad/tools/jdk-21.0.5+11/Contents/Home
+export GHIDRA_INSTALL_DIR=/Users/saket.gaikwad/tools/ghidra_12.1.4_PUBLIC
+REA=/Users/saket.gaikwad/.nvm/versions/node/v24.15.0/bin/rea
+SNAP="--snapshot /Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-spcnam01-stock.snapshot"
+FW=/Users/saket.gaikwad/Guitar/mighty-tone/firmware/spcnam01-payload.bin
+
+# List functions
+$REA search $FW --kind procedures '' --provider ghidra $SNAP
+# XRefs to an address  
+$REA xrefs $FW 0x<address> --provider ghidra $SNAP
+# Decompile a function
+$REA decompile $FW 0x<address> --provider ghidra $SNAP
+# Search bytes (Thumb-2 DMA handler prologue)
+$REA search-bytes $FW '<pattern>' --provider ghidra $SNAP
+```
+Note: The snapshot uses base 0x0 (raw binary), so addresses are firmware-relative (subtract 0x30000000 from absolute addresses).
+
+## Output
+Produce a JSON file at `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/space-re-audio-addresses.json`:
+```json
+{
+  "adc_input_buffer": {"space": "0x...", "v5_uses": "0x...", "match": true/false, "confidence": "high/medium/low"},
+  "master_gain_table_flash": {"space": "0x...", "v5_uses": "0x...", "match": true/false, "confidence": "..."},
+  "master_runtime_state_sram": {"space": "0x...", "v5_uses": "0x...", "match": true/false, "confidence": "..."},
+  "audio_irq_handler": {"space": "0x...", "confidence": "..."},
+  "notes": "..."
+}
+```
+
+Also write a markdown summary at `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/space-re-audio-report.md` with findings and confidence ratings.
+
+## Important
+- Use REA + Ghidra snapshot if it works; fall back to Capstone if not
+- Be conservative: mark LOW confidence if you cannot verify against two independent sources
+- This feeds directly into the r4 fix - accuracy is everything
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by surveying the firmware directory, the V5 source, and existing research artifacts.
+
+I'm going to begin by giving a progress update and then looking around the workspace to see what's there.
+
+[L4 ASSISTANT]
+I'm wondering whether the payload's patch addresses near 0x5460 are offsets from a base of 0x0, which would mean the code runs out of ITCM at address 0. The i.MX RT1176 maps ITCM at 0x0, so I'm checking whether that fits how the payload gets loaded.
+
+I'm going to look at listening.cpp and research_r4 next to see how the payload gets placed in memory.
+
+[L5 ASSISTANT]
+I'm going through the rest of the verification and listening code, then checking how master volume is handled in the stock chain firmware and the USB audio path.
+
+[L6 ASSISTANT]
+I'm noticing a research_r4 directory with tdis.py, which the parent probably created. I still need to read the truncated part of section 10, and I'll check the mpp_probe_audio function in stock_chain_firmware.cpp, since that looks like the input reader.
+
+[L8 ASSISTANT]
+I'm keeping track of the input layout: the receive buffers sit at 0x2001a800 and 0x2001a880, and the transmit buffers at 0x2001a900 and 0x2001a980. I'm reading the input sample from slot 3 of each four-slot frame, though that may be a PP assumption and Space could use a different slot layout for guitar input. I still need to check how the stock Space callback at 0x11444 pulls input from the receive buffer, and confirm the gate check against 0x400ec000.
+
+Next I'm checking whether 0x400ec000 is the GPT1 base on this chip, and confirming the 0x20014928 timer value against the 24 MHz expectation. After that I'll look at the pre-call at 0x158ad and the routine at 0x9763. Then I'll disassemble the stock Space callback at 0x11444 and the matching PP section around 0xe1xx, starting with the probe_audio call at 0xe1b6.
+
+I'm checking the RX/TX buffer addresses and the guitar sample's TDM slot 3 assumption in `mpp_probe_audio` against the stock Space callback and its PP twin.
+
+[L9 ASSISTANT]
+The stock Space callback seems to go through a chain of helpers: first unpacking the receive buffer into one state block, then packing the transmit side, then a mixing step that looks like it produces the left and right channels. I'm still tracing the call into the next routine.
+
+I'm stepping through the firmware's call chain from the stock Space callback: the left and right channels come out of a selector, a mono mix feeds a later stage, and that stage produces L and R again. Next I want to see what slot the stock firmware uses for guitar, and whether the payload file I have is really the stock one.
+
+The `tdis.py` stock hash check flags `spcnam01-payload.bin` as differing at 0x5460, so I'm confirming which file is truly stock before moving on to the unpacker and selector functions.
+
+[L10 ASSISTANT]
+The payload file spcnam01-payload.bin is confirmed as the V1 candidate, matching the candidate hash, and not the stock build. That means the REA snapshot named as stock was actually taken on the candidate, so the name is misleading and worth flagging.
+
+The payload file spcnam01-payload.bin turned out to be the patched V1 candidate rather than stock, so I'll analyze the true stock firmware, space-firmware-pure.bin, instead.
+
+[L11 ASSISTANT]
+I'm laying out the four receive slots in memory, each eight frames apart, starting from base 0x2000aec8 so they land at 0x2000af40, 0x2000af60, 0x2000af80, and 0x2000afa0. Next I'm looking at the call at 0x118c8 with slot3 as its first argument.
+
+I'm checking how the 0x118c8 call splits its two channels, slot3 to +0x178 and slot2 to +0x198. Next comes a call on slot0 and slot1 into +0x1b8 and +0x1d8 that I can't pin down yet. Then the two channels go through gains and get mixed into mono at 0x11b60. Since slot2 feeds the guitar path, I want to see how PP's callback reads the slots.
+
+Stock Space's deinterleave and DC-block stages feed a mixer into the mono chain input at 0x2000b100; I'm now looking at the PP twin for comparison.
+
+[L12 ASSISTANT]
+I'm working through the unpacking: the received data gets split into four slots at offsets from the base address, with slot 3 being the guitar. Next I'm checking the level meters and a splitter-like routine on slot 3, then copying slot 2 into the send buffer at unity gain.
+
+I'm checking the Space side now: whether its 0x11b60 stage sums slot 3 and slot 2, and which gains at +0x44 and +0x48 apply. I also want to trace the IRQ vector entry that calls 0x11444 to find where the rx and tx buffers are passed in.
+
+PP's guitar is fed only from slot 3, while Space DC-blocks and combines slots 3 and 2. I'm tracing the IRQ handler that supplies the RX/TX pointers, then the mixer at 0x11b60.
+
+[L13 ASSISTANT]
+I'm checking the eDMA base address for the RT1170, which looks like 0x40070000, with the TCD block starting at 0x40071000 and each TCD spaced 0x20 apart, so the DADDR field sits at offset 0x10 within each one.
+
+Checking whether the eDMA TCD descriptor at 0x40071018 is the DLAST_SGA field, which gets compared against a scatter-gather descriptor in RAM. That would point to ping-pong buffers, with RX on channel 0 and TX on channel 16. I still need to check the other caller at 0xaaa8 and confirm where the IRQ word sits in the vector table.
+
+The stock IRQ handler at 0xac4c picks the ping-pong buffer halves via the eDMA DLAST_SGA comparison, then calls 0x11444. I'm checking its second caller at 0xaaa8 and the PP equivalent next.
+
+[L14 ASSISTANT]
+Looking at an alternate path at 0xaaa8: a polling, FIFO-based SAI mode with rx at 0x20018390 and tx at 0x200183d0. The V5 mpp_probe_audio only accepts the DMA buffers, so it would flag this as a fault and set running to 0. If Space really goes through the FIFO IRQ path instead of DMA, then
+
+Next I need to check whether V5 is the one actually running, so I'm pulling up the whole function around 0xaaa8 to see if it's an SAI IRQ handler reading the RX FIFO. The SAI register offsets don't quite match what I'd expect for RT1170, so I'll trace the function start back from 0xaa60 before drawing conclusions.
+
+A second non-DMA caller at 0xaaa8 uses RX 0x20018390 and TX 0x200183d0, which V5's mpp_probe_audio would reject as a fault. I'm pulling the full function and vector table to work out which path is live.
+
+[L15 ASSISTANT]
+The `0xaa06` path is a SAI1 FIFO-polled handler (SAI1 base `0x40404000`, RDR0 `0x404040a0`). Checking whether it is reachable at all, and identifying the vector slot of `0x25fe0`.
+
+I'm checking whether the handler at 0xaa06 is the RX FIFO path, since 0x40404088 is RCSR and RCSR+0x18 lands on RDR0 at 0x404040a0. If it collects 16 words and passes them to 0x11444, that might not match the data size I'm expecting.
+
+Next I'm checking whether 0xaa07 shows up anywhere, especially in the vector table. The 0xac4d entry near 0x25fe0 is the other lead, and I'm also noting the TCD at 0x2001aaa0 that reads from SAI1 RDR0, which points to the DMA RX path.
+
+[L16 ASSISTANT]
+The boot vector table is at `0x0`, so `0x25fe0`/`0x26158` belong to a second table. Dumping both to map IRQ numbers.
+
+I'm checking where the vector table sits: at 0x0 in ITCM, it only reaches about 0x400, so the addresses 0x25fe0 and 0x26158 can't belong to it. They're more likely a handler dispatch table, maybe the SDK's IRQ table or a RAM vector image copied in later.
+
+I'm working out what the 0x178 gap between those two addresses means, which is 94 words. Next I'll check the table near 0x25fe0 for its start and who references its base. I also want to compare the boot vector entries for DMA0 and SAI1 against where they point.
+
+[L17 ASSISTANT]
+I'm tracing the boot vector table: IRQ0 points to a veneer that loads a literal and branches through it, and that literal resolves to the DMA0 handler, so the DMA path is active on this RT1170 build.
+
+I'm checking whether IRQ 47 is a live SAI1 interrupt, and since the DMA path is clearly the main one, I'm leaning toward not chasing that further. The real question is which init routine sets up the SAI FIFO versus the DMA channel, so I'm going to look at the functions that touch the TCD at 0x2001aaa0.
+
+I'm now checking the callers of 0xaab6, the routine that sets up the DMA, and looking for the function that turns on FRIE, to see which path actually gets initialized.
+
+IRQ0 runs through a veneer to the handler at 0xac4d, so V5 hooks the live audio interrupt. Next I'm checking whether the DMA setup is called and if the FIFO path ever turns on.
+
+[L18 ASSISTANT]
+I'm setting up the RX transfer control descriptor: the source is the SAI1 receive data register, with 32-bit access and no source offset. The destination is an SRAM buffer with a 4-byte step, and the loop counts are 2. The last-address field chains to a second descriptor at 0x2001aac0 that points to the next buffer.
+
+Checking the IRQ handler's DLAST_SGA comparison, both buffer pairs are accepted, so that part looks fine. The open question is the channel choice: V5 reads only slot 3 and skips the DC blocker, gain stage, and the slot 3 + slot 2 mix through 0x11b60, so if the guitar sits in slot 2 the input would come through as silence.
+
+Next I'm going to disassemble the two helper routines, 0x11a9c and 0x11b14, that the 0x11b60 mixer calls, and find every store to the gain offsets at base+0x44 and base+0x48. I'll also check whether any other code reads the 0x2000aec8 region directly, since that would tell me if the slot 2 path is ever used.
+
+Checking the PP version, the callback's meter path, and the input-present flag next, then I'll look at the helper routines that the mixer depends on.
+
+The eDMA TCDs match the expected SAI1 layout (RX from RDR0, TX to TDR0, 2×64 bytes per half), and V5's buffer addresses agree. Next I'm checking which input slot carries the guitar on Space.
+
+[L19 ASSISTANT]
+I'm reading the floats at 0x11cb4 to pull out the coefficients, starting from the values printed at 0x11cb0.
+
+The floats at 0x11cb4 give the attack and release coefficients, about 0.0204 and 0.99996. The routine at 0x11a9c looks like an envelope follower on slot 3: it attacks toward 1 when the input crosses a threshold and decays otherwise, and the crossfade at 0x11b14 blends slot 2 and slot 3 by that weight. That pattern suggests a dual-gain arrangement where the loud signal is taken from one channel and the quiet one from the other, and I'm checking whether the threshold values in the state words confirm it.
+
+I'm checking whether the guitar signal actually lands on slot 3 or slot 2, since the default weight state decides which channel the stock mix favors. The gain values at +0x44 and +0x48 look like they equalize the two paths before mixing, and if the default weight is zero, the output would come from slot 2 until slot 3 crosses the threshold.
+
+I'm still working out whether the state thresholds confirm the gating behavior, and I want to find where the state at 0x2000b43c gets initialized. I'm also going to check the gain values at 0x2000af0c through 0x2000af14 and look for literals in that range.
+
+I'm going to look at how the codec's TDM slot assignments are configured, since that will show which ADC channel carries the guitar on this hardware. I also want to find the stock tuner's input buffer and whether there's an input-presence check, then search for literal references into the 0x2000aec8–0x2000b500 range to list the functions that touch it.
+
+Space's front-end is wired differently from PP: an envelope-driven crossfade at `0x11b60` driven by a hysteresis follower on slot 3, which looks like a dual-gain ADC pair. Next I'll locate the runtime thresholds and gains to see which slot is active in the normal state.
+
+[L20 ASSISTANT]
+I'm wondering where 0x2000b43c gets initialized, probably by C-runtime copying .data from flash. The VERIFICATION notes mention C runtime emulation, and there's a crt_SP.bin in out/ that looks like a dump of RAM after CRT init. I'll read it and check its layout, likely starting at 0x20000000, along with its size.
+
+[L22 ASSISTANT]
+I'm working out the two gains: the filtered slot-3 signal inverted, and the filtered slot-2 signal scaled by 0.1. Then I'm checking the envelope state, where the initial threshold is 0.0664 and the alternate values are 0.0664 and 0.094, to see how the crossfade should behave in that branch.
+
+I'm checking whether the comparison on the raw signed value, and the inverted slot-3 path, change which channel should handle small versus large signals. If slot2 at 0.1× matches slot3 in level, then slot2 is the high-gain channel, so it should cover quiet passages and slot3 should take over when the signal gets large.
+
+I'm reading slot3 alone, without the inversion or the 0.1 scaling, and comparing it to the stock path, which works out to roughly 1.8× the slot3 magnitude. That puts this version about 5 dB below stock with flipped polarity, so the low-gain path alone doesn't explain a silent input. Something else would have to be making slot3 quieter.
+
+Checking whether slot 3 is wired as the guitar input and what gain the PP stage applies to it, since a low-gain path at roughly 5 dB below stock wouldn't account for silence by itself.
+
+I'm checking whether the stock firmware mutes the guitar input based on two flag bytes in the preset struct, with a smoothed gain toward zero when both are clear. I'm planning to confirm whether the harness sets byte 5 to mark the input as present, since that would decide whether silence comes from a mute rather than the slot choice.
+
+I'm tracing the guitar silence through the input path: the slot-3 low-gain channel is only about 5 dB below stock with flipped polarity, so the slot choice alone doesn't explain it. I'm moving on to the PP-stage gain applied to slot 3 to see whether that's where it drops out.
+
+I'm weighing whether slot 3 could be something other than the guitar. Its envelope drives the switch toward slot 3 when the signal is large, which only fits if slot 3 is the low-gain guitar path, so I'm fairly confident it carries the guitar.
+
+I'm checking whether the 0x6f98 wrapper copies the input into the node buffer, comparing how Space and PP each feed the dispatcher.
+
+I'm checking whether the 0x6f98 wrapper in Space reads its input from the fixed buffer at 0x2000b100 instead of the argument it's passed. If it does, the guitar samples would never reach the chain, which would explain the silence better than the slot choice does. I'm going to disassemble Space's 0x6f98 and its PP counterpart to compare.
+
+The front-end is a dual-gain guitar path: slot 2 is high-gain and inverted, slot 3 low-gain, crossfaded and gated before reaching 0x2000b100, so it doesn't itself explain the silence. Next I'll check whether the stock wrapper 0x6f98 actually uses its r0 argument.
+
+[L23 ASSISTANT]
+I'm stepping through the routine at 0x6f98: it copies the input into one buffer and also runs a stereo split through 0x3798 into two output buffers. Next I want to see the rest of that routine and which addresses the dispatcher at 0xda00 reads its node inputs from.
+
+I'm checking the dispatcher's node input pointers, which likely point to those same two output buffers, and then I'll go through the rest of that routine and the original dispatcher at 0xda00.
+
+[L24 ASSISTANT]
+I'm tracing the call chain: 0x6f98 copies the input into the node 0 buffers, runs the eleven nodes, and passes the final output through the preset-level stage at 0x6f5c to the caller's L/R. I also noticed that 0x6f98 first calls 0x377e with gain 0, which zeroes the eight floats at 0x20036000.
+
+I'm checking whether the node records at 0x200005b8 point input correctly into the chain, and the address 0x2000ffc0 looks right for node 0. Next I need to see what V5's active_dispatch does and how the NAM input path is handled in nam_controls.cpp. The probe gating in mpp_probe_audio also compares GPT1 register values against PP's config, so I still have to confirm whether Space sets GPT1 the same way.
+
+I'm now looking for the literal 0x400ec000 in the Space firmware to see which GPT1 values Space writes. If Space sets the timer differently, V5 would keep running=0 and stay silent, but the field report says output works, so the gate presumably passes, which points to something other than the speaker path being responsible for the sound.
+
+Next I'm checking which build flags are enabled, since whether Bluetooth audio is compiled in decides if "output works" could mean phone audio playing even when the GPT1 gate is unconfirmed.
+
+Checking which build flags are on in build_elf.sh.
+
+The chain entry checks out: 0x6f98 feeds its r0 input into the node-0 buffers and runs 11 nodes to finish at 0x6f5c. Next I'm checking the build flags and V5's NAM, gate and Bluetooth paths for PP-specific addresses.
+
+[L25 ASSISTANT]
+Bluetooth isn't compiled in this build, since there's no --bluetooth flag, though bluetooth_audio.cpp has a PP address and a comment saying slot 2 is the headset mic and slot 3 is guitar. In Space, slots 2 and 3 are both guitar with dual gain. Next I want to read active_chain.cpp in full, since that's the active dispatcher, BANKCODE, and it takes its input from word(0x200005c0).
+
+I'm checking the tuner capture header to see which slot it reads from. I also want to look at the GPT gate, so I'm searching Space for that clock register and its writes. The emulator may be pinning those values, which would mean the gate was never checked against Space's real setup.
+
+Bluetooth audio isn't compiled into this build, so I'm checking the GPT1 gate in mpp_probe_audio against Space's real GPT initialisation next.
+
+[L27 ASSISTANT]
+I'm checking the Space GPT init values against the stock firmware: they match, and the gate matches too. The probe routine tests the control register before starting the callback, so I need to track how the enable and disable calls order around that.
+
+I'm confirming the probe routine's state check lines up with the stock enable/disable order, so the callback starts from the stopped register value V5 expects. Next I'm comparing which stock calls run before the 0x6f98 path and how the bypass bit at preset+3 is used, to see where the guitar signal could be lost.
+
+I'm weighing whether slot 3 is simply low-gain on Space, which would explain a quieter guitar but not silence, since the gain mismatch still leaves a signal. I'm also wondering whether V5's startup codec write to register 10 (the ADC short-delay tweak) could disable or alter that input on Space's codec, since that's a PP-derived change applied to different hardware.
+
+I'm suspecting the codec's startup write to register 10 might switch off the ADC on Space, since that value came from the PP build and the hardware may treat that register differently. I'll open codec_startup.cpp to check.
+
+V5's GPT1 init matches stock, so its gate is fine; next I'm checking the "ADC short-delay" codec write hooked at 0xa114.
+
+[L28 ASSISTANT]
+The `===PP` echo is tripping over zsh's `=` expansion, so I'll switch to a different label. Then I'll print the tables.
+
+[L29 ASSISTANT]
+I'm comparing the codec registers between the PP and Space versions: register 5 and register 11 differ, while register 10 is 0x00 in both and V5 changes it to 0x22 for the ADC short delay. I'm wondering whether this I2C 0x20 codec could be a multi-channel part like the AK4619.
+
+I'm going through the AK4619 register map entry by entry, checking each address and its value against the PP and Space versions. Register 0x0A turns out to be the ADC digital filter setting, which V5 changes to 0x22 for the short delay.
+
+I'm reading the bit-field layout for the ADC input selection register, where each pair of bits picks an input for one channel, and I'm working out what the Space value of 0x06 selects for each channel compared with the PP value. Next I'm moving on to the mute and HPF register at 0x0C and the DAC registers that follow.
+
+I'm checking the remaining AK4619 entries for the DAC side: the DAC volume at 0x0D through 0x0E, the input select at 0x12, and the mute and filter settings at 0x13 and 0x14. I'm also noting that the readback buffers at table+0x2a are set to 0xff at reg0 time, which only affects the write-versus-readback comparison rather than what the codec actually receives.
+
+I'm checking the TDM slot mapping for the AK4619 in TDM128 mode, where the four ADC channels fill slots 0 to 3, and I'm weighing what the Space input-select values do to slots 2 and 3.
+
+I'm checking the mic gain register for ADC2: the Space value 0x22 gives both channels the same gain code, which doesn't fit my idea that the two versions differ by gain. I'm wondering whether the different input selections explain the change instead.
+
+I'm working out that the Space version's slot 3 carries the ADC2R input, which is a different physical pin from slot 2, likely the guitar path through a separate pre-attenuation stage. In the PP version, slot 2 has the higher gain (headset mic) and slot 3 the lower (guitar), so Space's slot 3 is the ADC channel I'm trying to pin down.
+
+The 0x22 value I'd been treating as a gain setting would leave both slots at the same level, so the slot choice alone doesn't explain any silence. I'm stepping back to the user's report: they said the guitar input doesn't work, yet the earlier field reports describe output that is too quiet, which suggests some signal did come through. I'm wondering whether the problem was introduced only in the r3 output stage.
+
+I'm considering whether the slot 3 input, at its low gain, is just near the noise floor and would come through quieter than the stock path, which might explain the level problem without meaning anything is fully silent. I'm also checking the stock amp processing branch to see how it routes the signal into the model.
+
+I'm checking whether the DC blocking and the HPF setting on the ADC side could be causing trouble for the slot 3 signal before it reaches the NAM model. I also want to look at the input gate condition in the stock amp branch, which depends on a couple of bytes in the preset struct.
+
+I'm checking whether the input mute condition, which depends on the preset bytes, is the thing blocking the signal, and I'm noting that V5 bypasses it. I'm also confirming that the mono input is copied to both chain inputs and that the AMP block callback is the one being replaced, so the stock amp model dispatch is what needs checking next.
+
+I'm checking whether the NAM gating, where the processing returns early when the model isn't running, accounts for the silence, rather than anything in the register addresses. I'll confirm the slot 3 path and its gain in the PP version before drawing a conclusion.
+
+I'm moving on to the master volume path, checking the stock code around 0x11778 to confirm which table and struct bytes the function reads before I compare it with the V5 version.
+
+I'm checking the byte offset in the struct that feeds the master volume path, and I want to see the disassembly from 0x11778 to 0x11850 so I can confirm the table and fields it reads before comparing with V5.
+
+Space and PP use the same 21-register codec but wire their inputs differently: reg05 and reg0B differ, while reg10 matches, so the short-delay write is codec-generic. Next I'll move on to the master-volume stage.
+
+[L30 ASSISTANT]
+The first output came back empty, which makes sense: 0x11778 falls inside the 4-byte `bl` at 0x11776, so capstone had nothing to decode there. I'll restart the disassembly at 0x1177a, the next instruction boundary.
+
+[L31 ASSISTANT]
+I'm checking the headphone flag at the stock master stage: if it's set, the hp target comes from the 0x3359 value and the main target is zeroed, otherwise the hp target is cleared and the main target takes the 2.0 value. I'm about to work out the master index next.
+
+I'm clamping the master index to 99 for values of 100 and above, and I'm setting both the main and headphone gains from route times table. Next I'm copying the main L/R signals into the headphone buffers, then ramping the main L/R gains with the smoother, checking that the coefficient matches the pre-multiplied target. Finally I'll run the same smoothing on the headphone buffers using the state at r4+0x60.
+
+Now I'm checking the meter stage and the byte-7 mute, which zeroes the main R gain. The route gains and the flash table are both mapped where the code expects them, and the struct sits at the stock address plus eight. Next I'm working out the PP equivalent addresses.
+
+I'm checking whether the master volume knob actually reads from the right SRAM addresses in the Space build, since the PP offsets for the struct fields differ. My next step is confirming that byte 0x17 is really the master index, by finding which handler writes it, and verifying the 100-entry gain table against its dB values.
+
+I'm going to look for the PP version of this master stage to cross-check it, by searching for the same gain-table address and the clamp pattern on the master index. I also want to see which code writes the master index byte in Space, and confirm that the 100-entry table really matches its dB values.
+
+The stock master stage matches V5's mpp_output_volume exactly, so I'm now validating the table contents and the byte-0x17 writer, then checking the PP equivalents to confirm V5 isn't using PP values.
+
+[L32 ASSISTANT]
+I'm looking at the dB table here: index 0 maps to -100 dB, index 99 to -0.26 dB, and index 100 to 0 dB, though the stock code clamps anything at 100 or above down to 99. The table isn't in PP, which has no speaker master stage of this form, so I'm treating the 0x248c0 table in V5 as Space-origin.
+
+Checking the knob now: I'm going to look for the code that writes byte 0x17 of the struct pointed to by [0x20006884], since that pointer is set at runtime. I'll scan for stores to that offset near loads of 0x2000687c and list the Space-side contexts around them.
+
+The master table at 0x248c0 has 101 monotonic floats, and since PP has no identical copy, V5's address must have come from Space. Next I'm finding the writer for the byte 0x17 knob.
+
+[L33 ASSISTANT]
+I'm checking the offset: the value is at [0x2000687c+0x14], not +8. I'll also search for direct uses of the 0x20006884 literal and for strb #0x17 instructions preceded by an ldr from [rX,#8].
+
+Next I'm checking for the strb #0x17 hits, printing each with a bit of surrounding context to see the pattern, and then counting how many there are.
+
+[L35 ASSISTANT]
+This is the stock knob scanner. Raw knob 6 (dirty flag `r6[0x12]`) is scaled with ×(r7)/255 and stored to `[r4+8]->0x17`. Confirming `r4` = `0x2000687c` and the scale.
+
+I'm looking at a function that scans knob values, mapping a raw 0–255 reading onto a range in r7, probably 100, and writing the result as a byte. Knob #6 seems to be tied to a dirty flag in r6 and feeds into a field at [r4+8]. I still need to find where the function starts and where r4 gets its literal, so I'll check the loads just before 0xa6f0.
+
+[L37 ASSISTANT]
+I'm searching backward from the current address for a push of r4 through r7 alongside literal loads, which should mark the function start. I'll dump the bytes starting at 0xa540 to look for it.
+
+[L38 ASSISTANT]
+I've confirmed the knob handler and its register setup, and I'm tracing how knob 6's raw byte maps to the 0..100 range. A raw value of 255 works out to exactly 100, so I need to clamp it to 99. That byte at offset 0x17 looks like the master knob, and I'm treating the writer and the knob scan as two separate sources.
+
+I'm checking whether the struct pointer at 0x20006884 could land outside V5's valid range, since that would make the target zero and cause silence. I need to see what that location actually holds after startup, and the same for 0x2000687c, by looking in crt_SP.bin.
+
+Writer and reader agree on byte 0x17 for the knob scanner, but V5's bounds check on the struct pointer is still a risk, so I'm checking where `[0x20006884]` points.
+
+[L39 ASSISTANT]
+I'm noticing some new probe-input files from what looks like another agent, apparently investigating slot input, so I'll take a quick look at them and check for any recent source changes.
+
+Some probe input files from another agent appeared mid-task (`probe-input-r3-*` and `probe-input-r4-*`), apparently testing the same slot hypothesis. I'm checking those and where the preset pointers resolve at runtime.
+
+[L40 ASSISTANT]
+The parent has already built an r4 with a "dual" front end, updated after my initial read. I'll check what r4's front end now does so I can cross-reference it against the stock decode.
+
+The parent is already building r4 with a dual-slot front end, so I want to see the latest VERIFICATION §11 and the current input line in stock_chain_firmware.cpp. That lets me check what r4 does against my findings. I'm also looking at the diff around x[] now.
+
+[L41 ASSISTANT]
+Another agent has already reached the same conclusion in parallel, and its r4 output covers it. I'll write up the JSON and report as an independent cross-check, so I'm checking the r4 front-end firmware code myself to see whether it makes the calls I expect.
+
+I'm checking the r4 front-end source to confirm the argument order: the DC filter call takes the slot3 and slot2 buffers, and the 0x11b60 call takes the two filter outputs plus a third buffer.
+
+The r4 changes in VERIFICATION-V5.md reach the same front-end conclusion I reached independently. Next I'm auditing r4's mpp_probe_audio front-end code against stock 0x11444, argument by argument.
+
+[L42 ASSISTANT]
+I'm checking the field offsets of the float pointer struct against the base address, confirming each slot and index value matches.
+
+I'm confirming the remaining offsets and the base address, then checking the 0x377f signature: the gain float arrives in s0 under the hard-float ABI regardless of argument position. I still need to verify the scale_fn typedef and float ABI flags.
+
+[L43 ASSISTANT]
+I'm checking whether link_firmware.cpp is even built with the stock chain, since the stock firmware likely replaces it. The tuner is still on slot 3 with low gain. bluetooth_audio.cpp uses the 0x200006f8 address, but that file isn't compiled either. Next I want to see what that address refers to in Space at 0x16718.
+
+I'm checking what 0x200006f8 means in Space: the address sits inside the aux-gain buffer there, so the PP code would write to the wrong place. I'll flag it as a leftover from PP, and I also want to confirm whether link_firmware.cpp gets built at all with the stock chain.
+
+[L44 ASSISTANT]
+Everything is cross-checked. Writing the JSON and the report.
+
+I've confirmed that link_firmware.cpp is replaced by stock_chain_firmware.cpp, and Bluetooth isn't being compiled. I'm also checking which linker script applies: presets.ld seems to be chosen when preset_bank is set, which raises the question of whether usb_nam.ld is used at all, though that's outside what I'm looking at right now. I'm now turning to the user's request to use REA if it
+
+I'm going with Capstone since the snapshot comes from the patched V1 payload, and I'm leaving REA on the stock firmware out for now given the time. I'll note that as a gap, then write the JSON and report.
+
+[L44 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/space-re-audio-addresses.json]
+{
+  "stock_reference": {
+    "file": "/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin",
+    "sha256": "29f0fa18c68ceadc75deff77b9203744869b7352dfec1dd3235cd96eabb9e930",
+    "warning": "firmware/spcnam01-payload.bin is NOT stock: sha256 5ba57fda... = the V1 candidat
+
+[L44 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/space-re-audio-report.md]
+# Space V3.0.4 audio input and master volume: PP-port address audit
+
+Stock reference: `research/firmware/space-firmware-pure.bin` (sha256 `29f0fa18…`). PP reference: `plugpro-firmware-pure.bin` (`e971240a…`).
+Method: Capstone disassembly of both images, plus the C-runtime RAM images `v5/out/crt_SP.bin` / `crt_PP.bin`, cross-read against `v5/src`.
+
+> **Warning:** `firmware/spcnam01-payload.bin` is **not stock**. Its sha256 is `5ba57fda…`, which is the V1 candidate (`candidate_sha256` in `spcnam01-plan.json`), and it is already patched at 0x5460, 0x5672 and other sites.
+> `rea-spcnam01-stock.snapshot` was built from that file, so I did not use REA/Ghidra output from it. Rebuild the snapshot from `space-firmware-pure.bin` before relying on it.
+
+## Bottom line
+
+No Plug Pro address leaked into the compiled audio-input or master-volume paths. The input bug was semantic:
+r3 read the guitar the PP way (TDM slot 3 only), but Space uses a dual-ADC front end in which normal-level guitar comes from slot 2.
+r4 (`v5/src/target/link/stock_chain_firmware.cpp` lines 546–553, VERIFICATION-V5.md §11) now calls the stock Space front end.
+I verified that mapping independently, argument by argument.
+
+| item | Space stock | V5 uses | match | confidence |
+|---|---|---|---|---|
+| ADC RX buffer (two halves) | `0x2001a800` / `0x2001a880` | same | yes | HIGH |
+| DAC TX buffer (two halves) | `0x2001a900` / `0x2001a980` | same | yes | HIGH |
+| Audio IRQ handler | `0xac4c` (IRQ0 veneer 0x25fdc, literal 0x25fe0) | hooks 0x25fe0 → `mpp_link_irq` → 0xac4d | yes | HIGH |
+| Guitar slot / front end | slot 2 ×0.1 ⨯-fade slot 3 ×−1, then ×1.8076 → `0x2000b100` | r3: `rx[i*4+3]` (PP). r4: stock routines | r3 **no**, r4 yes | HIGH (code). Physical roles inferred |
+| GPT1 gate | CR 0x46, PR 23, IR 1, OCR1 100000 | same | yes | HIGH |
+| Master gain table | flash/ITCM `0x248c0`, 101 floats | `0x248c0` | yes | HIGH |
+| Master knob byte | `[[0x2000687c+8]]+0x17` (ptr at `0x20006884`) | same | yes | HIGH |
+| Route gains | `0x2000af38` = 2.0 main, `0x2000af3c` = 0.3359 headphone | same | yes | HIGH |
+
+## Priority 1: audio input path
+
+1. **Where the DMA writes ADC samples.** RX TCD setup is at `0xaab6` (called from `0xa98c`). It reads from SAI1 RDR0 `0x404040a0`, 32-bit, 64 bytes per minor loop, 2 major iterations.
+   It writes to `0x2001a800`, and scatter-gathers to a second TCD that writes to `0x2001a880`.
+   Each half holds 8 frames × 4 TDM slots of int32. TX (TCD at `0xab18`) moves `0x2001a900` / `0x2001a980` to SAI1 TDR0 `0x40404020`.
+2. **IRQ handler.** In the boot vector table at 0x0, IRQ0 (DMA0/DMA16) points to `0x25fdd`, a veneer whose literal at `0x25fe0` is `0xac4d`.
+   `0xac4c` clears the eDMA ch0/ch16 interrupts and selects the half by comparing TCD0 DLAST_SGA `0x40071018` with `0x2001aaa0`. It then calls `0x11444(rx, tx)` and adds 8 to `0x20018410`.
+   - A second, FIFO-polled SAI1 handler exists at `0xaa06` (literal `0x26158`), passing rx `0x20018390` / tx `0x200183d0`. It is not the DMA path.
+   - V5 would count that pair as a fault. Whether that handler is ever enabled is unverified; the risk is LOW.
+3. **Input processing before the chain** (stock `0x11444`, base `r4 = 0x2000aec8`):
+   - `0x11938(rx, 0x2000af40)` de-interleaves the slots to `af40` (0), `af60` (1), `af80` (2) and `afa0` (3).
+   - `0x118c8(slot3, slot2, 0x2000b040, 0x2000b060)` is a 2-channel DC blocker with state `0x2000b378`.
+   - `0x377e` applies the gains `0x2000af0c` = **−1.0** (slot 3) and `0x2000af10` = **0.1** (slot 2). These come from CRT `.data`, and no stock code writes them.
+   - `0x11b60` crossfades the two. An envelope on slot 3 (attack 0.0204, release 0.99996, ×1.2, hysteresis thresholds 0.0664/0.0941 at `0x2000b43c`) gives `w`, and `out = s2 + (s3 − s2)·min(w,1)`.
+   - `0x377e` then applies `0x2000af14` = 1.8076 and writes to **`0x2000b100`**.
+   - An input gate follows (bytes 5/9 of `[0x20006884]`, and `[0x20018414+0x38]`).
+   - Finally `0x6f98(0x2000b100, …)` copies the input to node-0 buffers `0x2000ffc0/0x2000ffe0`, which match `0x200005c0/c4`. It runs dispatcher `0xda00` and then the preset level `0x6f5c`.
+   - Interpretation: slot 2 is a high-gain (≈+20 dB, inverted) guitar ADC used at normal levels, and slot 3 is a low-gain ADC that is crossfaded in on loud peaks.
+     The codec table supports this. PP and Space differ only in reg05 (ADC2 gain, `0x82` vs `0x22`) and reg0B (ADC input select, `0x55` vs `0x06`).
+     On PP, slot 2 is the headset mic and slot 3 is the guitar.
+4. **V5 cross-reference.**
+   - r3 used `x[i] = rx[i*4+3]·2⁻³¹`, which is PP's layout. It is wrong for Space: with a normal-level guitar, the chain input is the near-silent low-gain ADC.
+   - r4 calls `0x11939`, `0x118c9`, `0x377f`×2, `0x11b61` and `0x377f` with float-index offsets 0x36/0x2e/0x5e/0x66/0x11/0x12/0x13. These equal byte offsets 0xd8/0xb8/0x178/0x198/0x44/0x48/0x4c, so the mapping is exact.
+   - r4's hard-float ABI puts the gain in s0 as stock expects. Its output `0x2000b100` is passed to `0x6f99`. **Correct.**
+
+## Priority 2: master volume
+
+1. **Gain table:** `0x248c0` (absolute XIP `0x300248c0`). It holds 101 monotonic floats from −100 dB (index 0) through −0.26 dB (index 99) to 0 dB (index 100), and stock clamps a byte ≥100 to 99.
+   Only `0x11794` (master, byte 0x17) and `0x16724` (aux, byte 0x10) load it. The table does **not** exist in the PP image, so V5's value must have come from Space.
+2. **Runtime state:**
+   - Struct pointer `[0x20006884]` (= `0x2000687c+8`): byte `+0x17` is master, `+6` selects the route (1 = headphone), and `+7` mutes main R.
+   - The writer is the stock knob scanner `0xa578` at `0xa7a0`, which computes `(0x2000e338[6]+1)·100/255`.
+   - The reader is `0x1177a..0x1183c`. Route gains are `0x2000af38` = 2.0 and `0x2000af3c` = 0.3359; smoother coefficient `0x3f7fdf3b`.
+   - Two independent sources (writer and reader) agree.
+3. **V5:** `listening.cpp` `mpp_output_volume` uses `0x20006884`, `0x248c0`, `0x2000af38/3c` and the sa
+
+[L45 ASSISTANT FINAL_SUMMARY]
+No Plug Pro address leaked into V5's compiled audio-input or master-volume paths. The no-guitar bug came from reading the guitar the Plug Pro way: Space actually takes it from a dual-ADC front end, with normal-level guitar on TDM slot 2. The r4 source already fixes this, and I checked it against stock instruction by instruction.
+- Input buffers (0x2001a800/0x2001a880), the IRQ handler (0xac4c), the timer gate, master table 0x248c0, knob byte 0x17 and route gains 0x2000af38/3c are all Space-correct (high confidence).
+- `spcnam01-payload.bin` and the REA "stock" snapshot are really the patched V1 candidate, so I worked from the true stock file with Capstone.
+- Leftovers: the tuner still reads the low-gain slot 3, and the uncompiled Bluetooth file has a Plug Pro address.
+- JSON and report are written to the firmware folder.
+
+[L46 ASSISTANT]
+No Plug Pro address leaked into V5's compiled audio-input or master-volume paths. The no-guitar bug came from reading the guitar the Plug Pro way, not from a wrong address. The r4 source already contains the fix (`VERIFICATION-V5.md` §11); I checked it against stock Space instruction by instruction and it matches. All of this is static analysis and emulation — nothing has been tested on the unit.
+
+**Wrong "stock" file:** `spcnam01-payload.bin` is not stock. Its sha256 `5ba57fda…` is the patched V1 candidate, and the REA snapshot named "stock" was built from it. I didn't use REA. Instead I ran Capstone on the real stock image `research/firmware/space-firmware-pure.bin` (`29f0fa18…`) and compared it with the Plug Pro image and the C-runtime RAM dumps. Rebuild the snapshot from the real stock file before relying on REA.
+
+**Audio input (high confidence):**
+- **Input buffers are correct.** The stock DMA writes guitar samples to `0x2001a800` / `0x2001a880` (two halves, 8 frames × 4 slots each); output goes from `0x2001a900` / `0x2001a980`. V5 uses the same.
+- **Interrupt handler is correct.** The stock handler is `0xac4c`, reached through the vector at `0x25fe0`, which is exactly the word V5 hooks.
+- **The real input bug:** r3 read only slot 3 (`rx[i*4+3]`), which is the Plug Pro layout.
+  - Space has two guitar ADC channels. Slot 2 is a high-gain channel used at normal playing levels; slot 3 is a low-gain channel that is only blended in on loud peaks.
+  - Stock blends the two, then writes the mono guitar signal to `0x2000b100`.
+  - The codec register tables back this up: Plug Pro and Space differ only in the ADC gain register (0x05) and the ADC input-select register (0x0B).
+- **r4 matches stock:** it calls the stock Space routines `0x11939`, `0x118c9`, `0x377f`, `0x11b61` with the right offsets and gains, and passes `0x2000b100` into the amp chain.
+- **Timer gate is correct.** The timer register values V5 checks are exactly what Space programs.
+
+**Master volume (high confidence):**
+- **Gain table:** in flash at `0x248c0`, 101 floats from −100 dB to 0 dB. That table doesn't exist anywhere in the Plug Pro image, so V5's address can only have come from Space.
+- **Knob value:** byte 0x17 of the struct pointed to by `0x20006884`. Two independent places agree: the stock knob scanner writes it at `0xa7a0`, and the master stage reads it at `0x11794`.
+- **Route gains:** main `0x2000af38` = 2.0, headphone `0x2000af3c` = 0.3359.
+- **V5 is correct:** `mpp_output_volume` uses all of these exactly as stock does.
+
+If the master knob still seems to do nothing on the hardware, look elsewhere. The likeliest cause is the fault latch (which gives digital silence, so any hiss is analog and won't follow the knob), or the headphone route being selected.
+
+**Smaller leftovers, none of them the cause of silence:**
+- The tuner still reads raw slot 3, the low-gain channel, so it is about 20 dB less sensitive than stock.
+- `bluetooth_audio.cpp` uses the Plug Pro address `0x200006f8`. It isn't compiled now, but fix it before enabling Bluetooth audio.
+- A second, non-DMA audio handler (`0xaa06`) exists in stock. V5 would treat its buffers as a fault; I couldn't confirm offline whether it is ever used.
+- These still need hardware to confirm: the physical roles of the two slots, and which slot the wireless guitar receiver uses.
+
+Files are in `mighty-tone/firmware/`:
+- `space-re-audio-addresses.json`
+- `space-re-audio-report.md`

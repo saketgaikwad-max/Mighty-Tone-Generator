@@ -1,0 +1,365 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: c0997be3-c82b-4908-a537-ccb5b0bfc442.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/c0997be3-c82b-4908-a537-ccb5b0bfc442.jsonl
+
+[L1 USER]
+<timestamp>Thursday, Nov 26, 2026, 10:58 PM (UTC+5:30)</timestamp>
+<user_query>
+MANDATORY: Read these docs IN FULL before any analysis:
+1. mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md
+2. mighty-tone/docs/FIRMWARE-HANDOFF-V3.md
+3. mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md
+4. mighty-tone/firmware/v5/VERIFICATION-V5.md
+
+Also check: mighty-tone/docs/NORTH-STAR-VISION.md for North Star alignment.
+
+## Problem
+The user tried to flash `mighty-tone/firmware/NGA30W_SPCNAM01_v5_seeded_r23.bin` to their NUX Mighty Space amp but it failed silently. A BLE version query script confirmed the amp is still running older firmware (build date ~20241814, which is r17). R23 did not take.
+
+## Evidence already gathered
+1. DFU header bytes [0..63] of r22 and r23 are BYTE-FOR-BYTE IDENTICAL — same `NUX DFU` magic, same `MIGHTY SPACE DFU` device string, same `8b07 e500 0200 0000` and `2795 57c1` bytes. DFU packaging is not the issue.
+2. Both binaries are 15,009,675 bytes — same as all older working builds.
+3. `strings` output shows r23 has `20241014` at offset 532 (stock NUX build date) but does NOT contain `SPCNAM01` as a plain string — this is suspicious because the r23 agent claimed to patch the version hook to return `SPCNAM01`.
+4. R22 has `pGPLUGPRO` at offset 135604 (the old broken Plug Pro leftover). R23 does not — indicating something changed in that region.
+5. 21,427 bytes differ between r22 and r23.
+6. The r23 agent said it modified `space_image_builder_v5.py` to make the binary fit (audio code region was 12B too small).
+
+## Most likely root causes to investigate
+1. **Internal firmware CRC not updated**: Most NUX firmware has an internal CRC/checksum that the bootloader validates before jumping. If `space_image_builder_v5.py` was modified and introduced a bug in CRC calculation, the bootloader rejects r23 and falls back to the backup partition (r17). This is the most likely cause.
+2. **Version hook not actually patched**: The `SPCNAM01` string doesn't appear in the binary as a plain string. The r23 agent may have patched bytes at the wrong address, or the hook patches the reply buffer dynamically without storing `SPCNAM01` as a static string.
+3. **Linker script change broke memory layout**: The r23 agent modified `usb_nam.ld` and moved code sections to fit. If the linker script puts something at a wrong address, the firmware could crash on boot before audio even starts, triggering watchdog rollback.
+
+## Your task
+1. Read `mighty-tone/firmware/v5/src/target/link/space_image_builder_v5.py` and identify what it changed vs the git history (look at git log / git diff for this file).
+2. Find where the internal firmware CRC/checksum is computed and embedded. Check if r23 has the right CRC.
+3. Read the r23 source files that were changed: `stock_chain_firmware.cpp`, `nam_controls_runtime.cpp`, `preset_runtime.cpp`, `usb_nam.ld`.
+4. Identify the specific bug(s) causing the flash failure.
+5. Fix the bug(s) and rebuild r23 properly.
+6. The rebuilt binary must:
+   - Successfully validate (bootloader CRC must be correct)
+   - Have `SPCNAM01` in bytes [4..11] of the version query reply (verifiable via the fw_check.py BLE script)
+   - Pass all 30 static checks from VERIFICATION-V5.md §24
+   - Be bit-identical to r22 in audio taps (NP 8 clip meter is new, but audio path unchanged)
+   - Output to: `mighty-tone/firmware/NGA30W_SPCNAM01_v5_seeded_r23.bin` (overwrite)
+   - Update SHA-256 in VERIFICATION-V5.md §24
+
+## Constraints
+- Do NOT modify any preset data or the seeded bank
+- Do NOT introduce CC 29, 30, 83 or SysEx F0 43 58 40 anywhere
+- Do NOT change the NAM marker location (stays at p[125..127])
+- Preserve all r22 functionality
+- If the fix requires reverting the `space_image_builder_v5.py` changes and finding a different way to fit, do that
+
+Return: root cause identified, what was fixed, new SHA-256, and summary of verification results.
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the mandated docs, then dig into the builder and the r23 binary.
+
+I'm going to read through the docs first, as required, and they may be long, so I'll begin.
+
+[L4 ASSISTANT]
+The platform reference already lists r23 as done, with a sha of 3a1b3ca1. I want to check that against the source, so I'll open VERIFICATION-V5.md, which runs 1746 lines. The user asked for the full file, but the later sections (§20-§24) matter most, so I'll read it in chunks and focus on the r22 and r23 parts.
+
+[L6 ASSISTANT]
+Docs read. Now let me look at the builder, the container format code, and the r23 build dir.
+
+So r23 is the documented target. The user's claim is that strings shows `20241014` at offset 532 but no SPCNAM01, so I'm checking whether SPCNAM01 might be encoded as instructions or sit in .banktext.constants instead. The container header also mentions SPCNAM01 alongside the identity string, so I'll look at whether earlier builds placed it there.
+
+I'm checking whether r22 actually contains "SPCNAM01" as a string. I'm also puzzled by the version bytes, since I can't tell whether the user's script printed "20241814" or I'm misreading "20241014" followed by "1638". The real question is the container checksums: the header bytes are identical between r22 and r23, which shouldn't be possible if they cover the payload, so I want to see how the builder's container code computes them.
+
+[L8 ASSISTANT]
+Container packaging goes through `NuxContainer` in `research/firmware/space_patcher.py`. Checking how it handles checksums, and comparing the binaries.
+
+I'm looking at space_patcher.py in research/firmware, where NuxContainer builds the container, and I want to see whether it does any checksum handling.
+
+[L9 ASSISTANT]
+The container doesn't seem to carry any outer checksums in this code, though my notes from the firmware research mention MD5, Fletcher-32, CRC-32, and image CRCs, which I think came from a different project. I'm going to check whether the 28-byte record header holds per-page CRCs, then look at the rest of write_payload and the module constants.
+
+[L10 ASSISTANT]
+I've ruled out container checksums, since earlier builds with this same approach flashed fine. Next I'm checking whether the payload has an internal CRC the bootloader validates, but earlier payload changes flashed without issue, so that looks unlikely. The headers matching between r22 and r23 also fits, since every build shares the stock header.
+
+I'm questioning whether the stock version reply matters here, since every build from r6 through r22 reports the same build date, so it can't tell r17 from r22. The only real signal is the missing SPCNAM01 string. That means either r23 never flashed or the hook isn't running over BLE, and I still don't know which.
+
+The bootloader check is ruled out, so the open question is whether the SPCNAM01 hook just doesn't respond over BLE. The emulation only covered channels 0 and 1, so I'll look at how fw_check.py talks to the amp.
+
+The container has no outer checksum, and every build since V2 used the same packaging, so the CRC theory needs proof first. Next I'll check whether SPCNAM01 is really in the r23 payload.
+
+[L10 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware && python3 - <<'EOF'
+import sys
+sys.path.insert(0,'../research/firmware')
+from space_patcher import NuxConta]
+
+[L11 ASSISTANT]
+The 0x3667fc offset puts SPCNAM01 across a 512-byte page boundary, four bytes in each page, which is why `strings` missed it. That explains the third piece of evidence as benign. The fourth, the removed pGPLUGPRO string, was a deliberate product-string removal. Next I'll move on to fw_check.py.
+
+Evidence 3 and 4 are benign: SPCNAM01 is split across a page boundary by the record header, and pGPLUGPRO was deliberately removed in r23. Next I'll run the BLE check script.
+
+[L12 ASSISTANT]
+I'm checking the BLE parser, which strips the header and one timestamp byte, and that works for bytes 4 through 12. But a 45-byte reply would arrive across several notifications, each with its own header, and a timestamp might land before the F7 terminator. I'm also questioning the reported "20241814": I suspect the real reply was "20241014", and I want to know whether a timestamp byte could be getting embedded in the notification.
+
+I'm working through how the BLE packets are framed: the continuation packets carry only a header byte, and with the default 23-byte MTU the first packet holds bytes 4 through 11 of the reply. That means the parser's byte offsets are fine for the first packet, but it can't explain the "20241814" value, so I'll note it as a possible typo and not rely on it. I also need to check whether the BLE module answers the version query itself, since that would bypass the MCU entirely.
+
+Next I'm checking whether I can query the amp over Bluetooth from here, using only read-only version and NP page reads, though I'll first see whether the sandbox allows it. Meanwhile I'll trace the r23 payload's jump and the version-probe routine statically, and compare the bank-copy range against r22.
+
+I'm checking the image size against the owned flash range, and it fits. Next I'm wondering whether the bootloader validates an image CRC or length field, since the payload's own header layout would decide that. Earlier revisions have booted on the amp with arbitrary changes, which suggests there's no strict check, but I want to confirm it in the stock payload's start region.
+
+I'm checking whether a CRC over the payload would block the image, but earlier builds with changed payloads booted fine, so there's likely no full-image check. I'm wondering whether only a specific region gets validated, and whether the new hook at 0x1502c falls inside it.
+
+I'm checking whether the DFU page records carry a per-page checksum that depends on the data. If they did, the modified builds should have failed, but they flashed fine, which suggests no such check. To be sure, I'll compare the header bytes across the stock and r23 images for every page and look at one header in detail.
+
+The version reply check only reads bytes 4 to 11, so it separates r23 from r6–r22 but can't tell r17 from r22. I'm checking the DFU page-record headers for a per-page checksum next.
+
+[L12 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware && python3 - <<'EOF'
+import sys, zlib
+sys.path.insert(0,'../research/firmware')
+from space_patcher import Nu]
+
+[L13 ASSISTANT]
+Page headers turned out to have no checksum, and r23's container differs from stock only in payload data, the same as r4 and r10a, which already booted on hardware. That rules out the container-level hypothesis. Next I'm wondering whether the payload carries its own image CRC, and I'm leaning toward testing empirically instead: r4, r10, r10a and r12 all booted with payload changes, so I want to confirm r23 does too.
+
+I'm checking whether the payload tail holds a CRC by comparing a crc32 of the payload against its last word, and I'm treating the partition layout as the next suspect, since there's no sign of a dual-bank scheme.
+
+The container hypothesis is out, so I'm considering whether the amp is simply still running the old image. If r23 had been flashed and crashed, I'd expect a dead or red-LED unit rather than a clean rollback to r17, and I don't see any dual-bank scheme in the partition layout to support that. That leaves either a flash that never completed or r23 running with a version hook that isn't answering over BLE. To tell those apart, I need to check whether the BLE version query actually reaches the 0x1502c handler.
+
+I'm going to verify the hook's register usage against the stock router, since a mismatch there could explain why the version query isn't answering on hardware. I'm checking how mpp_probe_version reads its info block and whether my tail-call into 0x1502c keeps the arguments the caller expects.
+
+Next I'm checking whether the user flashed anything after r17, so I'm going through the handoff chat summaries for r15 to r22 to see what was actually applied to the amp.
+
+Still going through the handoff summaries for r15 through r22, so I can see what was actually applied to the amp.
+
+Page headers carry only an opcode and a page index with no checksum, but r23's container differs from stock only inside page data, as r4 and r10a did, and both of those flashed and booted. I'm checking the flash history for r15–r22 and how r23 was described next.
+
+[L14 ASSISTANT]
+I'm checking the source for `mpp_probe_version` in `stock_chain_firmware.cpp`, though there's only one commit in the git history. I'm also looking for an archived r22 baseline to diff against, since the r22 build directory has no sources and the r23 baseline may only contain objects.
+
+[L15 ASSISTANT]
+Static checks on r23 all pass. Now I'll read the `mpp_probe_version` source and the r23 changes to the linker script.
+
+I need to check where the mpp_probe_version source comes from, and whether the current source rebuilds the r23 ELF bit-for-bit.
+
+[L16 ASSISTANT]
+Source hashes match the r23 record. Let me read `mpp_probe_version` and the related part of `stock_chain_firmware.cpp`.
+
+[L17 ASSISTANT]
+I'll compare this body against the stock version handler at 0x1502c, disassembling the stock payload with capstone.
+
+I'm checking whether the stock reply sender at 0x15238 takes (out, len, channel), since mpp_probe_version calls 0x15239 with those same arguments. To confirm that, I'll disassemble the stock version handler at 0x1502c through 0x150b2 and the router entry at 0x150e0 to see which registers carry the arguments.
+
+I'm looking at the disassembly region around 0x150e0 to trace how the router enters the handler.
+
+[L17 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone && python3 - <<'EOF'
+from capstone import *
+p=open('research/firmware/space-firmware-pure.bin','rb').read()
+cs=Cs(CS_]
+
+[L18 ASSISTANT]
+I'm checking the stock branch at 0x151a0 rather than jumping straight to 0x15238, and assuming it sets up the call with the channel already sitting in r2. Next I want to find where the version query is routed from, starting with the router at 0x151ac that calls 0x1502c with the channel.
+
+I'm checking the range from 0x151a0 through 0x15238 to see how that block hands off the call.
+
+[L18 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone && python3 - <<'EOF'
+from capstone import *
+p=open('research/firmware/space-firmware-pure.bin','rb').read()
+cs=Cs(CS_]
+
+[L19 ASSISTANT]
+Next I'm checking the router order: the 0x150c6 handler matches first, then 0x10ec8, and 0x150e6 is tested for the `F0 43 58` prefix with byte[3] equal to zero, which I'm working through as a flag computation.
+
+Now I'm moving on to the r23 code: I'm disassembling the mpp_probe_version function at 0x2030f15c from the BANKCODE load image, which maps to payload offset 0x36615c.
+
+The router calls `0x1502c` with channel in r2, and stock sends via `0x15238(buf, 45, channel)`, matching r23's C body. Next I'm disassembling the shipped r23 `mpp_probe_version` from the BANKCODE image.
+
+[L19 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware && python3 - <<'EOF'
+from capstone import *
+p=open('spcnam01-v5-payload-seeded_r23.bin','rb').read()
+cs=Cs(C]
+
+[L20 ASSISTANT]
+The literal at 0x2030f1e4 resolves to an identity pointer, likely 0x2030f7fc, and the SPCNAM01 payload at 0x3667fc maps to that same run address, so this checks out. The `bl 0x2030f6ec` call is memclr4, which has been moved into BANKCODE.
+
+Checking the BLE path now: the request comes from the phone through the BLE module and over UART to the MCU, and the 45-byte reply goes out via 0x15238 on channel 1. If the patch were running, the MCU should be sending SPCNAM01, so its absence means either the patch isn't flashed or the BLE module is answering the version query itself from its own cache.
+
+Weighing whether the flash itself is what failed: the packaging matches the earlier builds that flashed fine, so I'm checking whether the updater does any content validation that r23 might trip.
+
+I'm checking whether the DFU flow could explain this: if r23 had been written and then crashed at boot, the amp wouldn't be answering over BLE at all, so it's still running some firmware. The bootloader keys off a boot flag at 0x3003d000, and there's no A/B partition to fall back to, so I'm looking at whether an interrupted or erased flag would leave the amp in the updater instead.
+
+The amp should report r23 through the NP page 1 value (0x7FF for r23, 1 for older builds) and the NP 112 error code, independent of the BLE version hook. If NP shows 0x7FF but the version reply still shows the old date, the problem is the BLE reply path rather than the flash. I'd need Bluetooth access to the amp to run that read, so I'll check whether it's available.
+
+I'm weighing whether to touch the amp at all: a read-only BLE scan is harmless, but the user only asked for a fix and rebuild, so I'm checking whether it's worth doing before I write the script that reads the NP status page instead.
+
+I'm checking whether the BANKCODE copy range matches the payload: the copy covers 0x2030f000 to 0x203146ac and reads from 0x303a6000, and the r22 build reaches the same storage region. The bigger question is whether r22 was ever on the hardware, since the handoff says it was only built, and I want to see what changed in the BANKCODE limit between r14 and r22.
+
+I'm wondering whether the updater flashes the image unconditionally, or whether it skips the write when the identity and version string already match what's on the device. The earlier builds with the same identity flashed fine, so a version-based skip doesn't seem likely. The remaining question is whether the BLE version reply could be coming from somewhere other than the code I patched.
+
+I'm checking whether the BLE version query goes through the same router as the one I patched, since an emulated call with channel 1 doesn't prove the real BLE path reaches 0x151ac. I'll search the stock payload for branches into 0x151ac and 0x1502c, and look for any other function that builds the F0 43 58 10 reply.
+
+I'm going to search the stock payload for every branch into 0x151ac and 0x1502c, and look for any other routine that builds the F0 43 58 10 reply, to confirm the BLE version query actually goes through the code I patched.
+
+The shipped mpp_probe_version matches its source and uses the stock calling convention. Next I'll find every caller of router 0x151ac and the version handler in the stock image, since the earlier emulation called the router directly and doesn't show that the BLE UART path reaches it.
+
+[L20 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone && python3 - <<'EOF'
+from capstone import *
+p=open('research/firmware/space-firmware-pure.bin','rb').read()
+cs=Cs(CS_]
+
+[L21 ASSISTANT]
+Only one site calls the router, at `0xce22`. Checking that it serves both USB and BLE:
+
+I'm looking at the single router call site at 0xce22, and next I want to check the 0xce00 region to see whether the SysEx complete handler is reached from both channels.
+
+[L21 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone && python3 - <<'EOF'
+from capstone import *
+p=open('research/firmware/space-firmware-pure.bin','rb').read()
+cs=Cs(CS_]
+
+[L22 ASSISTANT]
+I'm tracing the version query through the BLE path to the r23 hook, and if r23 were running, the reply would come back as SPCNAM01. Since the amp isn't answering that way, I'm concluding the flash didn't take, and I'm looking at how the packaging is structured.
+
+I'm checking whether the bootloader validates anything in the payload before committing, but the container headers match stock and carry no payload CRC, so nothing in the file itself seems to explain the failure.
+
+I'm weighing whether the failure could come from the BLE module itself answering the version query with a stale or cached reply. If it did, my parser might pick that up instead of the MCU's response, so the SPCNAM01 inference isn't airtight. Short of that, the likeliest explanations are on the user's side: the wrong mode, a different file, or a reported updater error.
+
+I'm sketching a small read-only script to pull NP pages 0 and 1 and the version reply over BLE, handling multi-packet responses, since the NP 1 value is the cleanest test for whether r23 is actually running. I'll check whether bleak is available and try it against the amp with a short timeout, and if the device doesn't respond, I'll just leave it there.
+
+I'm going to check the build script and confirm the toolchain is available, then rebuild r23 into a scratch directory so I can compare the output hash against the original. I'll also rerun the static verification to confirm the earlier passing result still holds.
+
+Next I'm going to run the full boot emulation on the r23 payload, since a crash at reset would point to a different cause than a failed flash, and I'll check how emulate_v5.py is invoked first.
+
+The MCU's single MIDI parser routes both transports, so a running r23 would answer the BLE version query with SPCNAM01 with no BLE-only bypass. I'm rebuilding r23 from scratch to confirm it matches its source, then running the boot emulation.
+
+[L23 ASSISTANT]
+I'm noticing the build flags don't list MPP_ACTIVE_CHAIN_PROTOTYPE, even though kFeatureBits bit 3 is set to 1. I suspect build_link_firmware adds it when --active-chain is passed, but that's not critical. Next I'll rebuild into out/r23-rebuild-check.
+
+[L24 ASSISTANT]
+The link step failed and the error was hidden. Rerunning with output visible:
+
+The link step failed, and its output was suppressed, so I can't see the error yet. My guess is the sandbox is blocking the zig cache under ~/.cache/zig. I'll rerun the firmware link command directly without redirecting stdout so the actual message shows up.
+
+[L24 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src && python3 tools/build_link_firmware.py "$PWD/../out/r23-recheck/elf" \
+  --stock-chain --m7-conv --f]
+
+[L25 ASSISTANT]
+The sandbox blocks zig's global cache. I'll point the cache at a workspace directory.
+
+[L26 ASSISTANT]
+The ELF rebuilds bit-identically (`551721fa…`). Now the payload, container and seeded bank, written into a scratch dir:
+
+The ELF binary matches bit-for-bit now. Next I'll rebuild the payload, container, and seed inside the recheck directory, copying over the two scripts since they resolve their output paths relative to their own location. The CRT check runs emulation directly rather than being deferred, which is fine.
+
+[L28 ASSISTANT]
+The log is empty, so the process may have been killed silently, possibly by a crash. I'll run it directly to see what actually happens.
+
+[L29 ASSISTANT]
+Exit 132 is SIGILL: the Unicorn emulator's JIT can't run inside the sandbox. Rerunning outside it (this writes only into the scratch dir):
+
+Exit code 132 means SIGILL, an illegal instruction fault, which here points to Unicorn's JIT failing inside the sandbox because it needs executable memory mappings. I'll run it with all permissions so the JIT can map that memory.
+
+[L30 ASSISTANT]
+I'm checking whether seed_r23.py writes outside its own OUT directory; it doesn't touch the firmware/ root, so the reviewer's concern was off. A safer route might be running only the payload step with a defer flag, but the builder's CRT check still needs emulation, and that would be skipped.
+
+The rest of the plan is to run the payload step with the defer flag, so the CRT check gets skipped but the payload bytes should match regardless, since that check doesn't modify anything. Both runs stay in the sandbox, so I don't need elevated permissions, and then I'll compare the hashes.
+
+I'm switching to a lower-privilege path: the builder's `--defer-emu` flag skips only the C-runtime emulation check, so the rebuild can run inside the sandbox.
+
+[L31 ASSISTANT]
+The full chain (ELF, payload, seeded payload, container) rebuilds bit-identically to the r23 file. Now I'll rerun the static verifier and review the existing r23 emulation logs.
+
+The rebuild came out bit-identical, so next I'm checking whether verify_r23.py relies on emulation, and I'll run it in the sandbox to see. Booting emulation directly won't work there because it fails with SIGILL. The earlier agent's r23 emulation logs should be available, so I'm considering reading those. One thing I don't see logged is a full reset-boot run with emulate_v5.py on r23. Only the extended variant appears in §24.
+
+I'm checking the emulation log at emu/emulation-v5-extended.log to confirm the reset-to-amp_init boot path, since the earlier run went from reset through 0x5b30 to amp_init.
+
+[L32 ASSISTANT]
+I've confirmed the r23 file checks out, so the defect isn't in the image itself. That points toward the flash not actually being written, or the amp running r23 while the BLE reply goes wrong, which I can rule out on the MCU side. The BLE module's behavior is still an open question, and it's outside this reverse-engineering scope.
+
+Next I'm checking whether the amp has an A/B backup partition: the payload is about 14.2 MB starting at 0x30040000, so a second image wouldn't fit unless the flash is much larger than I'm assuming. The bootloader sits outside the DFU payload, so it's outside this reverse-engineering scope. My plan is to write a BLE query script that requests NP 1 and NP 0 plus the version on the amp.
+
+I'm working out the BLE-MIDI framing for the SysEx reply, since the NP query and its 15-byte response have to be parsed correctly. My plan is to drop each packet's header byte, then treat any high-bit byte followed by another high-bit byte as a timestamp and remove it.
+
+Now I'm working out how to handle timestamp bytes in the BLE-MIDI SysEx framing. Treating any high-bit byte followed by another high-bit byte as a timestamp gets tricky when F7 is followed by the next packet's timestamp, so I'm settling on treating F0 and F7 as status bytes. Next I'll check how the 5×7-bit version values decode.
+
+I'm checking whether the existing USB status script will show the NP page 1 value, which should come back as 0x7FF. I'll look at that script to confirm it prints page 1.
+
+The r23 file passes all 30 static checks and emulates correctly, with no firmware bug found, so I'm checking NP page 1 to separate "never flashed" from "flashed but behaving differently on hardware." I'm also checking whether the existing USB query tool can read that page.
+
+[L33 ASSISTANT]
+The page-1 entry looks like the schema, which matches what the USB run showed, and r23 resolves to 0x7FF. Next I'll write a BLE check script v2 that reads the version and NP 0 and NP 1 with more robust BLE-MIDI parsing, saving it as firmware/v5/fw_check_r23.py in the workspace and leaving the Desktop file alone.
+
+The USB tool already reads page 1 (0x7FF on r23, 0x1 on r6–r22), so I'm adding a read-only BLE checker next that covers NP 0 and NP 1.
+
+[L33 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/fw_check_r23.py]
+#!/usr/bin/env python3
+"""Read-only BLE check of which SPCNAM01 build is running (no writes to amp state).
+
+Sends only: version query F0 43 58 00 F7, NP page 0, NP page 1.
+  NP 0 == 0x4E4C4B31 ('NLK1')  -> any V5 build (r6+)
+  NP 1 == 0x7FF                -> r23 (r9..r22 report 1)
+  version [4..11] 
+
+[L34 ASSISTANT]
+Testing the parser offline against synthetic BLE-MIDI packets, including a reply split across notifications:
+
+I'm running a quick offline test of the parser on a synthetic packet sequence, using a split NP reply to check that it decodes correctly.
+
+[L34 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import types, sys
+sys.modules['bleak']=types.SimpleNamespace(BleakScanner=None,Bleak]
+
+[L35 ASSISTANT]
+The parser handles both cases. Now I'll record the investigation in VERIFICATION-V5.md §24 (the SHA-256 is unchanged) and clear the scratch zig caches.
+
+I'm updating VERIFICATION-V5.md §24 with a new §24.6 on the r23 flash failure, keeping the SHA unchanged and the write concise. I'm also weighing whether to clear the zig caches while keeping out/r23-recheck as evidence.
+
+[L35 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+OLD: - **Meter semantics:** `[0]`/`[3]` see whichever pair is routed; during a route change both pairs briefly carry signal. Counters are u32 and wrap after about 6.2 hours of continuous full clipping (2 × 16 samples × 6 kHz blocks).
+- All §21.7 and §23.5 items still apply.
+NEW: - **Meter semantics:** `[0]`/`[3]` see whichever pair is routed; during a route change both pairs briefly carry signal. Counters are u32 and wrap after about 6.2 hours of continuous full clipping (2 × 16 samples × 6 kHz blocks).
+- All §21.7 and §23.5 items still apply.
+
+### 24.6 Field report 2026-11-26: r23 flash "did not take" — no defect in the r23 file
+
+**Report.** After a flash attempt, the BLE version query (`fw_check.py`) returned a build date at `[4..11]`, not `SPCNAM01`.
+
+**Suspects checked (all VERIFIED offline, `out/r23-recheck/`):**
+- **Container / bootloader CRC: refuted.** The NUX DFU v2 container has no checksum field (`space_patcher.py`: the file-size word at 0x08 is the only integrity field). All 27,793 record headers in r23 are byte-identical to stock, and so are r22, r10a and r4 (opcode plus page index only, with no per-page CRC). Like every earlier image, r23 differs from the stock container only inside the 512-byte page data. r4 and r10a, packaged the same way, flashed and booted on hardware. Identical header bytes `[0..63]` in r22 and r23 are therefore expected.
+- **"`SPCNAM01` missing from the file": explained.** The string is in the payload at `0x3667fc`, which is byte 508 of a 512-byte page. In the container, the 28-byte record header splits it 4 + 4, so `strings` on the `.bin` cannot find it. `pGPLUGPRO` is absent because r23 deleted the Plug Pro product string (§24.1); that is intended.
+- **Version hook: correct.** `0x1502c` holds `dff800f0 5df13020`, which loads `mpp_probe_version` at 0x2030f15d. The shipped BANKCODE disassembly matches the source. The stock router `0x151ac` is reached from exactly one site, the shared USB/BLE MIDI parser `bl 0x151ac` at `0xce22` (capstone, stock payload), and its `F0 43 58 00` branch is `b 0x1502c` at `0x151ee`. A running r23 therefore answers the BLE query with `SPCNAM01`.
+- **Linker / layout / boot: no change from §24.3–24.4.** `verify_r23.py` re-run gives 30/30 PASS. Emulation logs give: boot to `0x5b30`, `amp_init` OK, 0 faults, all 11 patch sites OK, and audio taps SHA-identical to r22.
+- **Reproducibility.** A clean rebuild from `src/` (with `ZIG_GLOBAL_CACHE_DIR` in the workspace; the builder was run with `--defer-emu`, which affects only the C-runtime emulation check) gives ELF `551721fa…`, unseeded payload `f433e246…`, seeded payload `983dc3f0…` and container **`3a1b3ca1815c3a5ed3618e4011ba5ca8226bc2ef3eb5c3aae57213dba9aa8537`**, bit-identical to the released file.
+
+**Conclusion.** The file is not the cause, and no rebuild is needed; the SHA-256 above stands.
+- If r23 had been written and crashed, there would be no BLE reply at all: the payload holds a single application image at `0x30040000`, and no backup image exists in it.
+- The amp answering like r6–r22 therefore means r23 was never written. Re-run the DFU procedure (§8 rung 1) and confirm that the updater reports completion.
+- The bootloader is outside the DFU payload and has not been reverse-engineered. Whether it has any pre-write rejection path **needs a check against the RE**.
+- `fw_check.py` cannot identify the build: r6–r22 all return the same stock date. Use `fw_check_r23.py` (BLE, read-only: version, NP 0, NP 1) or `query_v5_status.py` (USB). NP 1 = `0x7FF` means r23; `0x1` means r9–r22. If NP 1 = `0x7FF` but the version reply has no `SPCNAM01`, the BLE module is altering the reply, which would be a new finding.
+
+[L36 ASSISTANT FINAL_SUMMARY]
+There is no bug in the r23 file, so I didn't change any firmware. The amp is answering like r6–r22, which means r23 was never written to it. Re-flash the same file through DFU, confirm the updater reports completion, and check NP page 1 (0x7FF means r23 is running).
+
+[L37 ASSISTANT]
+I found no defect in the r23 file, so I didn't change or rebuild anything. All three suspected causes are ruled out. The amp is behaving as if r23 was never written to it, so the same file should simply be flashed again. The SHA-256 is unchanged: `3a1b3ca1815c3a5ed3618e4011ba5ca8226bc2ef3eb5c3aae57213dba9aa8537`.
+
+**Why each suspected cause doesn't hold:**
+- **Checksum/CRC:** the NUX DFU container has no checksum. The only integrity field is the file-size word. Every page-record header in r23 is byte-identical to stock, and so are r22's, r10a's and r4's. r4 and r10a are packaged exactly the same way, and both flashed and booted on your amp. So identical header bytes in r22 and r23 are expected, not a sign of a problem.
+- **`SPCNAM01` missing from `strings`:** the string is in the firmware at offset 0x3667fc, which falls 508 bytes into a 512-byte page. Each page in the container has a 28-byte header in front of it, so the string gets split 4 + 4 and `strings` can't see it.
+- **`pGPLUGPRO` gone:** r23 deliberately removed that old Plug Pro string.
+- **Version hook:** the patch at 0x1502c correctly points at the new version handler, and the shipped code matches the source. The stock firmware has one MIDI parser shared by USB and BLE, and it is the only path to the version handler. A running r23 would therefore answer your BLE query with `SPCNAM01`.
+- **Linker script / layout:** the boot emulation logs show no faults and all 11 patch sites check out. Audio is bit-identical to r22.
+- **Builder change:** the only change to `space_image_builder_v5.py` is the version-hook jump. The 12-byte fit was done by moving two small items into the copied-code region, and both check out.
+
+**Verification:**
+- **Static checks:** `verify_r23.py` gives 30/30 PASS.
+- **Clean rebuild:** a rebuild from source produced the same ELF, firmware image, seeded image and final `.bin`, bit for bit. I ran the builder with `--defer-emu`, because the sandbox blocks the emulator; that flag skips one emulation check and doesn't change the output. I used only the earlier r23 emulation logs and did not re-run emulation.
+- **Bank, marker, CCs:** the preset bank and seeded slots are identical to r22, the NAM marker is still at p[125..127], and no CC 29/30/83 or `F0 43 58 40` was added.
+
+**Why I think the flash never happened:** the firmware holds only one application image, so if r23 had been written and then crashed on boot, the amp wouldn't answer over BLE at all. There is nothing older for it to fall back to.
+
+**Your BLE script can't tell builds apart:** `fw_check.py` reads the build date, and r6 through r22 all return the same stock date. It can't tell r17 from r22.
+
+**Next steps:**
+1. Re-run the DFU flash (hold USB + CHANNEL at power-on, then NUX Device Updater 2.2.1) and make sure the updater reports completion.
+2. Check the result with the new read-only `firmware/v5/fw_check_r23.py`, or `query_v5_status.py` over USB. NP page 1 reads `0x7FF` on r23 and `0x1` on r9–r22.
+3. If NP 1 reads `0x7FF` but the version reply still lacks `SPCNAM01`, the separate BLE module is changing the reply. That would be a new finding.
+
+The bootloader isn't in the firmware file and hasn't been reverse-engineered. We'd need to check the RE to know whether it can reject an image before writing.
+
+I added these findings as §24.6 in `VERIFICATION-V5.md`. The rebuild is in `firmware/v5/out/r23-recheck/`.

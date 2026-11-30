@@ -1,0 +1,1071 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 10714bfc-7a4a-4d8b-a29d-e95a8627d29e.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/10714bfc-7a4a-4d8b-a29d-e95a8627d29e.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 18, 2026, 6:05 PM (UTC+5:30)</timestamp>
+<user_query>
+URGENT: The NUX Mighty Space with V5 r2 firmware is producing very low volume output — user has to crank master volume to max AND add +12 dB per preset just to hear anything. Even the stock amp models (not NAM) are very quiet. Stock firmware has normal volume. This is a critical output gain issue.
+
+## Project location
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/`
+
+## Background
+- V5 firmware injects NAM captures via hooks at `amp_init` (0x30005672) and `bank_service` (0x3000568a)
+- The injected code was ported from the Mighty Plug Pro firmware, not reverse-engineered directly from the Space
+- The user's observation: even STOCK amps (not NAM) have very low volume with V5, which means the issue is in the core output path V5 modifies, not NAM-specific code
+
+## Three suspects — investigate ALL of them
+
+### Suspect 1: The -18 dB output pad
+A previous emulation probe (`probe_audio_gate.py`) reported: *"the firmware deliberately applies a fixed -18 dB pad after about 200 ms of settling."*
+- Find where this -18 dB pad is applied in `v5/src/` (likely in `amp_hook.cpp`, `usb_audio.cpp`, or `active_chain.cpp`)
+- Is this pad present in the Space STOCK firmware? Or is it a Plug Pro-specific behaviour that was incorrectly ported?
+- Disassemble the stock Space firmware output path to compare: does the stock firmware apply any output attenuation?
+- If the -18 dB pad is Plug Pro-specific and wrong for Space, **remove it or set it to 0 dB**
+
+### Suspect 2: play_gain address (0x30011139 → Thumb = 0x30011139)
+In `v5/src/usb_audio.cpp`, the play_gain address was translated from Plug Pro address `0x168a1` to Space address `0x111c1`.
+- Verify `0x30011139` (or `0x3001113a`) is actually the output DAC gain register in Space V3.0.4 stock firmware
+- Disassemble the Space stock audio callback around `0x30011139` to confirm this is the correct output gain write
+- If wrong, find the correct play_gain address in the Space firmware
+
+### Suspect 3: play_buf address (0x20019758)
+In `v5/src/usb_audio.cpp`, the play_buf (output DMA buffer) was translated to `0x20019758`.
+- Verify this is the correct output DMA buffer address for the Space
+- Check if the DAC DMA is actually reading from this address in the stock Space firmware
+
+## Tools available
+- Stock Space V3.0.4 firmware payload: search in `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/` for the stock payload or extracted binary
+- Capstone for disassembly (Python: `import capstone`)
+- Unicorn for emulation (Python: `import unicorn`)
+- REA MCP tools (rea-agents namespace) if available
+- All V5 source: `v5/src/`
+
+## Stock firmware location
+Search `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/` for:
+- `spcnam01-payload*.bin` (might be the stock extracted payload)
+- Any `.bin` file that is the stock Space firmware
+- Research scripts that loaded the stock firmware in `v5/` or `research/`
+
+## Deliverables
+1. Identify which suspect(s) are causing the low volume
+2. Fix the issue in `v5/src/` or the build scripts
+3. Rebuild the binary: run the builder then `python3 v5/seed_v5_bank.py --repackage`
+4. Name the output `v5/out/NGA30W_SPCNAM01_v5_seeded_r3.bin`
+5. Run emulation to verify output level is now comparable to stock (non-zero, not attenuated by -18 dB)
+6. Report:
+   - Which suspect(s) were the problem
+   - What was changed
+   - SHA-256 of `NGA30W_SPCNAM01_v5_seeded_r3.bin`
+   - Confidence rating
+
+## Important
+- Do NOT flash anything
+- Be conservative: if an address cannot be verified against stock disassembly, say so explicitly rather than guessing
+- The user is frustrated with repeated flashing attempts — only produce r3 if you are confident in the fix
+- If you cannot verify the fix with high confidence, say so and explain what additional information is needed
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by surveying the V5 project and locating the stock firmware and the relevant source files.
+
+I'm going to begin by looking over how the project is laid out.
+
+[L4 ASSISTANT]
+The stock callback at 0x11444 has been replaced with mpp_probe_audio, so the entire stock audio path now runs through injected code. Next I'll look at the target source.
+
+[L7 ASSISTANT]
+Working out the gain at full ramp: 2^28 against a full-scale of 2^31 gives about -18 dB. I'm now checking whether the DMA TX path is really 32-bit left-justified, since that sets what full scale actually is, and I want to look at how the stock packer at 0x11988 scales its samples.
+
+I'm checking whether the 2^28 gain is actually hot or quiet, which depends on what full scale the stock path uses. If stock used 2^23 scaling, 2^28 would be far too loud, but the user reports it sounds quiet, so I suspect stock uses the full 2^31 scale. The open question is whether the stock amps even run through this path in V5, so I'll look at how mpp_probe_audio calls the stock chain.
+
+The -18 dB pad is confirmed: mpp_listen_render scales the output down to 1/8 full scale. Next I'll check how the stock amps feed the TX buffer and how the stock packer scales.
+
+[L8 ASSISTANT]
+The payload hash for spcnam01 is 5ba57fda..., but the verification step expects the stock hash 29f0fa18. I need to locate the stock payload, so I'll check space_image_builder_v5.py for where it's defined.
+
+[L9 ASSISTANT]
+I'm swapping the stock audio callback for mpp_probe_audio, so every output, stock amps included, runs through mpp_listen_render at 2^28 scaling. Next I need stock's own output scaling, so I'll disassemble the stock callback at 0x11444 and trace its payload path.
+
+V5 swaps out the whole stock audio callback for `mpp_probe_audio`, so every amp now exits through `mpp_listen_render`'s `2^28` scaling. Next I need the stock payload to see how it scales float to DMA TX.
+
+[L11 ASSISTANT]
+Now disassembling the stock Space audio callback (0x11444) and the output packer to see the stock float→int scaling.
+
+[L11 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/research/firmware && shasum -a 256 space-firmware-pure.bin && cat > /tmp/dis.py <<'EOF'
+import capstone,sys,struct
+im]
+
+[L13 ASSISTANT]
+I'm going through the stock callback, which is long, so I want to find the part where TX gets written. I'll disassemble the whole function up to the pop.
+
+[L14 ASSISTANT]
+I'm going through the stock routines here: one unpacks the rx data from r4+0x78, and another packs the previous block's output from the four 8-float buffers starting at r4+0xf8. The packer gets written out at the end by a separate routine that takes its length and destination from the r4+0x3dc parameter.
+
+Next I'm looking at 0x11b9c, which scales data using the parameter at r4+0x3dc. After that, 0x11988 converts the floats to ints. I'll disassemble all three of these routines.
+
+The stock callback's output tail packs four calls into state+0xf8..0x158 before DMA at the next IRQ. I'm reading the packer, the unpacker and 0x11b9c next.
+
+[L15 ASSISTANT]
+Checking the stock packer, float 1.0 maps to 2^31, so the V5 ramp at 2^28 works out to 1/8, about -18 dB. That rules out a pad in stock. The 0x11b9c routine looks like a soft limiter for output protection, and I'm wondering whether stock output gain sits near unity below the knee.
+
+I want to verify that the limiter really sits at unity below its knee. Its parameters are set at runtime, so I may need to dump them from RAM or emulate the init code to get actual values.
+
+Stock's packer scales by 2^31 (full scale = 1.0), whereas V5's render path uses 2^28, an extra 1/8 (−18.06 dB) pad that stock lacks. I'm checking the stock limiter next to confirm it is near unity gain and not a hidden gain stage V5 skipped.
+
+[L16 ASSISTANT]
+The limiter in 0x11b9c passes the signal through unchanged below the threshold, so the stock path is unity gain before the ×2^31 scale. My V5 version uses ×2^28, which is about -18 dB, and that's the source of the pad. Next I want to check how the stock TX frame is laid out.
+
+Now I'm checking the TX frame packing: slots 0 and 1 carry L and R, and slots 2 and 3 come from 0x2d8 and 0x2f8, which I still need to trace. The V5 code puts the same value in each pair, so the slot order shouldn't change the level.
+
+Next I'm checking what the stock callback does beyond what V5 does. V5 skips the stock mono-input and master-volume wrapper, the headphone volume smoother, and a mixing stage that blends in another audio source. I still need to confirm the master volume table lookup, which is indexed by a preset byte and then scaled by two fields from the config struct.
+
+I'm going to disassemble 0x6f5c and 0x6f98 next, to compare the volume scaling V5 applies against what the stock callback does through the master volume table at 0x248c0.
+
+Next I'm going to look at the helper functions the stock callback calls after the volume table: 0x3744, 0x377e, 0x3798, 0x37ce, 0x380c, 0x363c, and 0x398a, to see whether they mix in the sl/r8 buffers or apply further gain.
+
+Stock's limiter passes chain output at full level, so I'm checking whether V5 also skips stock gain stages, since the stock master-volume lookup at 0x248c0 is replaced by 0x6f5d.
+
+[L17 ASSISTANT]
+Now I'm working through the stock normal path, where the input mono goes through the routine at 0x6f98 and lands in the left and right state slots. Next I'm adding the drum and other buffers via 0x3744, and then I'll pick target gains from the volume table indexed by the preset byte, scaled by the r4 values.
+
+Now I'm working out how the two gain routes split. The byte at offset 6 decides which path is silenced, so I'm treating it as a headphone-connected flag that sends one pair to the speaker and the other to headphones.
+
+Now I'm checking the two gain routes against the packed output slots, and the address math lines up: the second pair at 0x2000b1a0 and 0x2000b1c0 sits at offsets 0x2d8 and 0x2f8 from the state base, so slots 2 and 3 carry that pair. Next I'll pull the disassembly of 0x6f5c and 0x6f98 to see what the V5 path does differently.
+
+The stock tail applies a master-volume table and route gain, smooths them, then soft-limits and packs the output. Next I'm checking what V5's substitute `0x6f5d` and the wrapper `0x6f99` do.
+
+[L17 tool Shell: cd /tmp && echo "--- 6f5c"; python3 spdis.py 6f5c 3c; echo "--- 6f98"; python3 spdis.py 6f98 a0 | awk '{print} /pop.*pc/{exit}'; python3 - <<'EOF'
+import struct]
+
+[L18 ASSISTANT]
+I'm noting that 0x6f98 already tail-calls into 0x6f5c, so the stock path applies the preset-level gain through the dispatcher at 0xda00. In V5, calling 0x6f99 includes that gain, and then 0x6f5d gets called again on the output, which would apply the preset-level gain twice.
+
+Now I'm checking the table values at 0x2472c to see what the preset level gain actually is. If it works out to around -6 dB, then applying it twice in V5 would give roughly -12 dB, which lines up oddly with the +12 dB the user adds per preset. I also notice V5 drops the master volume stage and the soft limiter, though it's unclear whether the master knob even affects anything in that path.
+
+I'm weighing whether the master volume stage matters in V5, since dropping it could make the output much louder if that knob is digital, though the soft limiter's ceiling would still cap it. The fix I'm leaning toward is removing the -18 dB pad and the duplicate preset-level call so the tail matches stock. Before settling on that, I want to check what the route gain values at state+0x70 and +0x74 are at runtime.
+
+I'm still weighing whether the master volume stage belongs in the V5 path, since skipping it could leave the output at full scale whatever the knob is set to. I'm also checking how the byte at preset offset 0x17 and the route mute bits feed into that stage.
+
+I'm going to look for where the master volume byte at offset 0x17 gets written, since that's what decides whether the master stage scales the output. I'll search the code for stores to that offset, as the knob's ADC handler is the likely writer.
+
+Stock 0x6f98 already tail-calls 0x6f5c, so V5's call to 0x6f99 followed by another call to 0x6f5d applies the preset-level gain twice. I'm quantifying that table next and checking which stock master-volume stage V5 skips.
+
+[L18 tool Shell: cd /tmp && cat > /tmp/scan.py <<'EOF'
+import capstone,struct,math
+img=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin',']
+
+[L19 ASSISTANT]
+The preset level is ±12 dB with 50 as 0 dB, so applying it twice at the default would do nothing, but at level 100 it would stack to +24 dB, which is the opposite of the quietness the user is seeing. I also need to check the 0x380c smoother more closely, since it keeps a current gain and a target gain in the state and steps between them per sample.
+
+Next I'm checking the master volume stage, which the stock callback applies via a table and two state fields, and which my version skips. I'll trace where those state offsets get written.
+
+The preset table's ±12 dB range means the double application only doubles the dB offset, which is a bug but not the main loss. The real concern is the stock master-volume stage at `0x248c0` that V5 skips, so I need its runtime route gains from `state+0x70/+0x74` before removing the pad, or the output could get dangerously hot.
+
+[L19 tool Shell: cd /tmp && cat > /tmp/scan2.py <<'EOF'
+import capstone,struct
+img=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin','rb')]
+
+[L20 ASSISTANT]
+I'm checking the one literal pool entry at 0x11c78, which callback 0x11452 does reach via its pc-relative load. Other functions in the same compile unit may share that pool, so I'm looking at the nearby ones too. My search should have caught the ldr at 0x11452, and the store-matching regex didn't catch it.
+
+I'm going to pull every load of the 0x11c78 literal and look for stores to offsets 0x70 and 0x74 across those functions. If that turns up nothing, I'll try emulating the stock boot and reading the values at 0x2000af38 and af3c directly.
+
+[L20 tool Shell: cd /tmp && cat > /tmp/scan3.py <<'EOF'
+import capstone,struct,re
+img=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin','r]
+
+[L22 ASSISTANT]
+I'm checking whether the [0x70]/[0x74] values get written anywhere, possibly through another base or in the C-runtime data init, and I'll look at the crt_compare.py harness to see the init values.
+
+I'm going to use the emulator to run the stock boot up to 0x5b30, then read the 0x2000aec8 region at offsets 0x60 through 0x74, which should show the C-runtime init values directly. I'll check the emulate_v5.py machine API to see how to do that.
+
+The state+0x70/+0x74 route gains aren't set by the callback's helpers, so they're probably static or set at init. I'll boot the stock image in the existing emulator and read them, along with the master-volume byte.
+
+[L23 ASSISTANT]
+I'm planning a probe script that runs both stock and the candidate image, boots them, and compares TX peak amplitudes for the same input. Before that, I want to check the stock callback at IRQ word 0x25fe0 in emulation.
+
+I'm checking whether I can call the stock callback at 0x11444 directly, since the stock IRQ wrapper just forwards to it, and noting that stock outputs the previous block, so I'll need to run several blocks. I also want to read the preset and state values after boot to see whether they're initialized from flash.
+
+I'm writing a side-by-side probe that boots the stock and V5 images, feeds both the same guitar-like audio block, and compares their output peaks. First I'm checking the stock routing and volume state after boot.
+
+[L23 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+#!/usr/bin/env python3
+"""Offline probe: stock vs candidate DAC output level for the same guitar input.
+
+Each image: reset -> 0x5b30, amp_init via 0x5b30, then N audio IRQs through the
+image's own IRQ word (0x25fe0) with an identical RX block. Candidate images
+also run the V5 boot bank recall and sk
+
+[L24 ASSISTANT]
+The symbols JSON was generated for the current v5 build, and the seeded_r2 payload runs the same code with only a different bank, so I can reuse it. I'll start the run on the r2 payload in the background, since it may take a few minutes.
+
+[L26 ASSISTANT]
+Exit 132 (SIGILL) immediately — likely the interpreter/Unicorn combo or the sandbox. Checking with the existing probe.
+
+Exit 132 is SIGILL, so the unicorn native library may be the problem under the sandbox. I'll try the existing probe_audio_gate to see whether it runs there. If not, maybe I need python3.13, since there's a cpython-313 cache somewhere; first I want to check which python3 is in use.
+
+[L26 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && which -a python3; python3 -c "import unicorn; print(unicorn.__file__)"; python3 -c "
+from unicorn impo]
+
+[L27 ASSISTANT]
+I'm getting a SIGILL with no output, so I suspect it's crashing during the numpy import or inside unicorn's ctl_set_cpu_model call. I'll run it under faulthandler to see where it dies.
+
+[L28 ASSISTANT]
+Unicorn's JIT `mem_map` is being killed by the sandbox (no executable-memory mapping). Re-running outside the sandbox.
+
+The mem_map call is crashing with SIGILL, which probably means the sandbox is blocking JIT memory allocation through MAP_JIT. I'll try running it outside the sandbox.
+
+[L29 ASSISTANT]
+I'm noting the stock route gains: the speaker/main route is 2.0 (+6 dB) and the headphone route is 0.3359 (-9.5 dB). Master byte 50 maps to 0.1 (-20 dB), so the main target works out to 2.0 × 0.1 = 0.2. Now I'm checking how the master-volume stage combines the volume table with the route gain at maximum.
+
+The speaker route at master max works out to about +5.8 dB on stock, while the V5 path applies a fixed 1/8 gain that ignores the master byte, so it sits roughly 24 dB quieter regardless of master setting. That fits the user's report that cranking master doesn't help. Stock also shows zero output in the emulation, which I need to explain, so I'm checking the mute and limiter state.
+
+Next I want to check the intermediate buffers, r5 at state+0x298 and state+0xf8, after a stock callback to see what's zero, along with the limiter parameters at 0x3dc. The fix depends on what stock does: for byte6 == 0 the speaker slots get 2.0 × the volume table value, while for byte6 == 1 the headphone path takes over.
+
+I'm now confirming which output slots map to speaker and headphone: the 0x6c target feeds the r5/r6 smoother through the state at 0x68, and the 0x64 target feeds the sl/r8 pair through 0x60.
+
+I'm working out how the output slots map onto the limiter and packer stages: r5 and r6 go through the limiter into slots 0 and 1, and sl and r8 into slots 2 and 3. Looking at the V5 path, every slot gets the same fixed output scaled by 1/8, so it ignores both the master setting and whether headphones are detected, which raises the question of why the speaker would still play with headphones plugged in.
+
+So the fix comes down to copying the stock master-volume and route-gain stage into V5's output path, dropping the 2^28 pad in favor of stock's 2^31 packer scaling, and removing the duplicate 0x6f5d call. Stock's limiter parameters at 0x3dc might be zero if main init never ran in the emulation, so I'm going to read those from the emulated state to confirm.
+
+I'm sketching out Option A: after the existing chain runs, I'd recompute the main and headphone targets the way stock does, scaling the volume table entry for the master byte by the route gain, and only for whichever path is active.
+
+I'm weighing whether to keep V5's own smoother state rather than writing into the stock state slots, since the stock callback no longer runs to own them. I'm also noting that the right-channel mute on byte7 should only touch the main path after smoothing, and that the headphone pair stays untouched. The plan is to render with a 2^31 scale into separate main and headphone outputs, but I still want to check that before committing.
+
+Next I'm checking the packer slot mapping against the disassembly: the packer reads slots 0 through 3 from state offsets 0xf8, 0x118, 0x138 and 0x158, and the limiter stage writes into those same offsets from r5, r6, sl and r8. I'm also tracing where the 0x2000b0c0 address shows up in the middle section.
+
+I'm checking whether V5's limiter is the only thing that differs from stock at the output stage, since stock also runs a limiter that only attenuates above threshold, so its effect at these levels should be nil.
+
+I'm checking whether the stock limiter's parameters at state+0x3dc are actually set at boot, since stock gave zero output in emulation and uninitialized limiter values would explain that. If they are, calling the stock limiter directly from V5 would keep its soft knee instead of the hard per-block protect.
+
+I'm working out why stock gives zero output in emulation: the limiter's threshold, knee and ceiling parameters at state+0x3dc look uninitialized, which would push the gain computation to infinity and then clamp everything to zero.
+
+I'm now checking where the limiter's parameters at state+0x3dc get written, scanning the code for stores to that address. If nothing sets them during boot, the stock emulation's zero output would make sense.
+
+Stock's output stage scales by a master table and route gains (2.0 for main/speaker, 0.336 for headphone), whereas V5 hardcodes 1/8, so its master knob has no effect. Stock TX reading 0 looks like an emulator artifact from the soft limiter's uninitialized parameters, and I'm checking what initializes it.
+
+[L29 tool Shell: cd /tmp && cat > /tmp/scan4.py <<'EOF'
+import capstone,struct,re
+img=open('/Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin','r]
+
+[L30 ASSISTANT]
+I'm working out the base-plus-offset relationship: several functions share base 0x2000aec8, and there may be an init routine using a different base address. I also want to trace where the 2.0 and 0.3359 constants at offsets 0x70 and 0x74 were set, probably during boot in the C runtime's data or init code.
+
+I'm checking whether the float 0.3359 appears in the image, which would point to the .data initializer that sets it. I also want to dump the state block after boot, from offset 0x3d0 to 0x400, and see whether those words match anything in the C runtime.
+
+[L30 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct, emulate_v5 as E, emu
+from unicorn.arm_const import *
+img=(E.RF/'space]
+
+[L31 ASSISTANT]
+The limiter is set up with a threshold of 0.93 and a ceiling of 0.999, so it shouldn't be clamping anything below 0.88. That rules it out as the cause of the silence in the emulator. Next I'm looking at the other places that could zero the output: the input gain mute at 0x28/0x30, which is driven by the power-on mute flag, the fade state machine, or the main gain smoothing.
+
+I'm checking the other mutes and the stock chain's output next. I'll instrument the state after a few stock callbacks and read the output, input, and mute fields to see which one is zeroing the signal.
+
+The limiter's parameters show it sits at unity below about 0.88 FS, so it isn't what's silencing the stock output. I'm instrumenting the stock callback's intermediate buffers next to find the actual cause.
+
+[L31 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import struct, emulate_v5 as E, emu
+from unicorn.arm_const import *
+from unicorn imp]
+
+[L32 ASSISTANT]
+I'm tracing the input filter stages here: one at 0x118c8 reads from r4+0xd8 and r4+0xb8 into r5 and r6, and another at 0x16718 handles the next pair of offsets. Then I'm checking fp, which comes from 0x11b60 before being multiplied by the gain at [0x4c]. Since fp is currently 0, the gain at [0x4c] may be zero, or the value may depend on 0x178.
+
+I'm noting that the stock image mutes its input unless one of two flag bytes is set, which looks like an input-enable or jack-detect flag that the emulation doesn't model. The V5 image skips that check, so I'll set the byte for the stock run, print the gain registers, and rerun the probe with that option added.
+
+Stock is silent under emulation because its input-enable gate depends on a status byte the emulator doesn't model, and V5 skips that gate. I'm setting that byte to 1 for the stock run so the comparison is fair.
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     if candidate:
+        R['bank_service'] = E.call(e, SYMS['mpp_bank_service'], timeout=300)['ok']
+NEW:     # Stock callback 0x11502: input gain target state+0x28 is 1.0 only when byte 5
+    # or 9 of [0x20006884] is set (instrument-present status, not modelled here).
+    p8 = e.word(0x200068
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD: Usage: python3 probe_output_level.py <candidate_payload.bin> [blocks=N] [--json out.json]
+NEW: Usage: python3 probe_output_level.py <candidate_payload.bin> [blocks=N] [master=0..99] [--json out.json]
+
+[L33 ASSISTANT]
+Adding a `master=` option so I can compare at boot master (50) and at max (99).
+
+I'm adding a master override by writing the master value into the field at offset 0x17 from p8, and I want to give run() a parameter for it.
+
+[L33 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     e.u.mem_write(p8 + 5, b'\x01')
+    if candidate:
+NEW:     e.u.mem_write(p8 + 5, b'\x01')
+    if master is not None:
+        e.u.mem_write(p8 + 0x17, bytes([master]))
+    if candidate:
+
+[L33 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD: def run(path, candidate, blocks):
+NEW: def run(path, candidate, blocks, master=None):
+
+[L33 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     blocks = int(kv.get('blocks', 400))
+    out = dict(input_peak=int(AMPLITUDE * 2**31))
+    out['stock'] = run(STOCK, False, blocks)
+    print('stock', json.dumps(out['stock'], default=str), flush=True)
+    out['candidate'] = run(cand, True, blocks)
+NEW:     blocks = int(kv.get('blocks', 400)
+
+[L35 ASSISTANT]
+Master byte is honored by stock (target 0.2 → 1.94 at master 99) but stock TX is still 0, so another gate is upstream. Tracing the stock stages again with the input-enable byte set.
+
+The master gain is changed now, so the byte write goes through and the stock still reads zero. Something is still silent, so I need to find where it drops off. I'll debug again with byte5 set, checking 0x178 after the input filter, fp, the [0x44..0x4c] slots, and r5.
+
+[L35 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && cat > /tmp/stockdbg.py <<'EOF'
+import struct, sys, emulate_v5 as E, emu
+from unicorn.arm_const import ]
+
+[L37 ASSISTANT]
+I'm tracing where the signal goes: the input to the chain should be around -0.126, but the chain's output is coming out as zero. That points at the stock chain on the dispatcher, so I'm checking whether its nodes are configured properly.
+
+I'm considering that the stock chain probably isn't producing output in the emulation because its node table never gets populated, since the preset is never applied during init. V5 gets output only because its dispatcher is replaced with one that runs the NAM itself. Since a full end-to-end stock run isn't feasible, I'm thinking about comparing just the output stage by injecting a known signal into the chain output buffers and measuring the result in both builds.
+
+I'm checking how the hook at 0xda00 can feed known test data into the chain output buffers at 0x20010280 and 0x200102a0, since the stock dispatcher writes them and the next stage reads them. The same hook should work in V5 because the 0x6f99 path is stock code in both builds, which would give a clean chain-output-to-DAC gain comparison.
+
+I'm working through the expected output levels for the stock and V5 paths at different master settings. At a master of 50 the stock chain should land around 107M, while V5 only reaches about 67M regardless of master, so the gap is small at mid settings and grows to roughly 24 dB at max.
+
+Now I'm working out the fix for V5: the stock 0x6f99 path already applies the preset level, so the extra 0x6f5d call has to go. In its place I'll apply the stock master stage, looking up the gain table by the master setting.
+
+I'm working out how the master stage should look in V5: the target level depends on the master byte, clamped at 99, and the gain table gives the multiplier. Whether byte 6 is set picks the main or headphone path, and the main gain comes from the stock state value at 0x70 or the headphone value at 0x74. I still need to find out who writes those two values, since they look like stock boot-time settings rather than something the callback changes.
+
+I'm now replicating the stock master stage in V5: the target gain comes from the master-byte table, clamped at 99, with the main or headphone path chosen by byte 6. I'll smooth that gain per sample with a 0.9995 coefficient and mute the main right channel when byte 7 is set.
+
+Now I'm weighing how to apply the limiter in V5. The stock order is volume, then limiter, then the scale to 2^31, but V5 currently runs its own output protection before the render step. I still need to decide whether to keep that NaN guard and where it should sit.
+
+I'm reconsidering where the protection step belongs. If it runs before the master gain, which can reach about 1.94, the signal could exceed full scale and saturate on conversion, so the protection has to come after the master and route stage.
+
+I'm weighing whether to call the stock limiter at 0x11b9c instead of the block-gain protect, since it matches the stock sound, and I'm checking that it's stateless so calling it on the main and headphone pairs is safe.
+
+I'm weighing whether the NaN guard can sit before the master gain without changing the sound. Stock chain output can exceed 1.0 before volume, so a 0.875 ceiling there would clip what the stock path lets through, and it's the master stage that attenuates afterward.
+
+I'm settling on applying the protection after the master stage rather than before, so the hot pre-volume signal isn't squashed and the NaN guard still faults as before. Once that's in place, the fade-in can scale by 2^21 instead of 2^18, reaching 2^31 at full ramp. The product stays just under 2^31 at the 0.875 ceiling, so the conversion won't overflow.
+
+I'm checking whether the Bluetooth media mix path needs the same gain change, since the pad scaling is moving from 2^28 to 2^31 full scale. It's not part of the current build, but I'd rather keep it consistent, so I'm looking at whether it should multiply the phone signal by the gain directly. Before settling that, I want to see how the 1.75×2^30 clamp interacts with the new scale.
+
+I'm working out how to change the render path so it takes the main and headphone pairs separately, which means the output buffer needs four values per frame instead of two.
+
+I'm checking whether the USB recording path reads mpp_link_output, since that buffer is about to hold post-master, post-protect audio instead of the raw chain output. If USB taps it, the recorded level would shift, so I need to see where it's read and whether stock records before or after the master stage.
+
+I'm checking that the USB record path still taps the signal before the master stage, which it does since it's called right after the chain output, so the new master stage can go after that call. The extra 0x6f5d step is redundant now, so I'll drop it.
+
+I'm double-checking the 0x6f5d call: the 0x6f99 path already tail-calls into the same output routine with the preset-scaled signal, so the second pass through the smoother doubles the level and I can drop it.
+
+I'm checking whether the 0x6f5c routine keeps any state that something else updates, since that would affect whether the second pass is truly redundant.
+
+I'm going to check whether the USB finish routine changes the output levels before I rely on that path, since it might apply a NAM output gain of its own.
+
+The stock dispatcher produces nothing in emulation because main init can't finish there, so I'll stub 0xda00 in both images to emit the same known chain output and measure the gain to the DAC. I'm checking where mpp_link_output and chain_right are used before placing the master stage.
+
+[L39 ASSISTANT]
+I'm working out where the USB playback gets mixed in: it seems to go into the left and right channels at a 1.6 gain, matching the stock routine's value for that mode. Then I'm wondering whether the host playback in stock is mixed somewhere else, and whether it passes through the processing chain too.
+
+I'm settling on where the master volume stage goes: it should apply after the mixing, so the USB and drum paths pass through it like everything else in stock. I'm weighing whether the ramp logic can be handled inside the new stage, then checking which code section has room for the function, since the retired-audio region and the main text section are both tight on space.
+
+I'm checking the linker script, usb_nam.ld, for the memory regions and the builder's size limits, since the space left in each region looks very small.
+
+The USB record tap sits before the volume stage, so the master stage goes right after mpp_usb_finish in place of the redundant 0x6f5d call. Code space is tight, so I'm checking the linker layout first.
+
+[L40 ASSISTANT]
+The listening code lives in `.banktext` (0x5000 limit, ~0x4f10 used → ~240 bytes free). No `arm-none-eabi-gcc` on PATH; checking which toolchain `build_link_firmware.py` uses.
+
+The linker script places listening.o's .retired_audio into banktext, and since the first match wins, that's where it lands. Banktext runs from 0x4f10 to 0x5000, which leaves 0xf0, or 240 bytes, free. Next I want to find the compiler, so I'll check build_link_firmware.py to see which toolchain it uses.
+
+[L42 ASSISTANT]
+I'm noting that the report calls the -18.06 dB pad a conservative first-listen level, though it was carried over from the Plug Pro headphone port. On Space, that pad also bypasses the stock master volume and route gain. Before trusting anything else, I want to confirm the build is deterministic, so I'll run build_elf.sh into a temp directory and compare its hash against the VERIFICATION 11ac3711 value, which needs zig.
+
+The build report calls the stock L/R/L/R, -18.06 dB pad a deliberate "conservative first-listen level" for the Plug Pro, and it was carried over unchanged to the Space. I'm checking that the current build reproduces the existing ELF before editing.
+
+[L43 ASSISTANT]
+Baseline build reproduces the existing ELF bit-for-bit (`11ac3711…`), so any change I make is attributable. Now implementing the fix in `listening.cpp` and `stock_chain_firmware.cpp`.
+
+Writing the fix for the stock callback in listening.cpp...
+
+Still writing the stock-callback port...
+
+Now I'm checking the byte-6 selector and the byte-7 mute flag, which is the right channel of the main output.
+
+Still writing the smoothing and output gain code...
+
+Checking the overflow bound and the hard limiter, then looking at where the protect routine lives in memory.
+
+Still sorting out the gain and protect ordering for the headphone copy.
+
+Still sizing the output delay buffer: it needs four values per frame now, so I'm going from 48 to 96 entries, and the indexing has to change to match.
+
+Still sizing the AUDIO_BODY region: it has roughly 140 bytes free after the current code, so the new volume stage has to fit there or I'll need another place for it.
+
+Still working through the Bluetooth branch: rather than scaling the phone signal by the old fixed factor, I'm thinking of using the plain gain and mixing it into both the main and headphone pairs the same way.
+
+Still writing the volume stage: I'm defining the headphone buffer and the two route gains for it.
+
+Still writing the volume stage: I'm reading the state address from the pointer at 0x20006884 and pulling the master level, the byte-6 output selector, and the byte-7 mute flag from it, then picking up the route gain for whichever output is active.
+
+Still writing the volume code: I'm applying the master and route gains to the main pair, copying the headphone pair before the gain, and smoothing both gains each sample.
+
+Checking the smoothing constant: the stock coefficient is 0x3f7fdf3b, so I'll work out its exact float bits for the one-pole update. Route validation rejects NaN, so an invalid route falls back to zero, and I'm checking whether the stock smoother starts at the same initial state.
+
+Still working out the protect calls for the headphone pair and where the new volume code fits in memory.
+
+Still wiring the headphone copy into the protect call, and making sure the new volume stage is reached from the main probe path before the existing bounding step.
+
+Now I'm checking whether the new render signature and the headphone buffer stay consistent, since the IRQ calls render with the previous block's outputs.
+
+Still writing the render code: I'm applying the fade-in gain to the main and headphone pairs, packing them into four slots per frame, and pushing them through the delay buffer.
+
+Still writing the render code: checking the value range so the scaled output stays below the 32-bit limit, and looking at the headphone attenuation and the Bluetooth path for the same gain stage.
+
+[L43 tool Shell: python3 -c "
+import struct;f=struct.unpack('<f',bytes.fromhex('3bdf7f3f'))[0];print(f, f.hex(), (1-f).hex())"]
+
+[L44 ASSISTANT]
+Now editing `listening.cpp`: full-scale render (×2^31, as stock packer `0x11988`), separate main/headphone TX pairs, and the stock master/route stage.
+
+[L44 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp]
+OLD: extern float mpp_bluetooth_output[16];
+// Guitar retains its historical -18 dB pad. Stereo phone playback uses its
+// normal PCM level and the physical headphone gain, with final sum headroom.
+static int32_t media_mix(float guitar,float phone,float gain){
+ float value=guitar*gain+phone*(gain*8.
+
+[L44 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp]
+OLD: volatile uint32_t mpp_listen_enabled, mpp_listen_warm;
+static volatile uint32_t ramp;
+static uint8_t previous[99];
+#ifdef MPP_OUTPUT_BUFFER
+// Stock DSP and DMA stay at eight frames. These are additional output blocks,
+// never a larger processing deadline. Zero is the NAMLNK08 minimum latency.
+
+[L44 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp]
+OLD: AUDIO_BODY uint32_t mpp_listen_page(){
+ return mpp_listen_enabled|(mpp_listen_warm?2:0)|(ramp==1024?4:0);
+}
+AUDIO_BODY void mpp_listen_render(const float* l,const float* r,int32_t* tx){
+ if(!mpp_listen_enabled||mpp_listen_warm){ramp=0;
+#ifdef MPP_OUTPUT_BUFFER
+  delay_write=delay_count=0;
+#endi
+
+[L44 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.hpp]
+OLD: extern volatile uint32_t mpp_listen_enabled, mpp_listen_warm;
+void mpp_listen_reset();
+void mpp_listen_prepare();
+NEW: extern volatile uint32_t mpp_listen_enabled, mpp_listen_warm;
+extern float mpp_headphone[16];
+void mpp_listen_reset();
+void mpp_listen_prepare();
+void mpp_output_volume(float*,
+
+[L44 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp]
+OLD: #ifdef MPP_LISTENING
+ // Preserve the stock global headphone-volume/mute smoothing before bounding.
+ ((void(*)(float*,float*,float*,float*))0x6f5d)(
+   mpp_link_output,chain_right,mpp_link_output,chain_right);
+#endif
+#ifdef MPP_IRQ_TIMING
+ mpp_output_protect(mpp_link_output,chain_right);
+#else
+
+[L45 ASSISTANT]
+I'm checking the NaN handling: if the main protect zeroes both channels, the headphone mix was built from the same NaN inputs, so it's caught too. The non-IRQ_TIMING path skips the headphone check, but that branch isn't compiled, so it's fine. Next I need to confirm that stock_chain_firmware actually includes listening.hpp.
+
+[L46 ASSISTANT]
+I'll build into a fresh directory inside the workspace instead of deleting anything.
+
+[L47 ASSISTANT]
+BANKCODE overflowed by 64 bytes. Measuring per-function sizes so I can place the new volume stage in the AUDIO_BODY region (which has ~140 bytes spare) instead.
+
+I'm checking the overflow of 64 bytes. Moving mpp_output_volume into the AUDIO_BODY region would fit, since 0x8c is free there. But the linker script sends listening.o's .retired_audio sections to banktext, so I'm considering giving the variable its own section name like ".retired_audio.volume" and defining it in stock_chain_firmware.cpp.
+
+Checking whether a section of about 130 bytes fits in the 140 free bytes of AUDIO_BODY. If it doesn't, I could also trim the render loop, which may have grown. I'll measure the object sizes, probably with Python's elftools on the .o symbols.
+
+[L47 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from elftools.elf.elffile import ELFFile
+for p in ('out/build-v5/listening.o','out/b]
+
+[L48 ASSISTANT]
+The new function compiled to 284 bytes, which is too large. I'll rewrite it to keep the smoothing gains in registers (avoiding volatile table reads and the inner loop), then re-measure.
+
+The mpp_output_volume is 284 bytes, well over the 140-byte AUDIO_BODY limit, so I need to cut about 64 bytes. I'm considering whether -Oz is unrolling the k-loop for the two gains, and whether I can fold both gains into one loop computing them as locals, since smoothing both is still needed even though only one target is nonzero at a time.
+
+I'm weighing where to put the extra 300 bytes, since the 284-byte volume function plus the +16 from the render change overflows the roughly 236 bytes free in banktext by about 64. Moving existing functions out of that section won't work directly, because the listening object's section name still matches the same pattern, and a plain text section would land in the CODE region, which only has about 78 bytes free.
+
+I'm considering moving a few small listening functions, about 156 bytes in total, out of the retired section into AUDIO_BODY by giving them a new section name and adjusting the linker rule, though the audit and builder checks on that range would need to keep passing.
+
+Still writing the restructured volume function...
+
+Still working out the per-sample cost: roughly four multiplies plus a multiply-accumulate pair per gain, plus loads and stores, which I estimate at around 56 bytes before overhead, so something near 150 bytes should be achievable. I'll also check whether the render path is building stack arrays that I can avoid by computing values directly. In the build report, the audio output description still mentions the old -18.06 dB pad, so I want to update that string in the build metadata to match the stock packer scale with stock master and route volume.
+
+[L48 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp]
+OLD: AUDIO_BODY void mpp_output_volume(float* l,float* r){
+ const uint32_t addr=*(volatile uint32_t*)0x20006884;
+ float target[2]={0,0};bool mute_right=false;
+ if(addr>=0x20000000&&addr<=0x2003ff80){
+  const volatile uint8_t* s=(const volatile uint8_t*)(uintptr_t)addr;
+  const unsigned master=s[0x17
+
+[L48 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp]
+OLD:   float gain=(float)ramp*0x1p21f;
+  const float in[4]={l[i],r[i],mpp_headphone[i],mpp_headphone[8+i]};
+  int32_t v[4];
+  for(unsigned k=0;k<4;++k)
+#ifdef MPP_BLUETOOTH_AUDIO
+   v[k]=media_mix(in[k],mpp_bluetooth_output[(k&1)*8+i],gain);
+#else
+   v[k]=(int32_t)(in[k]*gain);
+#endif
+NEW:   float g
+
+[L49 ASSISTANT]
+I'm checking that the stock route writes the phones value to the expected address, and that the precomputed main gain matches the stock formula. Mute should zero the output, and since stock multiplies by zero too, the behavior should match. Something in the stock path seems worth looking at next.
+
+I'm checking the float math next: the stock path computes 1 minus 0.9995 in single precision, and it looks exact, so multiplying by the target should match what I precomputed. The output order also lines up, since stock emits the current value before updating, and that's all set for the build.
+
+[L50 ASSISTANT]
+Got bigger (308 bytes). Disassembling the object to see what the compiler is emitting.
+
+The size came out at 308, which is worse. I'm going to disassemble the object file with capstone to find out what's taking up the space. My guess is that -Oz is unrolling something, or that the float literals are the culprit, so I'll dump the section and check.
+
+[L50 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && cat > /tmp/objdis.py <<'EOF'
+import sys,capstone
+from elftools.elf.elffile import ELFFile
+e=ELFFile(op]
+
+[L51 ASSISTANT]
+I'm working out that the code at 0xf4..0x206 is 274 bytes plus a 32-byte pool, which makes the symbol's 308-byte size count the pool too, so earlier sizes probably do as well. I need to free at least 88 bytes or relocate something, and I'm leaning toward moving some small existing functions elsewhere rather than squeezing the code.
+
+I'm weighing whether moving the listening functions into AUDIO_BODY could fit in its 140 free bytes, since two of them total 132 bytes, though alignment padding makes that tight. I'm also considering trimming the volume code by dropping the range check to save around 30 bytes.
+
+I'm considering whether mpp_listen_prepare, at 100 bytes, could move into AUDIO_BODY, which would free enough room in banktext and leave about 12 bytes spare.
+
+I'm thinking about whether moving mpp_listen_prepare into AUDIO_BODY would work, since it's called from .text and the linker might need thunks for the long distance to banktext. Inserting thunks would eat into the calling section, so that could undo the savings.
+
+I'm thinking about moving mpp_listen_prepare into a different section so the linker places it in AUDIO_BODY rather than banktext, since that would free the space I need.
+
+I'm checking whether dropping the route range check is safe, since mpp_output_protect already catches non-finite values and limits large ones, so the check may be redundant.
+
+I'm considering dropping the volume code's range check, since the protect stage already catches non-finite values, and I'm sketching a branch-light version that uses a small stack array for the headphone selection and a separate mute factor. That should land somewhere around 250 bytes, so I'd still need to reach about 220 to free enough room.
+
+I'm going to drop the volume function's route range check and rebuild its selection logic around a small stack array, which should cut a good chunk of bytes.
+
+The code is about 274 bytes plus the literal pool, so this is a real space limit rather than a compiler issue. I'm dropping the redundant route-range check, since mpp_output_protect already guards against non-finite values and caps the peak.
+
+[L51 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp]
+OLD: // byte 6 is 1), smoothed by 0x3f7fdf3b per sample. Byte 7 mutes main right.
+AUDIO_BODY void mpp_output_volume(float* l,float* r){
+ const uint8_t* s=*(const uint8_t* const*)0x20006884;
+ float main=0,phones=0,mute=1;
+ if((uintptr_t)s>=0x20000000&&(uintptr_t)s<=0x2003ff80){
+  const unsigned headp
+
+[L52 ASSISTANT]
+I'm still 48 bytes over budget. The bank has 240 bytes free, and the added volume and render code take 288, so I need to relocate something. Moving mpp_output_volume into AUDIO_BODY won't work since it's 272 bytes against a 140-byte region, and moving mpp_output_protect doesn't help the bank either. I'm weighing where else to place the code.
+
+I'm still 48 bytes over, and moving mpp_output_volume into AUDIO_BODY won't fit since it's 272 bytes against a 140-byte region. Pooling the free space across the bank, audio region, and code, I could move mpp_listen_prepare and mpp_listen_page into AUDIO_BODY, which would leave the bank with enough room, though the 8 bytes of slack there may not survive function alignment.
+
+I'm checking whether the retired-audio section can grow past its current upper limit in the builder, since I'm routing the chosen functions through a new section name that the AUDIO_BODY rule would pick up.
+
+I'm checking the builder's audit constraints for the retired-audio section and the exception index, since the relocation has to stay inside those limits. I'm also weighing whether moving mpp_listen_prepare into fast memory is worth it, since it runs on every interrupt.
+
+I'm deciding to put the new audio helper into the fast region so it runs from ITCM, and I'm adding a section attribute for it in the linker script's audio body rule.
+
+BANKCODE is still 48 bytes over, so I'm moving `mpp_listen_prepare` into the audited AUDIO_BODY region through a dedicated section.
+
+[L52 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp]
+OLD: #define AUDIO_BODY __attribute__((section(".retired_audio"),noinline))
+NEW: #define AUDIO_BODY __attribute__((section(".retired_audio"),noinline))
+// Stays in the ITCM retired-audio region instead of the copied bank code.
+#define AUDIO_ITCM __attribute__((section(".audio_itcm"),noinline))
+
+[L52 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp]
+OLD: AUDIO_BODY void mpp_listen_prepare(){
+NEW: AUDIO_ITCM void mpp_listen_prepare(){
+
+[L52 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/usb_nam.ld]
+OLD:  .retired_audio : { *(.retired_audio*) } > AUDIO_BODY
+NEW:  .retired_audio : { *(.retired_audio*) *(.audio_itcm*) } > AUDIO_BODY
+
+[L53 ASSISTANT]
+I'm checking the memory layout here: the bank text ends at 0x20313fd0, which leaves 48 bytes before 0x20314000. The retired audio section and its exception index entries also fit under their limits. The text range is unchanged, but the probe function grew by 8 bytes, so I'm confirming that the fixed kernel address still keeps the end where it was.
+
+I'm checking that the .bss section grew to 0x2030ee00, which still sits below the 0x2030f000 BANKCODE start, and the linker asserts agree. Next I need to know whether anything zeroes .bss on this hardware, since mpp_headphone and route_gain could start with garbage if it doesn't. Existing statics get set in mpp_listen_reset, and the explicit zeroing of mpp_link suggests I can't count on it, so route_gain may need initializing there too.
+
+I'm working out whether the .bss range gets zeroed at startup, since route_gain and mpp_headphone could otherwise begin with leftover values. If they do start dirty, I'm thinking about zeroing them in mpp_listen_reset, which fits inside the 48 spare bytes in banktext.
+
+I'm thinking through whether `route_gain` and `mpp_headphone` get zeroed at startup, since if they don't, a garbage NaN in `route_gain` would stay forever and silence the output. Initializing them in `mpp_listen_reset` looks like the safe option, and the remaining spare space in the bank should be enough to fit it.
+
+I'm settling on zeroing only `route_gain` inside `mpp_listen_reset`, since a garbage NaN there would silence the output for good. The headphone buffer can wait, because volume rewrites it on every block before anything reads it.
+
+Both linker regions fit their limits, and the retired OCRAM's .bss is never zeroed at startup, so I'm zeroing route_gain in mpp_listen_reset to keep a garbage NaN from faulting the output.
+
+[L53 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp]
+OLD:  mpp_listen_enabled=0;mpp_listen_warm=1200;ramp=0;
+#ifdef MPP_OUTPUT_BUFFER
+NEW:  mpp_listen_enabled=0;mpp_listen_warm=1200;ramp=0;
+ route_gain[0]=route_gain[1]=0;
+#ifdef MPP_OUTPUT_BUFFER
+
+[L54 ASSISTANT]
+Rebuilt cleanly. Next I'll check how `seed_v5_bank.py` picks its input and output suffix, and back up the r2 base artifacts, because the builder overwrites fixed paths in `out/`.
+
+I'm checking how listen_reset behaves on a NaN fault and during a normal preset change, and both cases seem to recover fine. The open question is a race: listen_reset can run from the ISR or from thread mode while mpp_output_volume is reading route_gain into locals.
+
+I'm going to check whether the race actually matters: the ISR can preempt thread-mode `listen_reset`, but the zeroing stores look effectively atomic, so I think that part is fine. Next I'm looking at the builder, which hardcodes the ELF path and writes fixed-name outputs into `out/`, so running it would overwrite the r1/r2 base artifacts. The r2 seeded payload and container are separate files, so they should survive. I want to back up the current base artifacts to `out/r2-base/` before rebuilding, and first I'll check what `seed_v5_bank.py` expects as input and what `OUT_SUFFIX` it uses.
+
+[L55 ASSISTANT]
+Backing up the r2 base artifacts before the builder overwrites them, then rebuilding the ELF in place and running the image builder (with its full C-runtime emulation check, not `--defer-emu`).
+
+I'm going to back up the build-v5 output, the payload, the signed image and its checksum, the plan, and the symbols into out/r2-base/. Then I'll run build_elf.sh into out/build-v5 so it overwrites the objects, since that's simpler than copying the ELF by hand. After that comes the space image builder.
+
+Next I'm going to run the space image builder without the defer flag, since the C-runtime emulation check needs unicorn, which means running it outside the sandbox. Then I'll change the output suffix to '_r3' and run the repackage step.
+
+[L56 ASSISTANT]
+Builder passes every audit: jump decoding, the reclaimed-code audit, the candidate reference audit, and an identical C-runtime. Now seeding the bank with suffix `_r3`.
+
+All the checks have passed. Next I'll set the seed suffix by changing OUT_SUFFIX to '_r3'.
+
+[L56 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: OUT_SUFFIX = '_r2'
+NEW: OUT_SUFFIX = '_r3'
+
+[L57 ASSISTANT]
+The seeder pins the input payload hash. Before updating that pin, I'm checking that it doesn't hard-code anything else that my code change moved, like symbol addresses.
+
+I'm updating V5_PAYLOAD_SHA to the new hash, since the seeder pins the input payload SHA. Next I need to check whether the seeder depends on anything else about the code layout, like validate_against_v5, the preset record format, or the model CRC. The record layout stays the same because preset_bank isn't being modified, so I'll look at the constants.
+
+[L58 ASSISTANT]
+Only bank/record constants are hard-coded, and those are unchanged (I didn't touch `preset_bank`). Updating the pin to the r3 base payload and seeding.
+
+[L58 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: V5_PAYLOAD_SHA = '8c3ab96bc447deee7d83361a6d59f4fdcd79791d2796421e0f959954b840c835'
+NEW: V5_PAYLOAD_SHA = '2f96184d9eebad5b255b18808a04a989ba11f2dd56ac84fbafd935cf4f87a15c'
+
+[L59 ASSISTANT]
+Comparing r2 to r3, only the code regions changed: the hook literals moved because the symbol addresses shifted, and the IRQ word at 0x25fe0 changed since mpp_link_irq relocated. The bank region is unchanged, which is good, since the bank records match and the CRC only covers the model.
+
+Next I'm checking the emulation on the r3 payload: first the audio gate probe to confirm the guitar reaches TX with no faults, then a level test. For that I'm planning a stubbed dispatcher at 0xda00 on both images to feed a known ±0.25 square signal through the chain, and comparing the DAC output against the expected stock gain at master 50 and 99, plus a run with the real NAM model.
+
+Next I'm extending the probe with options for the headphone route, the preset level, and the master setting, so I can check r3 against stock across those cases.
+
+Next I'm planning the stub itself: at 0xda00 I'll write the test signal into the L and R buffers and return to the caller. The stock dispatcher's outputs at 0x20010280 and 0x200102a0 feed the 0x6f5c chain, so the stub should match that layout.
+
+Next I'm thinking about the smoothing: the gain ramps at about 0.9995 per sample, so reaching steady state takes far more blocks than a short run would give. I'll need roughly 3000 blocks in the test to settle the master gain.
+
+Next I'm checking that the probe can measure steady-state output: a few thousand blocks are needed for the smoothing to settle, and I'll measure peak levels per slot from the last 20 blocks. I'm also going to update the probe so it covers the candidate build as well as the stock one.
+
+The r3 payload differs from r2 only in code regions, while the preset bank bytes are identical. Next I'm adding a chain-output stub to the level probe so both builds are compared on the same signal at several master, route and preset-level settings.
+
+[L59 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD: def run(path, candidate, blocks, master=None):
+NEW: def stub_chain(e, amplitude):
+    """Replace the active-node dispatcher 0xda00 (stock in both images' caller 0x6f98)
+    with a fixed square wave at its outputs 0x20010280 (L) / 0x200102a0 (R)."""
+    sq = struct.pack('<8f', *[amplitude * (1 i
+
+[L59 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     if master is not None:
+        e.u.mem_write(p8 + 0x17, bytes([master]))
+    if candidate:
+NEW:     if master is not None:
+        e.u.mem_write(p8 + 0x17, bytes([master]))
+    if route is not None:
+        e.u.mem_write(p8 + 6, bytes([route]))
+    if candidate:
+
+[L59 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     def gpt_pin(u, kind, addr, size, value, data):
+NEW:     if level is not None:
+        e.u.mem_write(e.word(0x2000687c) + 0x54, bytes([level]))
+    if chain is not None:
+        stub_chain(e, chain)
+
+    def gpt_pin(u, kind, addr, size, value, data):
+
+[L59 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     blocks = int(kv.get('blocks', 400))
+    master = int(kv['master']) if 'master' in kv else None
+    out = dict(input_peak=int(AMPLITUDE * 2**31), master=master)
+    out['stock'] = run(STOCK, False, blocks, master)
+    print('stock', json.dumps(out['stock'], default=str), flush=True)
+    out[
+
+[L59 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD: Usage: python3 probe_output_level.py <candidate_payload.bin> [blocks=N] [master=0..99] [--json out.json]
+NEW: chain=A replaces dispatcher 0xda00 in both images with a +-A square wave, so the
+comparison isolates the identical post-chain path (preset level, master/route
+volume, limiting, DMA pack
+
+[L60 ASSISTANT]
+The probe loads V5 symbol addresses from `out/spcnam01-v5-symbols.json`, which is now r3's. To also measure r2, I'll add a `syms=` option that points at the backed-up r2 symbols.
+
+I need to make SYMS reloadable: the r3 symbols file is loaded by default, but r2 candidate runs need their own. So I'll add a `syms=` option that points to a path, with the r2-base symbols at out/r2-base/spcnam01-v5-symbols.json as the target for those runs, and have the global SYMS get reloaded from that file when the option is given.
+
+[L60 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     blocks = int(kv.get('blocks', 400))
+    opt = lambda k: int(kv[k]) if k in kv else None
+NEW:     blocks = int(kv.get('blocks', 400))
+    if 'syms' in kv:
+        SYMS.clear()
+        SYMS.update({k: int(v, 16) for k, v in json.loads(Path(kv['syms']).read_text()).items()})
+    opt = lambda k
+
+[L60 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:        [route=0|1] [level=0..100] [chain=A] [--json out.json]
+NEW:        [route=0|1] [level=0..100] [chain=A] [syms=symbols.json] [--json out.json]
+
+[L61 ASSISTANT]
+Two surprises: the candidate shows 0 and stock shows only 773442 (expected ~1.07e8), and the run was suspiciously fast. Inspecting the details.
+
+The run finished quickly, 3.5 seconds for 3000 blocks, which seems suspicious. The candidate peak reads 0 and the stock is 773442, which also looks too small to trust. I'll check the JSON details for blocks_run and irq_fault.
+
+[L61 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import json;d=json.load(open('out/probe-output-level-r3-m50.json'))
+for k in ('stock','ca]
+
+[L62 ASSISTANT]
+I'm checking whether 773442 could come from 0.25×0.2×2^31, but that gives about 1.07e8, so the stock value doesn't match that. Dividing by 2^31 gives roughly 3.6e-4, so it's probably something else, like a ramp or fade state machine. The 4800 counter at 0x20018414+0x3c looks like it could be the mute state, and the 0x6f98 path with the alternating-sign square might be the stock chain stub.
+
+The 0x1692e call might be a speaker EQ or a high-pass/low-pass stage, which would explain why a 24 kHz square wave disappears. I'll switch to a 1 kHz sine with a continuous phase counter as the test signal. The zero output may come from a fault or from the listen gating, so I want to print the link state and the listen_enabled value at the end.
+
+Stock's very low level is probably my alternating test signal, which is a Nyquist tone, and there's a post-chain stage that may be a speaker EQ. I'm switching the stub to a 1 kHz sine and adding V5 link state to the output to find out why the candidate went silent.
+
+[L62 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     """Replace the active-node dispatcher 0xda00 (stock in both images' caller 0x6f98)
+    with a fixed square wave at its outputs 0x20010280 (L) / 0x200102a0 (R)."""
+    sq = struct.pack('<8f', *[amplitude * (1 if i & 1 else -1) for i in range(8)])
+
+    def h(u, addr, size, data):
+        u.me
+
+[L62 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     R['volume_state'] = volume_state(e)
+    R['blocks_run'] = len(peaks)
+    tail = peaks[-20:] if peaks else []
+NEW:     R['volume_state'] = volume_state(e)
+    if candidate:
+        n = ('magic', 'schema', 'ready', 'callbacks', 'faults', 'model_crc', 'generation', 'runs',
+             'timer_
+
+[L63 ASSISTANT]
+I'm chasing down a fault on run 1999 that sets running to 0, and suspect the timer guard reading ticks at 0x2001492c, which is pinned at 50. I'm wondering whether the fault comes from the clock register at 0x20014928 not matching 24000000, or from the clock MMIO auto-poll escape.
+
+I'm checking whether the auto-poll limit of 2000 reads is what triggers the fault at run ~1999 on the clock register at 0x400ec000. I'm planning to add the CLOCK addresses to the pins and register a read hook for them, since the auto-poll skips anything already pinned.
+
+I'm checking whether the pin dictionary can take the clock addresses, with a read hook so the auto-poll skips them. Then I want to trace the stock signal through the chain stages, since the level comes out far below what I expected.
+
+The candidate result is a harness artifact, since the IRQ guard's clock reads are being inverted by the emulator's poll-escape, so I'm pinning those clock registers. Stock is still about 50 dB below its predicted gain, and I'm tracing its post-chain buffers to find the stage killing the signal.
+
+[L63 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     for a, v in CLOCK.items():
+        e.stub(a, v)
+NEW:     # Pin (not just seed) the clock words the V5 IRQ guard reads every block;
+    # the harness poll escape would otherwise invert them after 2000 reads.
+    e.pins.update(CLOCK)
+
+    def clock_pin(u, kind, addr, size, value, data):
+     
+
+[L63 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && cat > /tmp/stockdbg2.py <<'EOF'
+import struct, sys, math, emulate_v5 as E, emu
+from unicorn.arm_const ]
+
+[L64 ASSISTANT]
+Checking the stock path: after 0x6f98 the signal is present, then the `bl 0x119f0` call zeroes r5 at state+0x298, which looks like a key detail. Looking into 0x119f0, it seems to be a crossfade or mute-switch state machine, using a 0x7f count and a 0x12c0 timer at offset 0x3c from the base.
+
+I'm checking the timer that seems to keep the stock routine in its muted fade. It may be a preset-change mute that never completes in emulation because the timer isn't being decremented, so I need to emulate 0x119f0 in its unmuted steady state and disassemble it fully.
+
+The stock signal survives at 0x6f98 but is zeroed by 0x119f0, which appears to be a mute/crossfade state machine driven by a timer the emulator doesn't model. I'm disassembling it now to force it into its unmuted state.
+
+[L65 ASSISTANT]
+I'm looking at the preset-switch crossfader at 0x119f0, which keeps the current and target slot in state at 0x2000b3e4. When the two slots match the expected value and the flag at 0x10 is clear, it calls the crossfade routine to blend the old and new buffers using the fade table and its index, mixing them as a weighted sum.
+
+I'm checking the fade table entries now, since the output depends on whether the table values at the end are zero and one, and I'll dump the memory words at 0x2000b3e4 to confirm.
+
+The crossfader at 0x119f0 isn't called by V5, so I'm dumping its state and fade tables to check whether the end-of-fade weights are unity or just uninitialized in the emulator.
+
+[L65 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && cat > /tmp/xf.py <<'EOF'
+import struct, emulate_v5 as E, emu
+from unicorn.arm_const import *
+import pr]
+
+[L66 ASSISTANT]
+I'm working out the lookup table: two 128-entry halves, one rising from 0 to 1 and one falling, blended by a saturating index. At the top index the rising half is near 1 and the falling half is near 0, and I'm checking the starting values at index 0 next.
+
+Now I'm checking the index math for the steady path: the sample index is the counter at r4+0xc, and when it saturates at 127 the output weights the falling half by a near-zero value, so the rising half carries the result.
+
+I'm now looking at the steady-state case, where A is the r4+0x18 buffer and the output at index 127 is mostly A, which raises the question of where the chain output comes in. I'm wondering whether the index gets reset in steady state, and I'm noting that the 0x10 path swaps the roles so the chain signal carries the output. That path only applies once the fade state machine finishes, and when the slot changes the chain fades out over 128 samples before the timer wait.
+
+I'm working through the steady-state path for the emulation comparison: the timer-gated fade-in finishes after 4800 ticks and sets the flag, and on hardware that leaves the chain signal at unity gain once the index saturates at 127. To reproduce that, I'd set both state bytes to the slot value and the flag to 1, then set the counter.
+
+Next I'm checking what the routine at 0x1692e does, since it runs only when the byte at offset 6 is zero and leaves a tiny residual on zero input. If it's a speaker EQ with gain, that's a stage this emulation version skips, so I'll disassemble it.
+
+The crossfader sits at unity in steady state, so the mute is only an emulator artifact from the unmodelled timer ISR; I'm forcing that steady state for the probe. Next I'm checking whether the stage stock call at 0x1692e changes level.
+
+[L67 ASSISTANT]
+I'm reading a disassembly routine that copies a 12-value parameter block and passes it to a helper twice, once for each channel. My guess is it's the device's global EQ, maybe a 12-band graphic or a bass/mid/treble setup, with the parameters at 50 likely meaning flat.
+
+Even with the params at defaults, the emulation output after the 0x1692e stage is a tiny DC residue from zero input, about -1.3e-8, which looks like filter state. I need the steady-state gain at 1 kHz to tell whether skipping it in V5 is a level problem or just a missing global EQ feature. Next I'll rerun the stock probe with the crossfader held steady and record amplitude after each stage, then do the full comparison.
+
+V5 also skips the stock global EQ at 0x1692e, which may be a missing feature, so I'm measuring its gain at default settings to see whether it matters for level. I'm also adding the crossfader setup to the probe and tracing the stock stage levels.
+
+[L67 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     if master is not None:
+        e.u.mem_write(p8 + 0x17, bytes([master]))
+NEW:     # Stock preset crossfader 0x119f0 (state 0x2000b3e4) waits for a timer ISR that is
+    # not modelled; put it in its settled state: slot current, fade-in done (index 127).
+    slot = e.read(p8 + 2, 1)
+    e.u.
+
+[L67 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && cat > /tmp/stockdbg3.py <<'EOF'
+import struct, sys, math, emulate_v5 as E, emu
+from unicorn.arm_const ]
+
+[L68 ASSISTANT]
+The emulated EQ parameters are all zero because the global settings never got loaded, since the main init doesn't finish. At zero, the EQ seems to cut about 56 dB, so I'm guessing the real default is 50 for flat response. I'll set them to 50 and check whether that gives roughly 0 dB.
+
+I'm checking whether the EQ really has 12 values in that memory block, since the mode bits suggest it might be a different structure. I'll test with all values set to 50 to see whether the response comes out flat.
+
+The emulator's EQ parameters all read as 0, likely meaning minimum gain, because main init never finished loading the global settings. I'm retrying with all 12 bands set to the midpoint of 50.
+
+[L69 ASSISTANT]
+I've got EQ at 50 working out to about -0.3 dB at 1 kHz, which is effectively flat, and the master at 50 adds another -14 dB, for roughly -14.3 dB total. That lines up with what I expected from the 0.25 × 0.2 calculation.
+
+Now I'm wondering whether 0 really means flat on the device, since I don't actually know the hardware's true global EQ default, and I need to check whether the Space's app has a global EQ at all.
+
+Rather than skipping EQ in V5, I'm weighing whether a global EQ matters. Adding more stock calls would add risk for a level problem that isn't caused by EQ, so I'll leave it and note it. Next I'll set the EQ params to 50 in the probe and run the comparison matrix across both builds, master and route settings, and levels, using 3000 blocks.
+
+At EQ 50 the stock EQ is effectively flat, and the measured gain matches the math, so the missing EQ isn't the cause; it's a pre-existing gap from r2 that I'll note. I'm adding EQ=50 to the probe and running the comparison matrix for r2 and r3 next.
+
+[L69 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_output_level.py]
+OLD:     e.u.mem_write(0x2000b3f0, struct.pack('<3I', 127, 1, 0))
+NEW:     e.u.mem_write(0x2000b3f0, struct.pack('<3I', 127, 1, 0))
+    # Stock global EQ 0x1692e reads 12 band bytes at [0x2000687c+0x18]; main init (not
+    # emulated) loads them. 50 per band measures -0.3 dB at 1 kHz (flat).
+    e.u
+
+[L71 ASSISTANT]
+The probe works (30-block smoke run, no faults). The loop failed because zsh doesn't word-split unquoted variables, so I'll use `${=cfg}`.
+
+The earlier run seems fine, so the failure is probably in the empty `$S` string or the option parsing in the loop. I'll rerun one config with stderr visible to see what's actually happening. My suspicion is that the unquoted `$cfg` isn't splitting the way I expect in zsh.
+
+Zsh doesn't word-split the unquoted `$cfg`, so the whole string reaches Python as one argument, and splitting on `=` produces four parts and breaks the dict. I need to wrap it with `${=cfg}`.
+
+[L72 ASSISTANT]
+Checking the headphone route: its 0.0 dB match makes sense since stock also skips the EQ there, which means the 0.33 dB on main is the global EQ at 1 kHz that V5 doesn't run. The -0.62 dB gap at level 100 with master 99 looks like a limiter difference, probably the soft limiter behaving differently.
+
+Next I'm checking the r2 result: it comes out at -23.5 dB at max master on the main route, which matches the user's complaint, and it also ignores the master setting and the route. Then I'll verify the slot level=100 value against the protect ceiling, and after that run the real NAM probes on r3 to confirm nonzero output and no faults.
+
+The r3 build matches stock on the main and headphone routes, and the only gaps are a 0.33 dB EQ difference and a −0.6 dB limiter difference at hot settings, while r2 is −23.5 dB and ignores the master knob. Next I'm running the real-NAM path and the regression emulations on r3.
+
+[L73 ASSISTANT]
+I'm comparing the real NAM output at master 99, where r3 comes out about 24 dB louder than r2, which matches what I expected. At master 50 on boot, the TX peaks for r3 and r2 are nearly identical, which fits a gain of +4 from 0.2 over 0.125.
+
+The 63% figure checks out against the time constant, since 0.2 × 0.63 ≈ 0.126 is close to 0.125, so the near-equal peaks at block 249 are just the gain smoother still ramping. Next I'll run the emulate_v5_extended and emulate_v5 regressions, starting by checking which payload image emulate_v5_extended loads.
+
+With the real NAM at master 99, r3's TX output is 23.8 dB louder than r2's, with no faults, and the audio-gate probe passes. I'm now running the extended and boot regression emulations.
+
+[L74 ASSISTANT]
+Both emulation runs came back clean, and the extended JSON results were overwritten with the r3 output after taking a backup. The emulate_v5.py boot path, which runs the init at 0x5b30 under a 900-second timeout, looks like it will be slow, and an earlier run stalled in the 0x6aa8 main-loop area when the time limit hit.
+
+I'm going to skip the full emulate_v5 boot run, since both probes already exercise the path through amp_init and the return comes back OK. Next I'll update VERIFICATION-V5.md with a new section 10 and fix the -18.06 dB pad wording in the build_link_firmware.py report string, which only touches build.json and leaves the ELF alone.
+
+I'm going to build the firmware with the bluetooth-audio flag into a scratch directory to check that listening.o compiles. If the link overflows I'll ignore that, since I only need the compile step to succeed.
+
+All extended-emulation checks pass on r3, including the nine hook-site verifications. I'm also compile-checking the Bluetooth branch of listening.cpp and fixing the build report string that still lists the old −18 dB pad.
+
+[L74 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/tools/build_link_firmware.py]
+OLD: audio_output='muted until explicit RAM listen arm; stock L/R/L/R, -18.06 dB pad and 1024-sample fade',
+NEW: audio_output='muted until explicit RAM listen arm; stock master/route volume, main L/R + headphone L/R at stock 2^31 scale, 1024-sample fade',
+
+[L75 ASSISTANT]
+Bluetooth won't build in this tree, so I'll compile-check that single file directly with clang++. The flags I need are in build.json under compiler_flags.
+
+The Bluetooth variant can't build from this tree, so I'll syntax-check listening.cpp with the release flags and -DMPP_BLUETOOTH_AUDIO, then confirm the edited build tool still yields the same ELF.
+
+[L75 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import json,subprocess
+f=json.load(open('out/build-v5/build.json'))['compiler_flags']
+
+[L76 ASSISTANT]
+The Bluetooth branch compiles, and the ELF hash is unchanged at 3c4a13aa, since the report-string edit doesn't touch the binary. I'm wondering whether build.json in build-v5 still holds the old string, because that build predates the edit. Rebuilding into build-v5 would keep it current, though the payload should stay identical either way, so I'll recheck the payload hashes after that.
+
+I'll skip the builder and just rebuild the ELF directory instead. Next I'll compute the sha256 for the r3 container and write the verification section. I'm also thinking about deleting my scratch object file, out/build-bt-check-listening.o, since it's clutter I created in the workspace.
+
+The Bluetooth branch builds and the ELF hash is unchanged, so I'm refreshing build-v5's build.json, writing the r3 SHA file, and removing my scratch object.
+
+[L77 ASSISTANT]
+Now closing out suspects 2 and 3 explicitly against stock: disassembling `0x111c0` (play gain) and checking what `0x20019758` (play buf) is.
+
+I'm checking suspects 2 and 3 directly, starting with the play gain routine at 0x111c0 and the play buffer at 0x20019758. The stock callback calls 0x111c0, and the buffer feeds the USB host playback input, so I want to confirm that 0x111c0 is the USB playback gain rather than the DAC gain by disassembling it.
+
+I'm also noting that 0x11139 is the recording gain, since it's called from 0x1145e, so it isn't the same routine as the playback gain. The DAC output runs through the TX DMA buffers and the packer at 0x11988, while the play buffer only mixes into the USB host playback path at about 1.6x, so it doesn't touch the DAC. I still need to confirm what 0x111c0 actually does.
+
+[L78 ASSISTANT]
+Confirmed that 0x111c0 smooths a gain, taken from a global USB-playback level byte, and applies it in place to the host playback float buffers before the peak meter. That's the USB-playback gain, not the DAC gain, which is fed only by the DMA TX buffers through packer 0x11988.
+
+The address in the task's "0x30011139" is really 0x11139 in ITCM, since stock calls 0x11138 in Thumb, so it isn't a flash address. Now I'll add section 10 to VERIFICATION-V5.md, keeping it brief.
+
+Both findings are confirmed: neither 0x111c0 nor the packer sits on the amp's output path, since the DAC is fed only by the DMA TX halves. I'm writing these up in the verification report now.
+
+[L79 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+OLD: - The tuner may therefore still not work with r2.
+- The unseeded `NGA30W_SPCNAM01_v5.bin` is silent by design (no model, so `running=0`).
+NEW: - The tuner may therefore still not work with r2.
+- The unseeded `NGA30W_SPCNAM01_v5.bin` is silent by design (no model, so `running=0`).
+
+## 10. Field report 2026-11-18: r2 output far too quiet, master knob ineffective (`probe_output_level.py`) — r3
+
+**Root cause (VERIFIED by stock disassembly and emulation): the Plug Pro output stage was ported unchanged.**
+V5 replaces the whole stock callback 0x11444, so every amp (stock or NAM) leaves through `mpp_listen_render`.
+Stock V3.0.4 tail, after `0x6f98` (which already ends with `b 0x6f5c`, the preset-level stage, table 0x2472c[byte 0x54], ±12 dB):
+- crossfader 0x119f0 (unity when settled), global EQ 0x1692e (main route only; −0.3 dB at 1 kHz with all bands at 50);
+- **master/route volume** 0x11778..0x1183c: `0x248c0[min(byte 0x17,99)]` (−100..−0.26 dB) × route gain, where route gain is
+  `0x2000af38` = 2.0 (main, slots 0/1) or `0x2000af3c` = 0.3359 (headphone, slots 2/3, when byte 6 == 1), smoothed by 0x3f7fdf3b;
+  byte 7 mutes main right;
+- soft limiter 0x11b9c (threshold 0.93, knee 0.1, ratio 100, ceiling 0.999; unity below 0.88);
+- packer 0x11988: `x * 0x4f000000` (2^31).
+
+r2 instead applied `ramp*2^18` = 2^28 (fixed −18.06 dB, documented as the Plug Pro "first-listen" pad), never applied the master/route
+stage (master knob had no effect), drove main and headphone slots identically, and called `0x6f5d` a second time (preset level doubled in dB).
+
+Suspects 2/3 (USB): 0x111c0 is the stock USB **playback** gain (global byte [[0x2000687c+0x10]+0x10] applied in place to the host-playback
+floats 0x20019758/0x20019778), called from stock 0x11466; 0x11138 is the record gain on 0x20019658/0x20019678. Both addresses are
+correct and neither is on the speaker/headphone path (DAC = DMA TX 0x2001a900/0x2001a980 only). **VERIFIED, unchanged.**
+
+Fix (`v5/src` only):
+- `listening.cpp`: new `mpp_output_volume` reproduces the stock master/route stage into main (in place) and `mpp_headphone[16]`;
+  `mpp_listen_render` scales to 2^31 (`ramp*2^21`) and packs main L, main R, headphone L, headphone R; delay buffer widened to 4 slots;
+  `mpp_listen_reset` zeroes the route smoothers (`.bss` here is not zeroed by startup). `mpp_listen_prepare` moved to `.audio_itcm`
+  (AUDIO_BODY) to make room in BANKCODE.
+- `stock_chain_firmware.cpp`: redundant `0x6f5d` call replaced by `mpp_output_volume`; `mpp_output_protect` (0.875 ceiling, non-finite
+  fault latch) now runs on both pairs, after volume.
+- `usb_nam.ld`: `.audio_itcm` placed in AUDIO_BODY. `seed_v5_bank.py`: input SHA pin and `_r3` suffix.
+
+Layout: `.retired_audio` 0x1efe8..0x1f13a, `.ARM.exidx` 0x1f13c..0x1f154 (< 0x1f170), `.text` unchanged span, `.banktext` 0x2030f000..0x20313fd0 (< 0x20314000).
+Builder: jump decode OK, `BOUNDED_RECLAIMED_AMP_CODE_AUDIT_PASS`, `CANDIDATE_EXTERNAL_REFERENCE_AUDIT_PASS`, C-runtime identical. r2→r3 differs only in code
+regions; bank bytes identical.
+
+| artifact | sha256 |
+|---|---|
+| ELF `out/build-v5/nam-link-offline.elf` | `3c4a13aa1b53a3069d18d1d363856e5f0acf155fb8bc327537db694c67ac275c` (deterministic, rebuilt twice) |
+| payload `out/spcnam01-v5-payload.bin` | `2f96184d9eebad5b255b18808a04a989ba11f2dd56ac84fbafd935cf4f87a15c` |
+| seeded payload `out/spcnam01-v5-payload-seeded_r3.bin` | `49bf1aa0a14d096ce0115b65fcc2a4bb05f32c74f2ff39be7a7dc9e69e4152df` |
+| **container `out/NGA30W_SPCNAM01_v5_seeded_r3.bin`** | **`88b80bd495a42bbd0b20412ec3b73e595691708beec582bf0f401de976d8d402`** (15,009,675 B) |
+
+r2 base artifacts are preserved in `out/r2-base/`.
+
+Emulation (`probe_output_level.py`, 3000 IRQs, dispatcher 0xda00 replaced in **both** images by the same 1 kHz 0.25 FS sine, so only the
+post-chain path differs; harness sets the stock crossfader settled, EQ bands 50, input-present byte 5, and pins the clock MMIO):
+
+| master / route / preset level | r2 vs stock | r3 vs stock |
+|---|---|---|
+| 50 / main / 0 dB | −3.75 dB | +0.33 dB |
+| 99 / main / 0 dB | **−23.5 dB** | +0.33 dB |
+| 99 / main / +12 dB | −18.7 dB | −0.62 dB (V5 0.875 ceiling vs stock limiter) |
+| 50 / headphone / 0 dB | +11.4 dB | 0.00 dB |
+| 99 / headphone / 0 dB | −8.3 dB | 0.00 dB |
+| 20 / main / −4.8 dB | +11.5 dB | +0.33 dB |
+
+The +0.33 dB on main is the stock global EQ, which V5 does not run (absent on the headphone route, where r3 is exact). Real NAM path, master 99:
+r3 TX 23.8 dB above r2, 0 faults. `probe_audio_gate.py` r3: guitar reaches TX, 0 faults over 250 IRQs. `emulate_v5_extended.py`: all PASS.
+Not re-run: `emulate_v5.py` full boot (the boot → 0x5b30 → amp_init path is exercised by both probes).
+
+Remaining limitations: the stock global EQ (0x1692e), crossfader (0x119f0) and drum/aux mixes are still not executed by V5 (pre-existing since r1).
+Route gains 2.0/0.3359 and the meaning of bytes 6/7 are read from stock RAM at runtime, exactly as stock does, but their hardware meaning
+(speaker vs headphone jack) is inferred from the stock code paths — NEEDS VERIFICATION on hardware. First listen: start with master LOW;
+r3 is up to ~24 dB louder than r2 at the same knob position.
+
+[L80 ASSISTANT]
+I've built `v5/out/NGA30W_SPCNAM01_v5_seeded_r3.bin`. The cause was suspect 1 (the −18 dB pad) plus two related output-stage bugs; suspects 2 and 3 are correct and not involved. In emulation, r3's output level matches stock to within about 0.6 dB at every setting I tested, where r2 was 23.5 dB quieter at master max. Nothing was flashed, and this is not yet tested on hardware.
+
+**SHA-256:** `88b80bd495a42bbd0b20412ec3b73e595691708beec582bf0f401de976d8d402` (15,009,675 bytes, also saved next to the container as a `.sha256` file).
+
+**Why stock amps were quiet too:** V5 replaces the whole stock audio callback, so every amp, stock or NAM, goes out through V5's output code. Comparing it with the stock V3.0.4 disassembly turned up three problems:
+1. **The −18 dB pad (suspect 1).** V5 scaled the final output by 2^28; stock's output packer uses 2^31. That is a fixed 1/8 (−18.06 dB). The ported build report calls it a Plug Pro "conservative first-listen level". Stock Space has no such pad.
+2. **The master knob did nothing.** Stock multiplies the output by a master-volume table (−100 to −0.3 dB), then by a route gain: 2.0 for the main/speaker outputs, 0.336 for headphones. V5 never ran this stage. At master max, stock applies about +5.8 dB on the main route while r2 stayed at −18 dB, a gap of about 24 dB.
+3. **Preset level applied twice.** V5 called the stock preset-level stage a second time, so a +12 dB preset setting acted like +24 dB.
+
+**Suspects 2 and 3 are correct.** `0x111c0` is the stock USB *playback* gain and `0x20019758` is the USB host-playback buffer, both confirmed against stock code. Neither feeds the speaker or headphone outputs, so I didn't change them.
+
+**What changed (in `v5/src` only):**
+- Output is now scaled at the stock 2^31.
+- The stock master/route volume stage is reproduced, reading stock's own runtime values, and main and headphone outputs are now sent separately as stock does.
+- The duplicate preset-level call is removed.
+- V5's existing output limiter (0.875 ceiling) now runs after the volume stage on both outputs.
+- To fit the space limit I moved one small existing function to another audited code region.
+
+The firmware builder's checks all pass. The r2 base build is backed up in `v5/out/r2-base/`.
+
+**Emulation results:** I fed the same 1 kHz test signal into both stock and the candidate firmware, right after the amp chain, and compared the output.
+
+| Master / output / preset level | r2 vs stock | r3 vs stock |
+|---|---|---|
+| 50 / main / 0 dB | −3.8 dB | +0.3 dB |
+| 99 / main / 0 dB | −23.5 dB | +0.3 dB |
+| 99 / main / +12 dB | −18.7 dB | −0.6 dB |
+| 50 or 99 / headphones | +11.4 / −8.3 dB | 0.0 dB |
+
+With a real NAM model at master 99, r3 is 23.8 dB louder than r2 with no faults. The existing regression emulations also pass. I skipped the full boot-from-reset emulation, which takes about 45 minutes; both probes exercise the same boot and amp-init path.
+
+**Confidence: high** for the cause and the level fix, since every gain and address is taken from stock disassembly and verified in emulation. **Medium** for the hardware details: which output is the speaker and which is headphones is inferred from stock code, not tested on a unit. V5 also still skips the stock global EQ, about 0.3 dB at flat settings, a gap that has existed since r1.
+
+**Before playing r3:** start with the master knob low and set the presets that were raised to +12 dB back to 0 dB. At the same knob position, r3 can be up to about 24 dB louder than r2.
+
+Full details are in section 10 of `v5/VERIFICATION-V5.md`.
+
+I'm checking the git status, where the output files show as untracked, which is fine. Next I'll summarize, and I want to note that the `0x30011139` address is really ITCM address `0x11139`. I'm fairly confident about the root cause and the emulation fix, less so for hardware since the slot and route behavior is inferred. I also need to warn that things may now be much louder, so starting the master volume low makes sense.
+
+I'm looking at the preset levels the user set to +12 dB. Since the master now works in r3 and isn't doubled anymore, a +12 dB preset with the master at max would push into the limiter, so I'll advise resetting the presets to 0 dB.
+
+[L80 ASSISTANT FINAL_SUMMARY]
+Built `NGA30W_SPCNAM01_v5_seeded_r3.bin`. The quiet output came from suspect 1 (a fixed −18 dB pad carried over from the Plug Pro) plus two related bugs: the master knob did nothing, and the preset level was applied twice. Suspects 2 and 3 are correct and not on the amp's output path. In emulation r3 matches stock to within about 0.6 dB, where r2 was up to 23.5 dB quieter; nothing was flashed or tested on hardware.
+
+[L81 ASSISTANT]
+I built `v5/out/NGA30W_SPCNAM01_v5_seeded_r3.bin`, and in emulation its output level now matches stock to within about 0.6 dB, where r2 was 23.5 dB quieter at master max. Nothing was flashed, and r3 has not been tested on hardware.
+
+**SHA-256:** `88b80bd495a42bbd0b20412ec3b73e595691708beec582bf0f401de976d8d402` (15,009,675 bytes, also saved next to the container as a `.sha256` file).
+
+**Which suspects:** the cause was suspect 1, the −18 dB pad, plus two related bugs in the same output code. Suspects 2 and 3 are correct and play no part in it.
+
+**Why stock amps were quiet too:** V5 replaces the whole stock audio callback, so every amp, stock or NAM, goes out through V5's output code. Comparing it with the stock V3.0.4 disassembly found three problems:
+1. **The −18 dB pad.** V5 scaled the final output by 2^28, while stock's output packer uses 2^31. That is a fixed 1/8, or −18.06 dB. The ported build report calls it a Plug Pro "conservative first-listen level"; stock Space has no such pad.
+2. **The master knob did nothing.** Stock multiplies the output by a master-volume table (−100 to −0.3 dB), then by a route gain: 2.0 for the main/speaker outputs and 0.336 for headphones. V5 never ran this stage. At master max, stock applies about +5.8 dB on the main route while r2 stayed at −18 dB, a gap of about 24 dB.
+3. **Preset level applied twice.** V5 called the stock preset-level stage a second time, so a +12 dB preset acted like +24 dB.
+
+**Suspects 2 and 3:** `0x111c0` is the stock USB *playback* gain and `0x20019758` is the USB host-playback buffer, both confirmed against the stock code. Neither feeds the speaker or headphone outputs, so I left them alone.
+
+**What changed (in `v5/src` only):**
+- Output is now scaled at the stock 2^31.
+- The stock master/route volume stage is reproduced, reading stock's own runtime values. Main and headphone outputs are now sent separately, as stock does.
+- The duplicate preset-level call is removed.
+- V5's existing output limiter (0.875 ceiling) now runs after the volume stage, on both outputs.
+- One small existing function moved to another audited code region so the new code fits.
+
+The firmware builder's checks all pass, and the r2 base build is backed up in `v5/out/r2-base/`.
+
+**Emulation results:** I fed the same 1 kHz test signal into stock and into each V5 build, right after the amp chain, and compared the output.
+
+| Master / output / preset level | r2 vs stock | r3 vs stock |
+|---|---|---|
+| 50 / main / 0 dB | −3.8 dB | +0.3 dB |
+| 99 / main / 0 dB | −23.5 dB | +0.3 dB |
+| 99 / main / +12 dB | −18.7 dB | −0.6 dB |
+| 50 or 99 / headphones | +11.4 / −8.3 dB | 0.0 dB |
+
+With a real NAM model at master 99, r3 is 23.8 dB louder than r2 and shows no faults. The existing regression emulations also pass. I skipped the full boot-from-reset emulation, which takes about 45 minutes; both level probes run through the same boot and amp-init path.
+
+**Confidence:**
+- **High** for the cause and the level fix: every gain and address comes from the stock disassembly and was checked in emulation.
+- **Medium** for which output is the speaker and which is headphones, since that is read from the stock code, not tested on a unit.
+- V5 still skips the stock global EQ, about 0.3 dB at flat settings; that gap has been there since r1.
+
+**Before playing r3:** start with the master knob low, and set any presets you raised to +12 dB back to 0 dB. At the same knob position, r3 can be up to about 24 dB louder than r2.
+
+Full details are in section 10 of `v5/VERIFICATION-V5.md`.

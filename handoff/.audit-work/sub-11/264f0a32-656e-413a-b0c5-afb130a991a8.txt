@@ -1,0 +1,299 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 264f0a32-656e-413a-b0c5-afb130a991a8.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/264f0a32-656e-413a-b0c5-afb130a991a8.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 11:04 AM (UTC+5:30)</timestamp>
+<user_query>
+Small targeted fix in the Space Tones Flutter app. The firmware uses NS op NW SysEx for DSP param control (not CC 90/91/92). The app needs to match.
+
+## The mismatch
+
+The app's `setSlotParam()` in `amp_state.dart` currently sends CC 92 (select slot) + CC 90/91 (set param). But CC 90=aux mute, CC 91=aux phase, CC 92-103=aux EQ — all taken. The firmware implemented NS op NW instead:
+
+```
+F0 43 58 70 04 02 4E 57 <pack7([slot, p0_raw, p1_raw])> F7
+```
+
+pack7 of [slot, p0_raw, p1_raw] (3 bytes, all < 128) = `[0x00, slot, p0_raw, p1_raw]` → 4 bytes → 13-byte total message.
+
+p0_raw and p1_raw are 0–127:
+- Tremolo: p0=rate (×20/127 Hz), p1=depth (/127)
+- Phaser: p0=rate (×5/127 Hz), p1=not used (send 0)
+- AutoWah: p0=sensitivity (/127), p1=not used (send 0)
+
+## Files to read first
+
+- `mighty-tone/app/lib/core/protocol/nam_protocol.dart` — has `pack7()`, `buildNsNc()`, needs `buildNsNw()` added
+- `mighty-tone/app/lib/core/state/amp_state.dart` — has `setSlotParam()` that needs fixing
+- `mighty-tone/app/lib/features/amp/dsp_library_sheet.dart` — calls `setSlotParam()` from BossFader onChange; understand the call sites before changing signature
+
+Read all three files before making any changes.
+
+## Changes to make
+
+### 1. Add `buildNsNw()` to `nam_protocol.dart`
+
+```dart
+/// NS op NW: set light DSP params for slot [slotIndex]
+/// p0Raw and p1Raw are 7-bit values (0–127)
+Uint8List buildNsNw(int slotIndex, int p0Raw, int p1Raw) {
+  final payload = pack7([slotIndex & 0x7F, p0Raw & 0x7F, p1Raw & 0x7F]);
+  return Uint8List.fromList([
+    0xF0, 0x43, 0x58, 0x70, 0x04, 0x02,
+    0x4E, 0x57, ...payload, 0xF7,
+  ]);
+}
+```
+
+### 2. Fix `setSlotParam()` in `amp_state.dart`
+
+Remove the CC 90/91/92 implementation entirely. Replace with:
+
+```dart
+/// Send both DSP params for a slot in one NW message.
+/// p0 and p1 are normalized 0.0–1.0.
+void setSlotParam(int slotIndex, double p0, double p1) {
+  final p0Raw = (p0 * 127).round().clamp(0, 127);
+  final p1Raw = (p1 * 127).round().clamp(0, 127);
+  _sendMidi(buildNsNw(slotIndex, p0Raw, p1Raw));
+}
+```
+
+### 3. Update `dsp_library_sheet.dart` call sites
+
+The sheet probably calls `setSlotParam(slotIndex, paramIdx, value)` with paramIdx=0 or 1 from individual BossFader onChange callbacks. Now that NW sends both params together, the sheet needs to:
+
+- Track both `_p0` and `_p1` as local `double` state variables (initialized from `effect.param0.defaultValue` and `effect.param1.defaultValue`)
+- When either fader changes, update the local variable AND call `setSlotParam(slotIndex, _p0, _p1)` with BOTH current values
+- This ensures the firmware always gets both params in the single NW message
+
+If the sheet currently uses StatelessWidget, you may need to convert the relevant section to StatefulWidget or use a local state hook. Keep changes minimal.
+
+## Important
+- Do NOT introduce CC 29, 30, or 83 anywhere
+- Do NOT use CC 90, 91, or 92 anywhere
+- `buildNsNw` import in `dsp_library_sheet.dart`: add import for `nam_protocol.dart` if needed, OR route through `ampNotifier.setSlotParam()` (preferred — keeps protocol details in state layer)
+- Preferred call pattern: `ref.read(ampProvider.notifier).setSlotParam(slotIndex, _p0, _p1)`
+
+## Deliverable
+Actual code changes. Report:
+1. Files changed
+2. How the fader onChange callbacks now work (both values always sent together)
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all three files as instructed before making any changes.
+
+[L3 ASSISTANT]
+Now I have a thorough understanding of all three files. Let me plan the changes:
+
+1. **`nam_protocol.dart`** — Add `buildNsNw()` after `buildNsNc()` (around line 450)
+
+2. **`amp_state.dart`** — Replace `setSlotParam()` (lines 330-338) with a new version that:
+   - Takes `(int slotIndex, double p0, double p1)` instead of `(int slotIndex, int paramIdx, double value)`
+   - Sends `buildNsNw(slotIndex, p0Raw, p1Raw)` instead of CC 92/90/91
+3. In `dsp_library_sheet.dart`, I also need to update `_assign()` to call `setSlotParam` once with both params instead of twice separately, and update the fader `onChanged` callbacks so each change sends the live firmware command with both current values rather than just updating state.
+
+I'm deciding to keep the existing per-algo map approach for `_param0`/`_param1` rather than switching to simple local doubles, since it preserves values as the user browses algorithms, and just extend the fader callbacks to also trigger the firmware send.
+
+Updating fader callbacks...
+
+Mirroring the same normalization for the param1 fader's onChanged callback, then I need to update the `_assign()` method to match this same pattern of normalizing and clamping both parameters.
+
+Next I'm checking the docstring in dsp_library_sheet.dart, which still references CC 90/91 even though those must never be used — I need to strip that mention out to stay consistent with the constraint against CC 29, 30, 83, 90, 91, or 92.
+
+So the plan is: add a `buildNsNw()` function right after `buildNsNc()` in nam_protocol.dart, rewrite `setSlotParam()` in amp_state.dart along with its docstring, and clean up `dsp_library_sheet.dart`'s file docstring, `_assign()` method, and the fader `onChanged` callbacks so none of them reference the forbidden CC numbers. Since `_DspLibrarySheetState` extends `ConsumerState`, `ref` is already accessible in `_buildEffectRow()`, so I can wire the new logic through there directly.
+
+I'm defining the new SysEx builder that constructs an NS op NW message to set both DaisySP parameters for a given slot, documenting the slot index range and how the raw 7-bit values map to tremolo rate/depth, phaser rate, or auto-wah sensitivity depending on effect type.
+
+Next I'm moving to `amp_state.dart` to fix the `setSlotParam()` method.
+
+Still writing setSlotParam logic...
+
+Actually, I realize I should replace this with a better approach: sending both parameters together via a single SysEx message instead of separate CC messages, avoiding CC 29, 30, 90, 91, and 92 entirely.
+
+Now I need to update `dsp_library_sheet.dart` as well — revising its docstring to match the new SysEx-based approach, simplifying `_assign()` to pass both params in one call, and adjusting the fader `onChanged` callbacks to use the combined method.
+
+[L4 ASSISTANT]
+Good. I've read all three files. Now I'll make the changes in sequence.
+
+---
+
+### 1. Add `buildNsNw()` to `nam_protocol.dart`
+
+[L4 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/nam_protocol.dart]
+OLD: // ═══════════════════════════════════════════════════════════════════════════
+//  MPL1 binary transfer protocol
+NEW: // ═══════════════════════════════════════════════════════════════════════════
+//  NS op NW — set light DSP params for a slot (Plan A firmware)
+// ══════════════════════════════
+
+[L5 ASSISTANT]
+### 2. Fix `setSlotParam()` in `amp_state.dart`
+
+[L5 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+OLD:   /// Set a DaisySP effect parameter for a slot (live control after assignment).
+  ///
+  /// [slotIndex] is 0–8.
+  /// [paramIdx] is 0 (param0 → CC 90: rate/sensitivity) or 1 (param1 → CC 91: depth/Q).
+  /// [value] is normalised 0.0–1.0, mapped linearly to CC 0–127.
+  ///
+  /// Sends CC 92 (sl
+
+[L6 ASSISTANT]
+### 3. Update `dsp_library_sheet.dart`
+
+**3a. Fix the file docstring (line 3):**
+
+Now remove the unused `MidiProtocol` import in `amp_state.dart`? Wait, `MidiProtocol` is still used in other methods like `loadCapture`, `bypassSlot`, `setNamTone`, `setMasterVolume`, `switchPreset` etc. So keep it.
+
+Now let me update `dsp_library_sheet.dart`.
+
+[L6 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/dsp_library_sheet.dart]
+OLD: /// DSP Library bottom sheet — browse DaisySP effects and assign to a chain slot.
+///
+/// Opened by long-pressing any of the 9 reorderable chain block cards.
+/// Sends the NS op NC firmware command and optional CC 90/91 param CCs on
+/// user confirmation.  Never sends CC 29 or CC 30.
+NEW: /// D
+
+[L7 ASSISTANT]
+**3b. Fix `_assign()` — single combined call instead of two separate calls:**
+
+[L7 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/dsp_library_sheet.dart]
+OLD:       // Normalise to 0.0–1.0 before passing to setSlotParam (CC 0–127).
+      final p0 = (_param0[_selectedAlgoId]! - effect.param0.min) /
+          (effect.param0.max - effect.param0.min);
+      final p1 = (_param1[_selectedAlgoId]! - effect.param1.min) /
+          (effect.param1.max - effect
+
+[L8 ASSISTANT]
+**3c. Fix the param0 fader `onChanged` — send both params live:**
+
+[L8 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/dsp_library_sheet.dart]
+OLD:                       BossFader(
+                        label: effect.param0.name,
+                        value: _param0[effect.algoId]!,
+                        min: effect.param0.min,
+                        max: effect.param0.max,
+                        unit: effect.param0.unit,
+         
+
+[L9 ASSISTANT]
+Now let me verify the final state of all three changed sections:
+
+[L10 ASSISTANT]
+Good. Let me also verify the fader callbacks:
+
+All changes look correct. Let me also verify the fader callbacks in `dsp_library_sheet.dart`:
+
+[L11 ASSISTANT]
+Everything looks clean. Let me do a final sanity check — confirm no stray CC 90/91/92 remain in any of the three files:
+
+Everything looks correct. Let me also do a quick sanity check - search for any remaining CC 90, 91, 92 references in the files to make sure we didn't miss any.
+
+[L12 ASSISTANT]
+The only remaining CC 90/91 references are in comment-only text — the two docstring `Never sends …` guards are correct and intentional. But the model file `dsp_effect.dart` has stale mapping docs. Let me check and fix those too:
+
+The remaining references to CC 90/91 in `dsp_effect.dart` are in the model documentation (describing what the parameters *were* mapped to). These are in the model file `dsp_effect.dart` which I wasn't asked to change, and they're describing the semantics of the parameters, not actually sending any CC. But I should update these to match the new protocol.
+
+Let me check what's in `dsp_effect.dart` around line 43-44 to understand the context better.
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/dsp_effect.dart]
+OLD: /// [param0] maps to CC 90 (rate / sensitivity).
+/// [param1] maps to CC 91 (depth / Q).
+NEW: /// [param0] is p0Raw in NS op NW (rate / sensitivity; 0–127).
+/// [param1] is p1Raw in NS op NW (depth / Q; 0–127, or 0 if unused).
+
+[L14 ASSISTANT]
+Now re-run the grep to confirm zero live CC 90/91/92 anywhere:
+
+[L15 ASSISTANT]
+Zero live CC calls. Let me also confirm `buildNsNw` is referenced correctly from both call sites:
+
+[L16 ASSISTANT]
+`buildNsNw` is defined once (top-level in `nam_protocol.dart`) and called once (`amp_state.dart` line 333). The existing import `import '../protocol/nam_protocol.dart';` in `amp_state.dart` already covers it. `dsp_library_sheet.dart` never needs to import it because it goes through `notifier.setSlotParam()`.
+
+`buildNsNw` is defined in `nam_protocol.dart` and called in `amp_state.dart`. Since `amp_state.dart` already imports `nam_protocol.dart` (line 11: `import '../protocol/nam_protocol.dart';`), this is a top-level function that's directly accessible. The `dsp_library_sheet.dart` doesn't need to import it because it routes through `ampNotifier.setSlotParam()`.
+
+Everything looks good. Let me prepare the final summary.
+
+[L16 ASSISTANT FINAL_SUMMARY]
+All three files updated. Here's what changed:
+
+**Files changed:**
+1. `nam_protocol.dart` — added top-level `buildNsNw(slotIndex, p0Raw, p1Raw)` that packs 3 bytes into `F0 43 58 70 04 02 4E 57 <pack7([slot, p0, p1])> F7` (13 bytes total for values ≤ 0x7F).
+2. `amp_state.dart` — `setSlotParam` signature changed from `(int slotIndex, int paramIdx, double value)` to `(int slotIndex, double p0, double p1)`; the CC 92/90/91 triple-send is gone, replaced with a single `buildNsNw` call.
+3. `dsp_library_sheet.dart` — `_assign()` now calls `setSlotParam(slotIndex, p0, p1)` once; both BossFader `onChanged` callbacks now update their local map variable **and** immediately fire `setSlotParam` with both current values, so the firmware always receives a complete NW message on every fader drag.
+4. `dsp_effect.dart` — stale `CC 90`/`CC 91` doc comments updated to reference NS op NW.
+
+**How fader onChange works now:** when either fader moves, its handler (a) updates `_param0`/`_param1[algoId]` in state, (b) normalises both the new value and the current value of the *other* param to 0–1, then (c) calls `ref.read(ampProvider.notifier).setSlotParam(slotIndex, p0Norm, p1Norm)` — always delivering both params together in one SysEx message, matching what the firmware expects for NS op NW.
+
+[L17 ASSISTANT]
+All done. Here's the full summary:
+
+---
+
+## Files changed
+
+### 1. `nam_protocol.dart` — new `buildNsNw()` added
+
+```448:472:mighty-tone/app/lib/core/protocol/nam_protocol.dart
+// ═══════════════════════════════════════════════════════════════════════════
+//  NS op NW — set light DSP params for a slot (Plan A firmware)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Build an NS op NW SysEx to set both DaisySP params for [slotIndex].
+...
+Uint8List buildNsNw(int slotIndex, int p0Raw, int p1Raw) {
+  assert(slotIndex >= 0 && slotIndex <= 8, 'slotIndex must be 0–8');
+  final payload = pack7([slotIndex & 0x7F, p0Raw & 0x7F, p1Raw & 0x7F]);
+  return Uint8List.fromList([
+    0xF0, 0x43, 0x58, 0x70, 0x04, 0x02,
+    0x4E, 0x57, ...payload, 0xF7,
+  ]);
+}
+```
+
+### 2. `amp_state.dart` — `setSlotParam()` replaced
+
+```321:334:mighty-tone/app/lib/core/state/amp_state.dart
+  /// Send both DSP params for a slot in one NW message.
+  ///
+  /// [slotIndex] is 0–8. [p0] and [p1] are normalised 0.0–1.0.
+  ///
+  /// **Never sends CC 29, CC 30, CC 90, CC 91, or CC 92.**
+  void setSlotParam(int slotIndex, double p0, double p1) {
+    final p0Raw = (p0 * 127).round().clamp(0, 127);
+    final p1Raw = (p1 * 127).round().clamp(0, 127);
+    _sendMidi(buildNsNw(slotIndex, p0Raw, p1Raw));
+  }
+```
+
+### 3. `dsp_library_sheet.dart` — call sites updated
+
+**`_assign()`** — single combined call:
+```98:101:mighty-tone/app/lib/features/amp/dsp_library_sheet.dart
+      notifier.setSlotParam(widget.slotIndex, p0.clamp(0.0, 1.0), p1.clamp(0.0, 1.0));
+```
+
+**Fader `onChanged` callbacks** — both now send live NW updates:
+```360:400:mighty-tone/app/lib/features/amp/dsp_library_sheet.dart
+                        onChanged: (v) {
+                          setState(() => _param0[effect.algoId] = v);
+                          final p0Norm = (v - effect.param0.min) /
+                              (effect.param0.max - effect.param0.min);
+                          final p1Norm =
+                              (_param1[effect.algoId]! - effect.param1.min) /
+                                  (effect.param1.max - effect.param1.min);
+                          ref.read(ampProvider.notifier).setSlotParam(
+                                widget.slotIndex,
+                                p0Norm.clamp(0.0, 1.0),
+                                p1Norm.clamp(0.0, 1.0),
+                              );
+                        },
+```
+
+---
+
+**How the faders work now:** every drag on either fader (1) writes the new value into `_param0`/`_param1[algoId]`, (2) normalises *both* params to 0–1 from the effect's min/max range, and (3) fires one `setSlotParam(slotIndex, p0Norm, p1Norm)` → one `buildNsNw` SysEx → one complete NW message to the firmware. No CC 90/91/92 anywhere.

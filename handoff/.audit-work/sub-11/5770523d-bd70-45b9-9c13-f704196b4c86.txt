@@ -1,0 +1,767 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 5770523d-bd70-45b9-9c13-f704196b4c86.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/5770523d-bd70-45b9-9c13-f704196b4c86.jsonl
+
+[L1 USER]
+<timestamp>Thursday, Nov 19, 2026, 12:08 PM (UTC+5:30)</timestamp>
+<user_query>
+You are doing a targeted REA investigation to close the final gaps in Space V3.0.4 firmware understanding. The goal is 100% — no remaining unknowns for any change that might be made to V5.
+
+## Setup (run ALL shell commands with required_permissions: ["all"] — REA's Ghidra backend fails in sandbox)
+
+```bash
+export JAVA_HOME=/Users/saket.gaikwad/tools/jdk-21.0.5+11/Contents/Home
+export GHIDRA_INSTALL_DIR=/Users/saket.gaikwad/tools/ghidra_12.1.4_PUBLIC
+REA=/Users/saket.gaikwad/.nvm/versions/node/v24.15.0/bin/rea
+ELF=/Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-cortexm/space-firmware-pure-cortexm7.elf
+# Always use fresh /tmp snapshot for reliability
+$REA decompile $ELF 0xADDR --provider ghidra --snapshot /tmp/rea-gaps.snapshot
+```
+Base address: 0x0. Each decompile call ~20 sec.
+
+## Already complete — do NOT redo
+- Audio path, global EQ, settings struct, EEPROM layout, BLE CC map, SysEx table, UI
+- See: `firmware/rea-audio-analysis.md` and `firmware/rea-global-analysis.md`
+
+## The 5 specific gaps to close — in priority order
+
+### GAP 1: Space BLE audio buffer address (CRITICAL for V5 correctness)
+`bluetooth_audio.cpp` in V5 source uses PP's RAM address `0x200006f8` for the BLE audio buffer/function. In Space, this is at a different address. Find the correct Space address.
+
+Approach:
+- Search Space firmware for BLE audio-related patterns: strings like "BLE", DMA buffers near the audio area, SAI/I2S DMA descriptors for BLE
+- Use REA `search --kind strings` for "ble" or "bluetooth"
+- Decompile functions that touch the UART/BLE chip to find the BLE audio output buffer
+- Cross-reference with the BLE UART setup functions already found (0x9e00 area from global analysis)
+- The PP address was `0x200006f8` — find the equivalent in Space's SRAM layout
+- Report: the exact Space address and its size/type, HIGH confidence
+
+### GAP 2: NAM upload SysEx protocol (CRITICAL for future NAM model swapping)
+The stub at flash word `0x24407` replies "unsupported". Plan what a real NAM upload must do.
+
+Approach:
+- Decompile the existing preset upload handler (`0b`-B SysEx) — this is the closest analog
+- Document: what byte format does the app send? chunk size? sequence number? checksum?
+- Document: where does `0b`-B write its data (EEPROM page slot+7, known)
+- Then specify: what a NAM upload handler at `0x24407` WOULD need to do:
+  - Receive NAM file chunks from USB
+  - Write to V5's flash bank at `0x30384000`
+  - Signal V5 to reload the NAM model for the current slot
+- Find the USB bulk receive / chunked-write machinery already in stock firmware
+- Report: exact protocol spec for implementing NAM upload
+
+### GAP 3: Preset record tail bytes (bytes 0x64–0x7F)
+The 128-byte preset record has name at 0x64 (from global analysis). What are bytes 0x65–0x7F?
+
+Approach:
+- Decompile preset record accessors — any function that reads/writes bytes > 0x64
+- Check the EEPROM page dump path at `0x2000a5c4` buffer reads
+- Read a few actual preset bytes from the CRT image `v5/out/crt_SP.bin` at the preset region to see real values
+- Report: field-by-field map of the full 128 bytes from byte 0x64 to 0x7F
+
+### GAP 4: Auto-off timer
+Timer units are unknown. What is the exact auto-off time in seconds/minutes?
+
+Approach:
+- Find the auto-off timer constant in the firmware (search for `0xea60`, `0x493e0`, `0x27100`, common minute/second counts in ms or sample counts)
+- Decompile the timer handler
+- Report: timer value and units, what event resets it, what it triggers
+
+### GAP 5: RGB LED byte order and full color table
+7 slot colors are in a lookup table. What is the R/G/B byte order and the exact color for each preset slot?
+
+Approach:
+- Find the RGB LED write function (drives the hardware from the color table)
+- Decompile it — does it write R then G then B, or G then R then B, etc.?
+- Read the 7-entry color table from firmware
+- Report: byte order + hex color for each of the 7 preset slots
+
+## Output
+
+Write all findings to `firmware/rea-gaps-report.md`. For each gap:
+- State whether it is CLOSED (100% understood) or PARTIALLY CLOSED (still has unknowns, explain what)
+- Confidence level HIGH/MEDIUM/LOW for each finding
+- For Gap 1: the exact Space BLE audio address (or explain why it cannot be found statically)
+- For Gap 2: the full NAM upload protocol spec
+- For Gap 3: complete byte map of preset tail
+- For Gap 4: auto-off timer value in seconds
+- For Gap 5: RGB byte order and 7-slot color table
+
+At the end, add a one-line summary: **"Remaining unknowns: X"** with a list. The goal is 0 remaining unknowns for things that affect V5 behavior.
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the existing analysis docs for context, then run targeted REA decompiles for each gap.
+
+I'm going to start by reading the existing analysis docs to pick up context, keeping it quick.
+
+[L4 ASSISTANT]
+Prior analysis covers much ground. Now let me look at the V5 `bluetooth_audio.cpp` and the PP address it uses.
+
+I'm moving on to GAP 1, so I'll look at bluetooth_audio.cpp in the V5 source, around the address 0x200006f8.
+
+[L6 ASSISTANT]
+I'm working out that the "BLE audio" in the PP notes is really Bluetooth audio (A2DP) streamed from a phone. Space's BLE module seems to handle MIDI only, so I'm checking whether Space has Bluetooth audio at all. The likely path is that the BT audio enters as aux on TDM slots 0/1 and goes into the aux gain stage.
+
+I'm checking the headphone gain smoother: the stock callback uses `FUN_380c` with state at `af28` for the smoothed gain and `af2c` for the target. I still need to confirm that structure by decompiling `0x380c`, and also whether the aux slots 0/1 feeding the aux EQ before master gain are the Space equivalent of the PP Bluetooth EQ path.
+
+I'm checking whether the aux path already gets master gain, since the mixed signal is copied before the smoothers run. That would mean BT audio added at the aux stage doesn't need its own volume handling. I'll also look at how V5's output volume function works, and whether it uses its own smoother or the stock state.
+
+I'm going through the remaining gaps: the IR and user-data block transfer path (the chunked write machinery around 0x19500 and the IR data writes), and then the preset tail bytes at 0x74–0x7F, which I still need to locate by searching for reads at that offset.
+
+I'm now checking where the preset tail bytes sit, starting from the live preset at 0x200068b4 and confirming whether that address is the record itself or a pointer to it. I'm also looking at the timer at 0x2001843c, which reloads to 14,400,000, and working out what decrements it, since 48 kHz sample counting would make that a five-minute span.
+
+I'm checking the timer at 0x2001843c, which I need to work out from the decrement path. If the counter drops by 8 per 8-sample block, the 14,400,000 reload would be about 300 seconds at 48 kHz; if it drops by 1 per block or per millisecond, the span would be much longer. Decompiling the housekeeping tick around 0x158ac should settle it.
+
+I'm checking the colour encoder near 0x9622 to see whether the LED table is sent in GRB order. WS2812-type LEDs take the first byte as green, so a straight MSB-first send would make 0xff0000 show as green unless the code reorders the bytes.
+
+I'm going to check whether REA's CLI has a search command before I start decompiling.
+
+Gap 1's "BLE audio" address is actually PP's headphone-master gain smoother, so I need to find its Space equivalent; next I'll set up REA and decompile the key functions.
+
+[L7 ASSISTANT]
+I'll launch a background batch decompile of the candidate functions for all five gaps, and meanwhile scan the image with Capstone for literal-pool references.
+
+I'm putting together a batch script that decompiles several addresses one after another and saves each output, since each takes about 20 seconds. For the first group I'm picking 0x11444, the callback, and 0x380c, to confirm what's at af28, while the aux gain stage address still needs to come from the callback. The second group is just 0x1466e.
+
+Next I'm listing more addresses to decompile in the second group, covering the 0x50 handler and the table entries, plus the IR write sites and several stubs. For the timer decrement I want to find xrefs to the 0x2001843c literal, so I'm considering a capstone scan for that word and 0x20018424 rather than searching manually. Then I'll check whether capstone is available in Python and start the batch in the background.
+
+[L8 ASSISTANT]
+I'm going to write a Capstone helper that scans for literal pool references to the given words and reports the address of each LDR that contains them. I also need to locate the pure firmware binary at research/firmware/space-firmware-pure.bin.
+
+[L10 ASSISTANT]
+The auto-off timers are addressed as offsets from a timer block at `0x20018410`. Its only writers are `0xaa06` and `0xac4c`, so I'm adding those to the queue.
+
+Timer accesses here look like base-plus-offset, with 0x20018410 as the sample counter base and the rest likely a timer array running up to 0x2001844c. I want to check 0xaa06 and 0xac4c, which may be the audio IRQ tick that bumps that counter and decrements the timers, and I'll add 0x5c30 to the decompile batch alongside them.
+
+[L11 ASSISTANT]
+Two batches running against one snapshot could corrupt it, so I'm serialising them.
+
+I spotted a risk: two run.sh instances in parallel could both write to the same snapshot. I'm thinking of killing the second one and chaining it after the first, but first I want to check what's in d_0x380c.
+
+[L13 ASSISTANT]
+The first batch appears to have died with the shell. I'm restarting cleanly with a single queue and a fresh snapshot.
+
+I'm checking whether the first run.sh process was killed: the pkill on the second one worked, but the first doesn't show up in the process list, even though it should match the grep. My guess is the shell session ending took it down, since it was started under nohup from that shell, and two java processes are still running, one from each batch.
+
+I'm going to kill all the java processes and restart with a single queue, removing the snapshot since it might be corrupted.
+
+[L16 ASSISTANT]
+While that runs, I'll read the colour table and preset images from the CRT RAM image.
+
+I'm reading the CRT bytes next: the color table at 0x20003520, the template at 0x2000ae48, the factory presets at 0x2000a944, and the preset image at a5c4, then dumping them.
+
+[L17 ASSISTANT]
+The tail bytes `0x74..0x7F` are `01 00 00 01 02 4d 00 00 00 00 00 07` in every factory preset; the template differs only at `0x7F` (`00`). Next I'm finding which code paths access those offsets.
+
+I'm checking the tail bytes at 0x74 through 0x7f, where the template's last byte is zero while the factory value is 07. There's a note about template[3] that I might be thinking of as a tail byte, so I'll come back to the 0x714c code to confirm it. I also noticed 0x4d reads as 'M' and that 0x4e holds the layout version in the header.
+
+Now I'm looking at the 0x79 byte, which matches 0x4d, and wondering if it marks the preset format version. I'm also checking whether 0x7f's value of 07 could be a checksum or counter, and planning to scan for code that touches offsets 0x74 to 0x7f.
+
+[L18 ASSISTANT]
+The live preset record sits directly at `0x200068b4`, so any code touching tail bytes would use a literal in the range `0x20006928..0x20006933`, or base+offset. I'll scan for both.
+
+I'm checking which pointer slots get set at runtime, and whether 0x200068b4 is itself a pointer or the record the memcpy reads from. It sits among the slots I already mapped, between the X0 and X pointers.
+
+I'm working out whether 0x200068b4 is the live preset record itself, since the CC descriptor at 0x20009408 holds it in its live-pointer slot. If that's right, the record starts at 0x200068b4, and I should look for every place a register gets loaded with that address or with nearby offsets into it.
+
+[L19 ASSISTANT]
+I'm checking a literal pool near 0x5a44 to see whether it holds a pointer to the settings block, possibly 0x200068e1, and noting that the data table around 0x2877c sits beyond the 0x28000 range.
+
+I'm working out how the live preset gets accessed, checking whether the 0x2877c table could be the flash source of the RAM descriptor at 0x20009410, which would put the flash .data start near 0x1f36c. Next I'll look at the 0x714c consumer.
+
+I'm going through the remaining consumers of the preset pointer: the handlers at 0x73d0, 0x740c, and 0x1466e, plus the CC descriptors. I'm also wondering how the audio dispatcher at 0xda00 and the routine at 0x6f98 get their pointer, and I'm thinking about pulling the disassembly around those references.
+
+[L20 ASSISTANT]
+The first decompile is building the Ghidra analysis from scratch, which takes a few minutes. Meanwhile I'll disassemble the LED encoder directly with Capstone.
+
+The first run on the fresh snapshot will take a while because of full Ghidra analysis, so I'll use that time to do the Capstone work myself. Next up is gap 5, disassembling the code at 0x9588 and 0x9622, which means writing a small disassembly helper.
+
+[L22 ASSISTANT]
+The encoder entry calls `0x9552`. Disassembling that, plus the LPSPI setup, to establish bit and byte order:
+
+I'm encoding 0x9552 with the buffer, rgb, and 0, then disassembling it up to 0x9588. I also want the LPSPI config: the TCR at 0x40114060 for frame size and the LSB-first bit at 23. Then I'll find the LPSPI init and check whether the SPI data width really is 16-bit, given the DMA attribute 0x40071026.
+
+I'm checking the DMA attribute at 0x40071026 to confirm the SPI data width, and then I'll disassemble the 0x9500–0x9588 range.
+
+[L23 ASSISTANT]
+The encoder emits bit 23 first, one SPI byte per LED bit (`0xF0` for 1, `0xC0` for 0). Checking the LPSPI TCR/FRAMESZ/LSBF setup at `0x9484` confirms the wire order:
+
+I'm working out the encoder's bit-to-halfword packing: it reads bit 23 and then bit 22 each pass, shifting left by two over twelve iterations to cover 24 bits, and each 16-bit value combines two nibble patterns chosen by those bits.
+
+I'm checking the LPSPI transmit control register: the bit masks it sets or clears, and whether the LSB-first bit is ever enabled in the shown writes. The full frame-size setup sits earlier in the code, so I'll read that section next.
+
+I'm tracing how the DMA channel's attributes set 16-bit transfers into the transmit register, which means each halfword goes out MSB-first. So the 24-bit word leaves the wire starting from bit 23, with the high byte, which carries the earlier LED bit, sent first.
+
+I'm now checking how the byte order on the wire would map to the LED color, since a WS2812-type part expects green first, which would make 0xff0000 show green rather than red. I can't settle the LED type from the code alone, so I'm weighing whether the test mode's choice of red points to a different RGB ordering.
+
+I'm comparing the color table under two byte orders: read as RGB, the entries give red, yellow, green, blue and so on, but read as GRB, the first byte is green, which shifts each slot's color. I'm checking whether the GRB reading produces a sensible preset palette, since that would point to the LED's wire order.
+
+I'm comparing the color table under the two byte orders to see which gives a more deliberate palette: read as RGB it runs red, yellow, green, blue, purple, cyan, and a lavender-ish tone, which looks like a designed rainbow sequence, while the GRB reading scrambles that order.
+
+I'm weighing whether the color table's byte order could be checked against other color constants in the firmware, such as any blink or low-battery colors near 0xcfba. I'm also considering looking up the NUX Mighty Space manual's preset LED colors as outside evidence, though for now I'll keep the confidence medium unless something confirms it.
+
+I'm going to look at the init code around 0x9484 to see what the TCR's frame size and LSB-first settings are.
+
+[L24 ASSISTANT]
+I'm reading the config struct for LPSPI_MasterInit: baud rate is about 6.66 MHz, frames are 16 bits, and the clock phase and polarity flags are set. The direction byte is zero, so it looks like MSB-first transfers.
+
+Checking the remaining SPI frame layout and the timing figures against the SK6812 spec, then I'll look at the decompile progress.
+
+The LPSPI is set to 16-bit MSB-first frames at 6.667 MHz, which fits SK6812/WS2812 timing; I'm checking that against REA next.
+
+[L25 ASSISTANT]
+The background queue died again; the subshell doesn't survive. I'll run decompiles in the foreground instead, starting with one call to check timing.
+
+The Java process sits at 0% CPU with no rea process visible, so I'm wondering whether the rea parent died and left java behind as a daemon. The run.sh process is gone again, maybe killed when the shell session ended, though the nohup backgrounding should have protected it. I'll try running it directly in the foreground with a single invocation.
+
+I'm going to run it once in the foreground to see the timing and any errors.
+
+[L27 ASSISTANT]
+Foreground calls work at about 22 s each. I'll find where the pseudo-code sits in the output so I can extract just that.
+
+The output is verbose, so I'll try a filter flag to pull out just the pseudo-code. I'm looking up the right option name, and I'll grep the output for "pseudo" if that doesn't work.
+
+[L29 ASSISTANT]
+Confirmed: the ramp state is `{current gain, target}`. Now batching the remaining decompiles in the foreground, six or so per call, and extracting only the pseudo-code.
+
+I've confirmed the gain state layout: the current gain and target sit next to each other for both the headphone ramp and the main channel, and the stored gain is the value after the block's last update. Next I'm writing a helper to pull out raw_result.value and loop over the addresses one at a time in the foreground.
+
+Each call covers about six addresses, roughly 130 seconds of work.
+
+[L31 ASSISTANT]
+The audio IRQ adds 8 to the sample counter per 8-sample block. Next I need the code that decrements `0x2001843c`; it's probably in the main loop near `0x5c94`.
+
+I'm working out the audio timing: each block adds 8 to a counter, and the main loop waits until it reaches 49 before setting the millisecond value. Next I need to find where the timer decrement happens, probably in the main loop at 0x5c30, so I'll disassemble the region around 0x5c94.
+
+[L32 ASSISTANT]
+The main loop converts elapsed samples to milliseconds in `0x20015e98`. Finding who consumes that value to decrement the timers:
+
+I'm tracing the loop that turns the sample counter into elapsed milliseconds and stores it at 0x20015e98, then looking for whichever function decrements the timers from that value or the raw samples. The candidates are 0x5e24, which is called first from 0x5cde, or 0xa578. My next step is to search for references to the literal 0x20015e98.
+
+[L33 ASSISTANT]
+`0x158ac` (the per-block housekeeping tick in the audio callback) uses the timer base `0x20018414`:
+
+I'm noting that the housekeeping tick at 0x158ac is called from the audio callback, and that it touches timers at the 0x20018414 base, with the timer block sitting at base+0x10 (0x20018424). Next I'll look at c_0x158ac to see what it does.
+
+[L34 ASSISTANT]
+I'm checking whether the audio callback actually fires at 48 kHz from the SAI peripheral, since the timer math depends on that rate.
+
+I'm working out whether the 300-second auto-off holds, since the timer depends on the audio callback really running at 48 kHz. The reset conditions also need checking, including whether the USB-attached flag and the auto-off setting are enabled.
+
+I'm now checking the power-off path: the infinite loop after the LED shutdown, and whether something like a watchdog or a power-hold pin decides what actually cuts power. I want to look at the routines called around that point, at 0x5e24, 0xcea4, and 0xd2d4, and also at the color handling in 0xcfba.
+
+The auto-off timer works out to 300 seconds (5 minutes) at 48 kHz, and I'm now checking how the trigger affects the hardware registers and reading the LED task.
+
+[L35 ASSISTANT]
+Now I'm working out the RGB byte order, since the factory test mode sets red when that flag is on. That points to a factory LED-red test via SysEx 70, though it's not conclusive. I'm also considering checking the blink colors and the color table in the flash copy, and the PP firmware may have something similar.
+
+I'm going to look up the NUX Mighty Space manual for its preset LED colors, since checking the flash copy and the PP firmware didn't turn up anything clear.
+
+The LED task sets slot 2's colour, and test mode reads back 0xff0000 with the bytes shifted out MSB-first. Since the wire order depends on the LED part, I'm checking external sources for the slot colours next.
+
+[L36 ASSISTANT]
+I'm reading 0xd2d4 as a DWT cycle-count delay, since Ghidra's output there has unreachable blocks. The plan is to enable the CYCCNT counter and work out the units, checking whether 100000 means 100 ms. I also need to find what turns the LEDs off after the infinite loop, and I'm checking the write to DAT_40c64000 at 0x5cde.
+
+I'm checking whether the power-hold bit at GPIO1 DR bit 28 could be cleared by an external power IC or a watchdog, since the spin loop never reaches the line that sets it. I'm looking for where the watchdog gets refreshed in the main loop, and I'll also check the guitar-detect countdown near 0x5e24 later, though it seems less central.
+
+`0xd2d4` looks like a DWT cycle-counter delay, but Ghidra dropped its loop, so I'm disassembling it. I'm also checking whether a watchdog gets serviced there, since that determines what the spin after auto-off does.
+
+[L37 ASSISTANT]
+I'm working out the delay math: the clock is divided down to microseconds, so 100000 µs is the 100 ms delay. Now I'm checking which peripheral 0x40c64000 belongs to, and whether it's the GPIO block on the RT1170.
+
+I'm checking the GPIO block address against the RT1170 memory map, though the exact mapping for GPIO7 isn't something I'm certain of, so I'll label it by address. Bit 28 of that data register gets set on every normal pass and nothing I've seen clears it, so the auto-off path must be cutting power some other way. I'll look at the routines that also touch that register and the watchdog addresses next.
+
+The `0xd2d4` routine busy-waits in microseconds, so the auto-off path stalls and spins with LEDs off. I'm checking the RT1170 watchdog references and the other GPIO writer at `0x57e2` to see how power actually drops.
+
+[L39 ASSISTANT]
+I've confirmed that the power-hold latch is cleared after 100 ms to cut power, and the watchdogs are already off from startup. The remaining open item is the 300 s sentence timer, which reloads on each main loop pass unless the device is idle, and I'm checking which events count as resets, such as USB attach.
+
+I'm working out which events reset the 300 s sentence timer, and I'm checking the device's state flags and the auto-off settings. Playing the guitar doesn't count, only plugging the jack in, so I'll need to confirm what the 0x200185d4 flag means.
+
+I'm checking how the headphone ramp applies to Bluetooth and aux audio, since those get mixed in before the master gains, and I'll grep for where mpp_bluetooth_output is used.
+
+Gap 4 is closed: the auto-off path clears the power-hold bit after a 100 ms delay, and the device powers off since all watchdogs are disabled at reset. Next I'll check how V5 uses `mpp_bluetooth_output` for Gap 1.
+
+[L40 ASSISTANT]
+I've confirmed the smoother states for both outputs, with the main target at 2.0 times master and the headphone target scaled by 0.3359 when the setting is on. Next I'm checking how listening.cpp line 108 uses the Bluetooth gain, and whether V5 runs its own output volume smoother.
+
+I'm now wondering whether V5 even runs the stock volume smoother, since it replaces the callback with `mpp_probe_audio`. If it does, the stock headphone state at af28 would never advance and could still hold whatever value it had from startup. I'll grep the V5 source for af28 and af30 to see whether `mpp_output_volume` uses those addresses or keeps its own state.
+
+The headphone smoother state sits at 0x2000af28/af2c and the main one at af30/af34, and V5 replaces the stock callback, so I'm checking whether anything in it still advances af28.
+
+[L41 ASSISTANT]
+I've found that in V5 the stock callback body is retired, and the gain smoother lives in `route_gain[2]` in V5's static .bss instead. So the right replacement for the old 0x2000af28 slot isn't a Space RAM address at all; it's
+
+Next I'm checking what the CRT initializes at 0x2000af28, since under V5 that slot is frozen at whatever value it starts with. I also want to confirm nothing else in the stock code writes to it, and I'm noting that the media mix and Bluetooth paths both apply the headphone gain, so the per-route choice should map main slots to `route_gain[0]` and headphone slots to `route_gain[1]`.
+
+I'm settling that a single gain can't serve both outputs: with headphones in, the headphone gain drops to zero and phone audio would vanish from the speaker. PP got away with one headphone master because it has no speaker, so on Space the main slots need the main gain and the headphone slots need the headphone gain. I still need to check whether Space's slots 0 and 1 really carry Bluetooth audio, since the aux path through the aux EQ and gate would suggest otherwise.
+
+Space mirrors the PP setup here: slots 0 and 1 run through the aux EQ, so the aux EQ is likely the Bluetooth EQ, though I'd put that at medium-high confidence. I also need to note that the `0x200006f8` address sits inside the aux gain block that `0x16718` uses, so reading it would just give scratch data. Next I'll look up the `aux_gain_stage` address in the functions table and read the CRT values at af28 through af3c.
+
+Under V5 the stock callback is gone and V5 runs its own gain smoother, so reading `0x2000af28` would return a frozen value. I'm checking the CRT values and the aux/BT input stage next to close Gap 1.
+
+[L42 ASSISTANT]
+Under V5, af28 never gets written, so it stays at 0.0 and the BT audio would be silent if read. The 0x200006f8 value is also 0.0 in both the CRT and the aux block, so that looks silent too. Next I'll decompile aux_gain_stage at 0x16718 and the aux EQ params at 0x167d6 to see what the 0x200006e8 block does, and add both to the Gap 2 batch.
+
+Next I'm queuing up decompiles for the remaining Gap 2 addresses (0x1466e, 0x145f2, 0x14ec8, 0x1951e, 0x14862, 0x148d8, 0x7786, 0x16718), and I'll also pull the handler addresses for the 0x50–0x55 entries from the command table at flash 0x243f4.
+
+The CRT value at 0x2000af28 is 0.0 and V5 never writes it, so reading it would leave phone audio silent; I'm moving on to dump the SysEx command table and decompile the transfer handlers for Gap 2.
+
+[L43 ASSISTANT]
+The table also shows a whole family `0x50..0x55` with real handlers, which is likely the user-data block-transfer machinery. Decompiling the preset upload/download and those handlers:
+
+I'm checking the entry at 0x24406 and confirming the word at 0x24407 looks right. I'm also noting which stub IDs are still free, and listing the Gap 2 addresses for decompilation.
+
+I'm splitting the remaining Gap 2 addresses into two decompilation calls, since thirteen at roughly 22 seconds each would take about five minutes in one batch.
+
+[L45 ASSISTANT]
+I'm looking at the id 0x50 handler, which reads from flash using a 14-bit block index built from msg[6] and msg[7]. The 0x52 handler appears to either erase or commit, so I want to check the main chunked write in 0x1965e next.
+
+Ids 0x50–0x55 form a 14-bit block-indexed flash protocol, the nearest existing analog to NAM upload. I'm checking 0x1965e, the id 0x51 writer, as the likely chunked writer next.
+
+[L46 ASSISTANT]
+I'm wondering whether the address mismatch comes from a fixed 0x1000 offset between the file and the analysis addresses, since the tool mapped file offset 0x194d0 to 0x184d0. It also decompiled 0x1965e as FUN_00018c48, which looks like a USB descriptor rather than code.
+
+Since 0x1965e resolves to FUN_00018c48, the tool seems to have fallen back to file-offset mapping and decompiled the function containing 0x1865e instead, so those addresses aren't real Ghidra function starts. I'll disassemble the write and read sites directly with Capstone instead of relying on REA, and then decompile the remaining functions through REA.
+
+Next I'll disassemble the whole 0x193d6 to 0x19760 range in one pass with Capstone, so I can see the write and read sites directly.
+
+REA fell back to file-offset mapping for 0x194d0 and 0x1965e since Ghidra has no function there, and the 0x1965e output actually belongs to 0x18c48. I'm disassembling the whole 0x50..0x55 handler region with Capstone next.
+
+[L47 ASSISTANT]
+I'm reading the decompiled routines now: one at 0x14f7c looks like a 7-bit unpack and one at 0x14f44 like the matching pack, and 0x14fa8 just masks bytes with 0x7f. I still need to confirm the direction of the first two and what the 0x84 length means. I'm also starting on 0x782c, which takes a storage kind and an index and returns a buffer pointer and length, though I haven't worked out what kind 0 and kind 1 refer to yet.
+
+I'm mapping out the write handlers now: 0x53 and 0x54 fill RAM buffers of kinds 2 and 1, and commit them through 0x789a once the word limit is reached. 0x50 writes its unpacked data into kind 0 and also commits, and 0x52 clears via 0x76ac before committing. I'm still unsure what the 0x789a mode values mean, and I'm about to check 0x51.
+
+Now I'm going through the write handler at 0x51: it picks the IR index and stores the bypass flag in the live preset, and it also saves the IR parameters into a table and mirrors them into the preset fields. I'm also noting that it uses the same preset pointer that the V5 code relies on, and I'll check the 0x55 flag separately. Still pending are the storage and commit routines (0x782c, 0x789a, 0x7786, 0x76ac) and the pack/unpack helpers, since those define how the user IR is saved to flash.
+
+I'm checking the main loop to see whether it calls 0x795c or 0x7786 for the deferred IR flash write, since my notes disagree on that, so I'll decompile both.
+
+The chunked-upload code is in ids 0x53 and 0x54, which pack 132-byte payloads into RAM staging buffers and commit them via 0x789a; I'm decompiling the storage helpers and the 7-bit codecs next.
+
+[L48 ASSISTANT]
+I'm mapping out how the IR store is laid out in flash: each index gets a 12 KB slot, with a 4 KB header sector written from a RAM buffer after copying a directory entry.
+
+I'm checking the flash write path for the header sector: the 0x24-byte directory entry gets copied, and then 0x224 bytes go out, which seems to pull from a kind 1 buffer. That lookup falls through to a default case returning a null pointer, so I'm going to disassemble that switch to confirm what case 1 actually does.
+
+I'm reading the directory entry layout: a 0x24-byte record per index with a valid flag, an 8-character name, and a parameter block. The switch at 0x782c maps each kind to a pointer and length, and I want to check case 1 against the disassembly, since the default path returning a null pointer would be a problem.
+
+I'm checking whether the flash erase and program routines at 0x98d4 and 0x99e0 are ROM API calls that disable interrupts, since the NAM writes depend on that. I also want to decode the 0x14f7c unpacking: three 7-bit bytes turn into two 8-bit values, so the 198-byte payload decodes to 132 bytes.
+
+I'm working out how the 0x24-byte directory entries relate to the decoded payload: the 3-byte groups unpack into 2 bytes each, and the resulting byte pairs get read back as little-endian values.
+
+I'm working out the 0x14f7c unpacking in reverse: each pair of decoded bytes becomes three 7-bit sysex bytes, and the decoded buffer then reads as little-endian fields, with an index and word offset followed by 32 u32 words. I also need to check the 0x50 write path, where the 0x24-byte entry gets filled from the unpacked message before the next call.
+
+I'm checking how the 0x53 write path works: each block lands in the single global staging buffer and gets a word offset, then a final block triggers the data commit. The reply goes back as sub 3 with a status byte.
+
+I'm going to check case 1 of the switch at 0x782c, since my guess is that its kind 1 buffer is the 0x200-byte region starting at 0x20010aec, which would make the header commit consistent. The current reading may be a mis-recovery by the decompiler, so I'll verify against the disassembly.
+
+The IR store layout is mapped: 55 slots of 12 KB each, with SysEx handlers only staging data and the main loop doing the flash erase and program. Ghidra's null pointer at `0x782c` case 1 doesn't fit the 512 B writes, so I'm checking it with Capstone and the flash primitives.
+
+[L49 ASSISTANT]
+Decoding the bytes at 0x7836 to work out the tbb table entries.
+
+I'm working out the remaining jump targets from the tbb entries: case 0 lands at 0x783e, case 2 at 0x7852, and cases 3 through 6 at their offsets beyond that. Case 1 resolves to 0x788a, which falls through to the default path returning 0, so I'm checking what the 0x54 write does when it's reached.
+
+I'm noting the 0x54 write as a hazard: it should never be sent, since that handler looks vestigial and would write into the vector table region. The 0x50 commit path copies 0x224 bytes from a buffer whose tail contents I can't account for, possibly a leftover from the removed kind-1 handling. Next I'm turning to the flash primitives, starting with the erase routine at 0x98d4.
+
+I'm checking the critical-section hooks at 0x2000b4a8 and 0x2000b4ac, which are function pointers in RAM, and I still need to read their values. The erase and page-program routines go through FlexSPI at 0x400cc000 with flash mapped at 0x30000000, so code running from ITCM should keep working during those operations. Each erase covers a 4 KB sector, and the open question is whether disabling interrupts during it would glitch the audio path.
+
+I still need to check what the function at 0x2000b4ac does, so I'll read the CRT entries to see what it is.
+
+The tbb table confirms kind 1 returns `{NULL, 0}`, so the stock `0x54` write would hit the ITCM vector area and must never be sent. I'm checking the critical-section hooks used by the flash erase next.
+
+[L50 ASSISTANT]
+The flash ops call through a runtime function-pointer table at `0x2000b484`, offsets `+0x24` and `+0x28`, which the CRT leaves zero. Finding who fills it:
+
+I'm checking the struct at 0x2000b484, where the +0x24 and +0x28 slots look like function pointers, maybe write-enable and wait-busy. The call pattern on [r4+0x28] suggests a check before the IP command, followed by a wait via [r4+0x24]. Since the struct is zeroed in the CRT, it must be populated at runtime, so I'll scan for whatever writes to that address.
+
+[L52 ASSISTANT]
+I'm working through a flash driver's default ops, checking the pc-relative address calculations for the +0x24 and +0x28 entries to pin down the Thumb function targets.
+
+I'm checking the address arithmetic for the +0x20 entry, which resolves to Thumb target 0x9a20. Next I'm noting the flash size of 16 MB and the 60 MHz clock, then disassembling 0x9a20 to 0x9a40 to find the write-enable and wait routines.
+
+[L53 ASSISTANT]
+Writing to the flash means first enabling writes, issuing the command, then polling the status register until the chip is no longer busy. Those waits block the main loop, though interrupts stay enabled.
+
+Checking whether the V5 NAM bank is read over XIP during an erase, since that read could stall the audio interrupt. Next I'll grep the V5 source for the bank address and its flash write path.
+
+Each flash operation runs write-enable, a FlexSPI command, then a busy poll, blocking the main loop but leaving IRQs on so audio keeps playing from ITCM. Next I'm checking V5's bank layout and existing transport hooks so the NAM spec fits its real structures.
+
+[L54 ASSISTANT]
+V5 already has `sysex_codec.cpp`, `preset_bank.hpp` and `usb_nam.ld`, so there may be an existing NAM transport design to align with. Reading those:
+
+I think V5 may already have a NAM transport design, since there's a sysex codec, a preset bank header, and a USB linker script in the tree. I'll read preset_bank.hpp and sysex_codec.cpp, then search for 24407 in the firmware source and build tool.
+
+[L55 ASSISTANT]
+I've found that V5 already has a design for this: preset_runtime.cpp and model_receiver.cpp, with preset_image.py patching 0x24407 to route to mpp_probe_query, so the NAM model protocol is already in the sources. I'm also noting that 0x2000687c is the live preset pointer, set to 0x200068b4, which differs from the earlier global analysis.
+
+I'm going to check whether that patch is live in the current V5 build, so I'll look at space_image_builder_v5.py for 0x24407 along with preset_runtime.cpp and model_receiver.cpp. I also want to see how V5 handlers bind id 4 on the read side, since they seem to use the read direction for everything.
+
+V5 already has a NAM/preset protocol (`preset_image.py`, `preset_runtime.cpp`, `model_receiver.cpp`), so I'm checking whether the current build installs it before reading the receiver.
+
+[L57 ASSISTANT]
+I'm noting that V5 already has a full model protocol on id 4, with preset ops using 'N', 'S', and 1 as a prefix, so the stub at 0x24407 being unsupported suggests this build doesn't patch it. I'll check the Space V5 builder script for that address.
+
+The grep came back empty for 0x24407 in the Space V5 builder, so id 4 is still a stub in this build. The V5 source already has the pieces I need: a ModelReceiver for staging, and preset_runtime ops with the 'NP01' magic for persisting into the bank. The flash primitives at 0x98d4, 0x9964, and 0x99b0 also line up with what the disassembly shows for Space.
+
+I'm checking how the request reaches the bank-query handler, so next I'll look at the Space builder's patch list to see what it modifies.
+
+V5's source already has a CRC-checked model protocol (MPL1 for RAM staging, NP01 for bank persistence) with flash primitives matching my disassembly, and I'm checking what the Space V5 image builder patches next.
+
+[L58 ASSISTANT]
+The Space V5 builder already redirects `0x24407` to `mpp_probe_query`, so only stock replies "unsupported". Reading the full V5 dispatcher so I can document the actual wire format:
+
+So Space V5 r6 does patch 0x24407 to mpp_probe_query, which means the user's claim that the stub replies unsupported applies to stock firmware rather than this build. In V5 the NAM upload path is present, so I'll read stock_chain_firmware.cpp lines 644 to 760 to document the full wire format, starting with the prefix bytes.
+
+[L59 ASSISTANT]
+I'm checking the probe query's byte check: it requires p[5]==2, and p[5] is the read/write byte. Stock dispatch sends rw==1 to the B handler and everything else to A, so the V5 handler on A means the command goes out with prefix F0 43 58 70 04 02 'N'. I'm also noting that the reply reuses that same prefix, which I'm still working out.
+
+I'm going through the rest of the checks: whether the router or the MIDI assembler caps the frame length, what the V5 receiver's payload limit is, and whether the BLE path has the same buffer and size limit. I'll look at the parser around 0xcd1c to find the assembler's capacity.
+
+I'm checking whether the V5 path has any frame length or buffer limits: the router dispatch, the 0x20016e28 assembler capacity, and the 330-byte payload. I also want to confirm the replacement stays consistent with stock behavior, since the stub's reply and the silent return for non-'N' frames differ slightly.
+
+I'm now reading the model receiver header for its slot size, max payload, and max packet limits, and checking how the preset bank save stores the model in its slot. The full flow takes shape from there: the NL protocol runs hello, begin, data chunks, commit, abort and status, and NS save persists the active slot.
+
+I'm laying out the save path: the bank writes the model and FX checksums plus the buffer and name into a flash slot, and then sets that slot as active. To reload the model, I can either send the live NL commit or recall the slot from flash with NS op 3. Next I'll pull the model receiver's slot size and payload limits, and check the SysEx assembler cap in stock firmware.
+
+The V5 dispatcher on id 4 checks for `rw == 2` and `'N'`, then branches on `p[7]` into the 7-bit `MPL1` model path or the `NP01` bank path. Next I need the receiver's size constants and the stock SysEx assembler's maximum frame length to set the chunk size.
+
+[L60 ASSISTANT]
+I'm checking that the program routine stays within its 256-byte page, and that the final commit at offset 8188 lands right at the page end, which it does. The stock program length calculation also runs to the end of the page, so that's consistent. I'm also confirming the V5 preset read holds interrupts off during the flash read, which it does. Next I'm turning to the maximum SysEx frame length the stock firmware can handle.
+
+I'm working out how big the SysEx frame gets once the 280-byte packet is packed into 7-bit form and wrapped with its prefix and terminator, which comes to about 330 bytes. Next I need to find the buffer size the stock parser uses to assemble incoming frames, so I'm starting from the parser routine and searching for references to that buffer.
+
+The bank format and save path are fully specified, leaving one transport question: whether stock Space's SysEx assembler can hold V5's 330-byte frames. I'm looking up its length cap now.
+
+[L62 ASSISTANT]
+I'm checking the buffer layout for the assembler: a status byte at the start, the data bytes after it, and a count field at offset +0x204. The data area is 0x203 bytes and there's no bounds check when appending, so a SysEx longer than 0x202 data bytes would overflow into the count field and corrupt memory.
+
+I'm working through the frame-length limit: the count field sits at +0x204, so the F7 terminator can safely land at index 0x203, which caps a full frame at 515 bytes including F0 and F7. The V5 frame at 330 bytes is well within that, but any larger chunking later would corrupt memory.
+
+I'm noting that real-time bytes like 0xF8 inside a SysEx are ignored by the parser, while a 0xB0 status mid-frame aborts the SysEx. I'm also checking that the USB RX ring holds 0x800 entries and gets fully drained each main loop pass, and that BLE runs at 31250 baud on the LPUART.
+
+I'm checking whether 0x15238 is really a transmit routine on Space, since V5 calls it for replies and the protocol spec depends on that. I'll decompile it to confirm before relying on it.
+
+The stock assembler does no bounds check, so frames over 515 bytes would overwrite the counter and corrupt RAM, though V5's 330-byte maximum fits. Next I'll decompile `0x15239`, the router's "otherwise" handler that V5 uses for replies.
+
+[L63 ASSISTANT]
+Checking the address 0x15238 as a transmit routine: over USB it repacks the frame into 4-byte USB-MIDI packets in a buffer at 0x200174bc before handing it to the TX routine at 0xcc10, while over BLE it sends the raw frame through 0xcc44. I still need to work out how big that USB buffer is, since the packing writes 4-byte chunks into it.
+
+I'm checking whether the USB packing buffer at 0x200174bc has enough room: the next known buffer sits 0x460 bytes later, so a frame up to about 840 bytes fits. I'm also confirming the BLE TX ring at 0x20015498 is 0x800 bytes, and that the 15-byte reply buffer at 0x2001791c can't take a payload over 8 bytes. Next I'll look at the preset tail bytes 0x74 to 0x7F by finding code that reads them through the live preset pointer at 0x2000687c.
+
+Next I'm scanning for every function that loads the live preset pointer at 0x2000687c, then disassembling each one to pull out the loads and stores at offsets 0x55 through 0x7f. That should show how the preset tail bytes get read and written.
+
+The SysEx routine at `0x15238` checks out, so V5's reply path is valid on Space and the transport questions for Gap 2 are closed. I'm now scanning every function that loads the live-preset pointer for byte accesses at offsets `0x55..0x7F`, to work on Gap 3.
+
+[L64 ASSISTANT]
+Most of these look like fields in a settings struct, since the base register comes from 0x20006884 and several functions load pointers from it, so some of my per-function tags are probably false hits. The real candidates are 0xeb50 and 0x14758, which both touch offset 0x75; 0xeb50 also references the IR reload flag at 0x20012ddc, so preset[0x75] may be IR-related, but I still need to confirm the register base.
+
+The base register might still be the settings struct, so I want the exact base before trusting any of these offsets. I'll disassemble around 0xec10–0xec60 and 0x14790–0x147b8 to pin it down. I also want to check 0xd908, which uses [r5,#0x59] and [r0,#0x58] and seems to fit the known preset map.
+
+Most scan hits are settings-struct accesses, but offset 0x75 in 0xeb50 (also tied to the IR reload flag) and in 0x14758 (an IR write via SysEx id 0x10) are the ones that matter, so I'm checking their base registers next.
+
+[L65 ASSISTANT]
+I'm checking the byte at offset 0x75 in the settings structure, which I've now traced back through the pointer at fp+8. It looks like an IR-reload request flag, not a preset value, so I'm treating it as a settings field.
+
+I'm going through the remaining preset bytes, around 0x64 to 0x7F, to see which code paths touch them. Most of the scan only catches functions that load the pointer directly, so I'm also counting bulk copies and index-driven loops. The tail looks like it's only reached by those copies, and the name bytes don't seem to be read by firmware at all. I'm now checking the template at 0x2000ae48 to see how its tail bytes get set.
+
+I'm going to check how the template at 0x2000ae48 is initialised, specifically the routine at 0x714c that copies it into the RAM presets. I want to see which offsets it writes, since the template's amp byte is involved, and whether it touches the trailing byte. I'll disassemble it directly instead of relying on the earlier Ghidra pass.
+
+Both `0x75` hits read the settings pointer rather than the preset, so `settings[0x75]` is an IR-reload handshake flag. I'm checking the preset initialiser at `0x714c` for any writes into the tail next.
+
+[L66 ASSISTANT]
+I'm checking whether the amp model byte is just the slot index plus one, and nothing in the tail changes that. I'm also looking at other routes into the data: the factory preset image is only reachable through base 0x2000a598 plus an offset, and the EEPROM image sits at a598 plus 0x2c, so I'm going through the users of that base.
+
+I'm checking whether any code computes preset-relative addresses in the 0x64–0x7f range through register-indexed adds, since a SysEx handler could read the name pointer that way.
+
+`0x714c` only writes `template[3] = slot + 1`, the default amp model per slot, and leaves the tail alone. Next I'm checking for address arithmetic in the functions that touch the preset pointers, live record or EEPROM images.
+
+[L67 ASSISTANT]
+I'm checking the 0x55ce offset, which looks like a parameter refresh from the amp map rather than the preset tail. The other addresses I've looked at, 0x11444, 0x167d6 and 0x16cac, point to audio buffers, aux EQ state and a likely constant, so none of them are preset data.
+
+I'm going to look at a few instructions around 0x55ce to check whether the base register is r3 or ip.
+
+[L68 ASSISTANT]
+I've confirmed that 0x6a is a model-table offset, so the preset is reached at the map address plus 0x1a, which holds the amp parameters. That settles the third gap: bytes 0x64 through 0x73 are a 16-byte name, apparently seeded from a "NULL" template, and the firmware never interprets it. The bytes 0x74 through 0x7F are only ever moved as part of a bulk 128-byte copy, and I'm still working out how that copy is triggered.
+
+I'm checking the remaining layout question: the bytes from 0x74 to 0x7F look firmware-transparent, so any V5 marker placed there would survive CC edits but could be overwritten by a USB bulk upload.
+
+I'm checking whether the app's own docs describe the tail of the preset block, since the firmware alone won't tell me what bytes 0x74 to 0x7F mean to the app. I'll search the analysis document for layout details around 0x74 and the name field.
+
+Bytes 0x64..0x7F aren't read by any stock firmware code, so gap 3's firmware side is settled; I'm checking the app analysis doc for anything on the tail semantics next.
+
+[L70 ASSISTANT]
+I'm matching this file's layout against the PlugPro/mightier preset format, where the name runs from byte 100 to 115 and the selector and version fields follow. The Space name field lines up exactly with that range, so I'm now working out where the tail fields fall at offset 116 onward.
+
+I'm checking the remaining tail fields: the version byte at 121 reads 0x4d (77), and the scene bytes at 122 through 126 are all zeros, with 127 depending on whether this is a factory or template preset.
+
+I'm checking the doc for how the SW and PD selects and the Scene field are defined, and I'll look further down around lines 300 to 380 for the source citation.
+
+The app doc's PlugPro preset layout puts the name at bytes 100–115, matching Space, so the tail has its app-side meaning. I'm reading the surrounding section for provenance next.
+
+[L71 ASSISTANT]
+I'm checking the mighty-space device knowledge file for preset indexes, searching it for "116" or "name" and looking for anything about presetIndex.
+
+[L72 ASSISTANT]
+I'm checking the app's byte map against the preset data, which covers bytes 116 through 124 but leaves 125 through 127 unaccounted for. Both factory and template values there look unrelated to the app's labeled fields, so I'm working out what those last bytes might mean on the firmware side.
+
+I'm noting that the bytes 125 through 127 have no meaning in the app's map, and the factory and template values there don't match any obvious field, so they're probably firmware-opaque. Checking the BLE dump, all 128 bytes do arrive at the app, so it sees them even though nothing seems to use them. I'm also confirming that the footswitch and expression pedal selectors aren't read by the firmware's handler, and then I'll look up the manual's LED colors next.
+
+The app's byte map confirms bytes 116–124 and matches the factory values, leaving only 0x7D..0x7F unlabeled and unread by stock firmware, which closes Gap 3 for V5. I'm now looking for outside sources to corroborate the slot colours for Gap 5.
+
+[L73 ASSISTANT]
+Manuals don't list the colors, so I can't settle it from outside sources. The Mighty Editor app might color the presets, and its list for Mighty Space could match the LED, so I'll check the open-source app code and our own app/lib for a preset color table, since Mighty Plug Pro uses the same RGB preset LED.
+
+I'm going to search app/lib and the open-source analysis for a preset color list, like "presetColors" or Color values near "preset".
+
+The manuals only say the presets differ by colour, so I'm checking the repo's app code and analysis for the actual table.
+
+[L74 ASSISTANT]
+I'm noting that the mightier_amp source isn't available, so I'll try a quick web search for the Plug Pro channel colors in that project.
+
+I'm going to try one web search to see whether the Plug Pro channel colors show up, which would confirm what I half-remember from the project.
+
+[L75 ASSISTANT]
+I'll fetch the device file from mightier_amp; its channel-colour list for Plug Pro/Space should be modelled on the hardware LED.
+
+I'm going to fetch the NuxMightyPlugPro.dart file directly from the GitHub raw URL for the mightier_amp repo.
+
+[L79 ASSISTANT]
+I've got the app's channel colors for the Plug Pro and Space now: green, orange, red, blue, light cyan, pink, and light lavender. Next I'm reading the firmware table byte by byte, treating the first byte as green, the second as red, and the third as blue, and checking slot 0 against that.
+
+I'm checking the remaining slots against the app's colors: slot 1 lands on orange, slot 2 on red, slot 3 on blue, slot 4 on cyan, slot 5 on pink, and slot 6 on a light lavender. That matches all seven channels in GRB byte order, so I'm treating the firmware words as 0xGGRRBB.
+
+I'm converting the remaining slot values to RGB hex: slot 0 comes out as green, slot 1 as dim yellow, slot 2 as red, and slot 3 as blue, with the dimmer slots 4 through 6 mapped to their own shades of cyan, magenta, and lavender. Then I'm noting that the test-mode color 0xff0000 shows up as green on the wire, and starting to work out the blink timing from the reload value.
+
+Now I'm working out the blink timing: the toggle period comes to about 200 ms, and the save blink runs roughly 1.3 seconds. I'm also checking the auto-off timer, which works out to 5 minutes at 48 kHz.
+
+Now I'm checking how the LED data is encoded and sent out over DMA: the encoder fills 24 bytes of bit patterns, then 100 zero bytes give a reset low long enough, and the SPI clock works out to about 150 ns per bit.
+
+Now I'm tracing how the aux audio path feeds into the main mix: it goes through the aux gain stage, the gate, the HPF, and the aux EQ, then gets summed into the master bus before the master gain. I'm noting that the global EQ only touches the guitar signal, so phone or Bluetooth audio isn't shaped by it. I want to look at the aux gain stage function next to confirm what it does.
+
+I'm going to decompile the aux gain stage function next, since that tells me what the 0x200006e8 block holds and whether the settings value at offset 0x10 changes the stock path.
+
+The firmware's channel colours (green, orange, red, blue, light cyan, pink, lavender) only match if the first byte is read as green, so the table is GRB, as the SK6812/WS2812 timing implies. Next I'm decompiling the stock aux/BT input stage at 0x16718 to find the correct gain path for the report.
+
+[L80 ASSISTANT]
+Working through the Space side now: the BT/aux stereo pair gets its own gain, set from the BT/aux volume setting through the master table and a fixed 2.0 multiplier, and it is muted when the aux EQ mute flag is set. I'm also tracing which aux EQ parameter block that mute flag lives in.
+
+I'm checking how the aux EQ mute flag and the mono/center-cancel flag behave, and noting that the smoother state lives at 0x200006e8 (current gain) and 0x200006ec (target), with the scratch buffers alongside. The address 0x200006f8 turns out to be a sample slot in the L buffer rather than a gain, which confirms my earlier note. Since V5 bypasses the stock aux gain stage, I'm working out what the BT path should apply instead.
+
+I'm weighing two ways to bring the BT/aux path in line with stock: calling the aux gain stage after deinterleave so it advances its own smoother, or swapping the read of 0x200006f8 for V5's headphone route gain. The catch with the second is that speaker and headphone routes need different gain slots.
+
+I'm working out the Space headphone path now: the headphone master smoother is at 0x2000af28, and I'm checking how the phone mix gets scaled before the master stage. Since the speaker route has a zero headphone gain, I can't apply a single gain to all four slots, so the fix has to be route-aware, either by mixing the phone signal into l/r before output volume or by scaling main and headphone slots separately.
+
+Now I'm settling the Space stereo pair's frozen state: the BT/aux smoother at 0x200006e8/0x200006ec and the headphone master at 0x2000af28 both read as zero under V5, so V5 can't take its gain from them and has to use its own route gain or call the aux gain stage directly. I also want to confirm the aux EQ pointer at 0x20006898 is still set up by init under V5, and whether slots 0/1 really carry Bluetooth audio on Space, since it may have no aux-in jack.
+
+I'm checking whether settings[0x10] is written anywhere, since the BT audio volume source isn't clear yet. The Space has no AUX IN jack, so the BT audio module should feed slots 0/1 through the codec, and I want to find which code path sets that volume byte.
+
+Next I'm checking whether anything writes to the settings byte at offset 0x10, the one that sets the Bluetooth/aux level. I'll scan the CRT and the CC descriptor table for references to that address and look for its default value.
+
+In Space, the phone-audio pair has its own level smoother, with a target of a table lookup times 2, and PP's 0x200006f8 sits in its sample scratch rather than holding a gain. I'm checking what writes settings[0x10] next.
+
+[L81 ASSISTANT]
+`settings[0x10]` has no CC descriptor, so the writer must be a direct store. Scanning functions that load the settings pointer for byte stores at offset `0x10`:
+
+I'm checking what writes settings[0x10], since it isn't mapped to a CC yet. My plan is to look for stores to that offset in functions that load the settings pointer, starting with the knob scanner, which may also set a second knob. The panel might have a separate BT/aux volume control alongside master.
+
+I'm still unsure which knobs the panel has, so I'm checking whether there's an AUDIO level control in addition to master volume. Then I'll scan for `strb #0x10` stores in functions that reference the 0x20006884 literal.
+
+[L82 ASSISTANT]
+I'm going to widen the search to cover functions that load either 0x2000687c or 0x20006884, and look for strb with #0x10. A generic table lookup through a pointer plus an index could also be the way the knob scanner writes, so I'll include that.
+
+[L83 ASSISTANT]
+`0xa578` is the knob scanner and stores to offset `0x10`. Checking which base register that store uses:
+
+I'm checking the routine at 0xa578, the knob scanner, and tracing the bases in the a740 to a7f0 range to see which one r6 holds at a780 and which one r0 holds at a7e6.
+
+[L84 ASSISTANT]
+I'm mapping the knob inputs to the settings slots: knob 6 looks like the master volume, with a scaling to work out, and knob 7 might be the separate audio-level knob, so I'm checking the manual's mention of an AUDIO indicator to confirm that.
+
+I'm checking how the physical knobs connect to the amp parameters: they seem to write directly into the parameter block, which matters for the V5 NAM controls, and the V5 work probably already covers that.
+
+I'm now writing up the report, and I want to recall the details of the 0b-B gap: the message is an F0 43 58 70 0b 01 frame carrying the slot and 128 bytes, 136 bytes in total, sent over USB only, with a preset-save reply and a CC 127 echo on the BLE channel.
+
+I'm noting the read path for that slot: a request frame gets a USB reply of the full 128 bytes, while BLE splits the same data into three smaller frames. The upload side has no sequence number, checksum, or chunking, so it goes in a single frame.
+
+I'm working out the upload frame's layout: a 128-byte or 72-byte payload that gets packed into a directory entry and then programmed to flash at a fixed offset per index. I'm also checking how the copy loop's byte counts translate into input versus output sizes.
+
+I'm now going through the upload format for the 0x53 block: a 206-byte frame with a 16-bit index and word offset followed by 32 float samples, written into a shared staging buffer. The final block triggers the commit, and I'm noting that the start offset isn't bounds-checked against the buffer size.
+
+I'm now covering the stock IR upload over the 0x53 path: its payload carries a word offset and 32 float samples into the shared staging buffer, and that offset isn't bounds-checked, so a large value would write past the end. The 0x10 variant does the same thing with a different index clamp, writing to the same buffer and then flagging a pending IR reload.
+
+I'm checking the 0x10 IR upload variant, which clamps the index to 0x7f rather than 0x37, so the computed flash address could land past the end of the IR region and overwrite something nearby. The V5 bank sits below that range, so it shouldn't be affected. Then I'm looking at the 0x52 delete path, which clears the directory entry and marks the slot as removed.
+
+I'm writing up how the commit step erases and programs the flash in blocks, and how the main loop drives it. I'm also noting the low-level flash routines for erase and page programming.
+
+I'm laying out the flash routines: erase and page programming go through the FlexSPI controller, and the ops table gets set up from the JEDEC ID. I'm also noting that the IRQs have to be masked during these operations, since any instruction fetch from flash while an erase or program is running would return garbage.
+
+I'm laying out the NAM upload framing now: it's sent over the SysEx path as a packed MPL1 packet with a 24-byte header carrying a magic, op, length, session, offset, and two CRC32 checks. The ops are hello, begin (with the total size and slot CRC), and data chunks of up to 256 bytes that must arrive in order.
+
+I'm laying out the NAM upload's status codes now, covering the remaining error values in the response.
+
+I'm laying out the persist step now: an NP01 packet with an op code, a slot number, a nonzero request ID, the payload length, the payload itself, and a trailing CRC32. The query and recall ops are 20 bytes each, while save is 132 bytes with a body covering the two CRCs, flags, buffer size, a hash, and the name, and it writes to the A/B copy in flash.
+
+I'm checking the save path: the NP01 reply works out to 326 bytes once packed, with the flash commit word written last. I'm also noting that the NL commit already reloads the engine live, and that recall and save both set the current slot. The user's premise about a stub at 0x24407 doesn't match the V5 code, since the real handler is already there.
+
+I'm checking whether anything Space-specific would break V5's protocol over BLE, since a 330-byte frame takes about 106 ms at that baud rate and the receive ring is only 2 KB.
+
+I'm checking the flash save timing: with IRQs masked, the BLE DMA ring should hold about 650 ms of incoming bytes, and the USB side will just NAK and get retried. The reply buffer is large enough for the 330-byte frames over USB, and BLE transmit only runs when its setting is enabled.
+
+I'm checking the flash region layout against the V5 bank and the globals, and the IR region's maximum index still ends below where those start, so nothing overlaps. That closes the second gap for the design, leaving one decision about how far the protocol should go.
+
+I'm working out the auto-off timeout, which is 300 seconds, and noting that an enabled flag defaults to on and can be changed over SysEx. I'm also checking what counts as activity that resets the timer, such as the USB host being connected or the power-related setting being set.
+
+I'm checking which conditions count as connection activity that resets the auto-off timer, such as the BLE MIDI link, the guitar input, and a paired wireless receiver, and I'm noting that playing signal alone doesn't reset it. Once the timer expires, the shutdown path turns the LEDs off, waits briefly, then releases the power-hold line, and I still need to keep the periodic call to the supervisor routine in place.
+
+I'm wrapping up the auto-off logic and the remaining flash-region checks, and I still need to note the full settings map, including the name field and the switch-select bytes.
+
+I'm checking the record layout's tail bytes, 0x7A through 0x7F, which are scene, unlabeled, and version fields, and noting that firmware only moves them as whole-record copies rather than reading them at fixed offsets. The QR export covers the first 113 bytes, so this tail stays out of it.
+
+I'm noting that the tail bytes 0x71 through 0x7F never make it into the QR export, which keeps them out of that path. Next I'm checking which write routes can reach the 0x7D–0x7E unlabeled bytes, since the CC, SysEx 0d, and 03 paths don't touch them and the BLE app has no way to write the whole record.
+
+I'm settling on 0x7D–0x7E as the marker spot for V5, since no app write or firmware path touches them. For the open items, the ground-light behavior is only inferred from triangulation, but V5 doesn't drive the LED anyway, so it doesn't matter for this. The "AUDIO knob" label for settings[0x10] is still only medium confidence on the physical side, even though the knob scanner points to knob 7.
+
+I'm settling on what's left to check: the remaining unknowns that would change V5's behavior come to zero, while the minor residuals like the BT audio label and the idle-bit labels don't affect the firmware. Then I'm going back to Gap 1 to confirm whether the stock audio callback is fully retired under V5, or whether V5 still calls into parts of it, such as the routines at 0x11939 and 0x11989.
+
+I'm checking whether V5 still calls the housekeeping tick at 0x158ac, since the auto-off timer only counts down if that tick keeps running. If V5 drops it, the timer would never expire, so I'm looking at V5's stock_chain_firmware to see whether 0x158ac is still in the call path.
+
+The knob scanner maps physical knob 7 to `settings[0x10]`, so the phone-audio level is a front-panel control. Next I need to confirm that V5's replaced audio callback still calls `0x158ac`, since the timers depend on it.
+
+[L86 ASSISTANT]
+Since V5 calls the timer routine on every block before its ready check, the timers keep running there too, so auto-off should behave the same under V5. The IRQ wrapper also still bumps the counter at 0x20018410, and the vector table patch is what swaps the audio DMA handler for the link IRQ wrapper.
+
+I need to check whether mpp_link_irq bumps the counter at 0x20018410, since the main loop stalls if it doesn't.
+
+V5 calls 0x158ad at the top of each block, so the auto-off timer still counts down as in stock; I'm also checking that V5's IRQ wrapper keeps the 0x20018410 tick that paces the main loop.
+
+[L88 ASSISTANT]
+The wrapper calls stock `0xac4d`, so the tick is preserved. I have everything I need and am writing the report now.
+
+The wrapper calls the stock audio_dma_irq at 0xac4d, which in turn calls audio_callback (now redirected to the V5 body) and then adds 8. Next I'll write up the report, keeping it fairly compact while covering the REA tooling notes, including the file-offset fallback pitfall.
+
+[L88 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-gaps-report.md]
+# Space V3.0.4: closing the last five firmware gaps (REA + Ghidra + Capstone)
+
+**Target:** stock `research/firmware/space-firmware-pure.bin`, wrapped as `rea-cortexm/space-firmware-pure-cortexm7.elf` (sha256 `4a9bcdde…`, Thumb, base 0x0).
+**Tooling:**
+- REA 6.7.0 CLI `decompile` with the Ghidra 12.1.4 provider, run unsandboxed with a fresh snapshot at `/tmp/rea-gaps.snapshot`. About 40 functions were decompiled, taking about 22 s each.
+- Capstone 5.0.7 was used for code Ghidra has no function entry for (the `0x50`–`0x55` SysEx handlers, `tbb` tables, delay loops, LPSPI and FlexSPI setup) and for literal-pool and offset scans across the whole image.
+- RAM constants come from the CRT image `v5/out/crt_SP.bin` (base 0x20000000).
+
+**Scope:** analysis only. No firmware source was modified and nothing was built. This report builds on `rea-audio-analysis.md` and `rea-global-analysis.md`.
+
+**Confidence levels:**
+- **HIGH:** decompiled or disassembled, with constants read from the image.
+- **MEDIUM:** the logic is proven but the hardware meaning is inferred.
+- **LOW:** inference.
+
+| Gap | Status | Confidence | One-line answer |
+|---|---|---|---|
+| 1. BLE/phone audio buffer | **CLOSED** | HIGH | PP `0x200006f8` lands inside Space's aux scratch (a sample, not a gain). The Space headphone-master gain is **`0x2000af28`** (float32; target `0x2000af2c`). It is **never updated under V5**, so V5 must use its own `route_gain[]` or run stock `aux_gain_stage`. |
+| 2. NAM upload protocol | **CLOSED** | HIGH | The stock analog is the IR block protocol (`0x50`/`0x53`/`0x52`, deferred flash commit in `0x7786`). V5 already implements a complete `'N' 'L'` / `'N' 'S'` protocol on id 4 that fits every stock transport limit. The full spec is in §2. |
+| 3. Preset tail `0x64..0x7F` | **CLOSED** for firmware | HIGH (firmware), MEDIUM (app labels) | Stock firmware never reads or writes any tail byte by offset. Labels: name[16], swsel×3, pdsel×2, version, scene×3, plus 3 unlabeled bytes. |
+| 4. Auto-off timer | **CLOSED** | HIGH | 14 400 000 samples at 48 kHz = **300 s (5 min)**. It then turns off the LEDs, waits 100 ms and drops the power-hold GPIO. It also runs unchanged under V5. |
+| 5. RGB LED | **CLOSED** | HIGH (wire order), HIGH (colours, by triangulation) | 24-bit word sent MSB-first; the LED is GRB, so the table words are **`0xGGRRBB`**. Colour table in §5. |
+
+---
+
+## 1. GAP 1: Space BLE / phone-audio gain address (CLOSED, HIGH)
+
+### 1.1 What the PP address was
+
+`v5/src/target/link/bluetooth_audio.cpp:16` reads `*(float*)0x200006f8`, which its comment describes as "stock headphone master at 653c has just advanced its smoother." On PP that address is the headphone-master smoother output. The Space firmware has no such object at that address.
+
+### 1.2 What `0x200006f8` is on Space (HIGH)
+
+`aux_gain_stage` `0x16718` (decompiled) processes the stereo phone-audio pair, TDM RX slots 0/1 (`0x2000af40` / `0x2000af60`):
+
+```c
+// 0x16718 aux_gain_stage(inL=af40, inR=af60, outL=b080, outR=b0a0)
+target_0x200006ec = tbl_248c0[min(settings[0x10],99)] * 2.0;   // phone-audio level knob (knob 7, see 1.4)
+if (auxEQ[0xd] == 1) target_0x200006ec = 0;                    // auxEQ live = *0x20006898 (0x20006a58), CC 90
+copy(inL -> 0x200006f0[8]);                                     // L scratch
+if (auxEQ[0xc]) { 0x200006f0 += -1 * inR; R = 0x200006f0; }     // centre cancel (L-R) mode, CC 91
+copy(R -> 0x20000710[8]);                                       // R scratch
+ramp_380c(0.99, 0x200006f0 -> outL, 0x20000710 -> outR, state=&0x200006e8);  // {gain, target}
+```
+
+- **`0x200006f8` is element [2] of the L-channel sample scratch `0x200006f0..0x2000070f`.** Reading it as a gain returns an audio sample (0.0 in the CRT image).
+- The aux smoother state is `0x200006e8` (current gain) and `0x200006ec` (target).
+
+### 1.3 Space master-gain smoothers (HIGH)
+
+`0x380c` (decompiled) is `ramp(c, inL, outL, inR, outR, state, n)`. Its state is `{state[0] = current gain, state[1] = target}`: each sample computes `y = x * g` and then `g = t * (1 - c) + g * c`, and the final `g` is written back to `state[0]`.
+
+The callback tail `0x11444` (decompiled):
+
+| Address | Type | Meaning |
+|---|---|---|
+| **`0x2000af28`** | float32 | **headphone-master smoothed gain (current)**. This is the true Space equivalent of PP `0x200006f8`. |
+| `0x2000af2c` | float32 | headphone target = `af3c (0.3359) * tbl_248c0[settings[0x17]]` when `settings[6] == 1`, else 0 |
+| `0x2000af30` | float32 | main/speaker smoothed gain (current) |
+| `0x2000af34` | float32 | main target = `af38 (2.0) * tbl_248c0[...]` when `settings[6] == 0`, else 0 |
+| `0x200006e8` / `0x200006ec` | float32 | phone-audio level smoother (current / target), see 1.2 |
+
+In stock, the phone pair goes through these stages:
+1. `aux_gain_stage` (level knob);
+2. the aux gate ramp (`&0x2000aef4`);
+3. the 25 Hz HPF;
+4. the aux 12-band EQ `0x167d6` → `b0c0` / `b0e0`.
+
+It is then added to the guitar bus **after** the global EQ and **before** the master smoothers (`b160 += b0c0`). It therefore receives the route-correct master gain: `af30` on the speaker, `af28` on headphones. It is also part of the USB record bus (`b1e0 = b160 + b0c0`).
+
+### 1.4 Who writes `settings[0x10]` (HIGH writer, MEDIUM label)
+
+The knob scanner `0xa578` (Capstone):
+- knob[6] → `settings[0x17]` (master volume);
+- knob[7] → `settings[0x10]`.
+
+Both are scaled as `(raw + 1) * 100 / 255`. `settings[0x10]` is therefore a physical knob, the phone/Bluetooth-audio level, and it is not CC-mapped (checked against all 34 CC descriptors). This is the "aux input related" byte flagged LOW in the global report.
+
+### 1.5 The V5 consequence (HIGH)
+
+- V5 retires the stock callback body. `mpp_probe_audio` does not call `aux_gain_stage` or the stock master smoothers.
+- **`0x2000af28`, `0x2000af30` and `0x200006e8` therefore stay at their CRT value 0.0 forever.** Replacing `0x200006f8` with `0x2000af28` would make phone audio permanently silent.
+- V5's own smoother l
+
+[L89 ASSISTANT FINAL_SUMMARY]
+All five gaps are closed, with zero remaining unknowns that affect V5. Findings are in `firmware/rea-gaps-report.md`.
+- **Gap 1, phone-audio gain:** PP's address lands in an audio scratch buffer on Space. The true headphone gain is at `0x2000af28`, but V5 never updates it, so the fix must use V5's own route gains or the stock aux stage.
+- **Gap 2, NAM upload:** V5 already implements a complete CRC-checked upload, save and recall protocol on id 4, and it fits every Space transport limit. Stock's chunked IR upload is the closest analog; it carries three latent bugs V5 must never trigger.
+- **Gap 3, preset tail:** stock firmware never reads bytes `0x64..0x7F`. Bytes `0x7D..0x7E` are the safest home for V5's NAM marker.
+- **Gap 4, auto-off:** 5 minutes (300 s), reset only by connection or jack state, ending in a power cut. It works unchanged under V5.
+- **Gap 5, LED:** colours are sent green-red-blue, so preset 1 is green and preset 3 is red, matching the open-source app's colour list.
+
+[L90 ASSISTANT]
+All five gaps are closed, and no remaining unknowns affect V5. The findings are in `firmware/rea-gaps-report.md`.
+
+1. **Bluetooth audio address (closed, high confidence):** PP's `0x200006f8` is not a gain on Space. It is one sample inside the phone-audio input stage's scratch buffer (`aux_gain_stage` at `0x16718`).
+   - The real Space headphone gain is `0x2000af28` (float, target at `0x2000af2c`); the speaker gain is `0x2000af30`.
+   - **Don't just swap in `0x2000af28`.** V5 replaces the stock audio callback, so nothing ever updates that value; it stays 0.0 and phone audio would be silent.
+   - The current code also applies one gain to both speaker and headphone outputs. The headphone gain is zero whenever headphones are out, so phone audio would be silent on the speaker.
+   - The report gives two fixes. The recommended one calls the stock phone-audio stage and mixes the result in before V5's volume stage. The minimal one scales the samples itself using V5's own speaker and headphone gains.
+
+2. **NAM upload (closed, high confidence):** stock's closest analog is the IR upload. SysEx handlers stage data in RAM, and the main loop writes flash later and signals a reload. It has three latent bugs V5 must never trigger:
+   - id `0x54` writes over the vector table;
+   - large offsets on `0x53`/`0x10` overrun the RAM buffer;
+   - id `0x10` accepts out-of-range slot numbers, which commit to flash beyond the IR region.
+
+   Your premise only holds for stock. The Space V5 builder already redirects `0x24407` to V5's handler, which implements CRC-checked chunked upload, live load, A/B flash save at `0x30384000` and recall. Its largest frame (330 bytes) fits Space's unchecked 515-byte SysEx buffer, and the flash routines it calls are correct for Space. The report documents the full wire format. The real limitation is product-side: it only carries the small fixed-size model format, not standard `.nam` files.
+
+3. **Preset tail bytes (closed for firmware):** no stock code reads or writes any byte from `0x64` to `0x7F` individually; they only move in whole 128-byte copies.
+   - App-side labels (from the open-source mightier_amp app's byte map): name (16 bytes), footswitch selects ×3, pedal selects ×2, version, scenes ×3.
+   - `0x7D`–`0x7F` have no app label. In factory presets they are `00 00 07`.
+   - `0x7D`–`0x7E` are the safest place to move V5's NAM marker, because app knob changes (CC 29–30) can currently destroy it.
+
+4. **Auto-off (closed, high confidence):** 14,400,000 samples at 48 kHz, which is **300 s (5 minutes)**.
+   - It resets only on connection or jack state (USB, Bluetooth, guitar plugged in, and so on), not on playing.
+   - When it fires, it turns off the LEDs, waits 100 ms and releases the power-hold pin.
+   - It behaves identically under V5, because V5 still calls the timer routine every audio block.
+
+5. **RGB LED (closed, high confidence):** colours go out most-significant byte first with no reordering, to an LED with SK6812/WS2812 timing, which reads them green-red-blue. The table is therefore stored as `0xGGRRBB`. The resulting presets 1–7 are green, dim yellow, red, blue, dim cyan, dim magenta and lavender, matching all seven colours in mightier_amp's channel list.
+
+The report lists three minor residuals: app meaning of `0x7D`–`0x7F`, front-panel names of two idle-detect inputs, and the LED order not yet seen on hardware. None of them changes V5 behaviour.
+
+If you re-run REA, one gotcha: when an address isn't a known function start, REA silently decompiles a different function (for example, `0x1965e` came back as `0x18c48`). I used Capstone for those addresses.

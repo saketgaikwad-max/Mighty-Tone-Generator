@@ -1,0 +1,397 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 59523154-2a15-4c79-b8fa-59eab1ee33de.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/59523154-2a15-4c79-b8fa-59eab1ee33de.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 18, 2026, 7:21 PM (UTC+5:30)</timestamp>
+<user_query>
+Do a comprehensive global analysis of the NUX Mighty Space V3.0.4 firmware using REA decompilation. The goal is to understand EVERY major subsystem completely - so we know the Space firmware as well as its own developers do.
+
+## REA setup
+```bash
+export JAVA_HOME=/Users/saket.gaikwad/tools/jdk-21.0.5+11/Contents/Home
+export GHIDRA_INSTALL_DIR=/Users/saket.gaikwad/tools/ghidra_12.1.4_PUBLIC
+REA=/Users/saket.gaikwad/.nvm/versions/node/v24.15.0/bin/rea
+ELF=/Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-cortexm/space-firmware-pure-cortexm7.elf
+SNAP="--snapshot /Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-spcnam01-stock-CORRECT.snapshot"
+$REA search $ELF --kind procedures '<term>' --provider ghidra $SNAP
+$REA decompile $ELF 0x<addr> --provider ghidra $SNAP
+$REA xrefs $ELF 0x<addr> --provider ghidra $SNAP
+```
+Note: each call ~20 sec. Plan batches carefully to minimise total calls.
+Base address: 0x0. Runtime = add 0x30000000.
+
+## Stock firmware
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/research/firmware/space-firmware-pure.bin`
+
+## Already mapped (do not re-investigate)
+From Capstone RE and REA audio agent (see `firmware/space-re-full-report.md` and `firmware/rea-audio-analysis.md` if they exist):
+- Audio IRQ, audio_callback, dual ADC input, deinterleave, DC block, crossfade
+- Master volume table, route gains, preset/bank select
+- Input buffers, codec table
+- Effects dispatcher 0xda00, route manager 0xd908
+- SysEx receive path, command table
+
+## Subsystems to map comprehensively
+
+### 1. Complete audio signal chain
+- Start from `audio_callback` (0x11444) - get the full call tree
+- Find EVERY function called, in order
+- Identify all gain stages, their values, and whether V5 implements them
+- Special focus: global EQ, output crossfader, any additional gain/scaling
+- Document exact call sequence: input → amp → EQ → effects → output
+
+### 2. Codec / hardware interface
+- Find all I2C codec register writes (codec init, ADC config, DAC config)
+- Find the DAC output gain registers - is there analog gain V5 might be missing?
+- Codec power management
+- Any runtime codec reconfiguration (e.g., headphone detect)
+
+### 3. EEPROM preset storage
+- The Capstone RE found presets in I2C EEPROM pages 7-13
+- Decompile the preset read/write functions
+- Understand the full 125-byte preset format
+- How does the NUX app write presets? Does V5's flash bank conflict with this?
+
+### 4. UI subsystem
+- Button handler (0xc718)
+- Channel switching logic
+- LED/display updates
+- How preset selection is signaled to the audio path
+
+### 5. BLE/MIDI stack
+- BLE UART interface
+- SysEx parse and dispatch
+- Preset dump/restore
+- NAM upload command (flash word 0x24407 - currently disabled in V5)
+- Parameter CC handling (currently unknown)
+
+### 6. Power management
+- Standby/wake logic
+- Codec power states
+- Any gain changes on power state transitions
+
+### 7. Cross-examine all existing V5 findings
+- For every hook site and address V5 uses, decompile the surrounding stock code
+- Verify V5's assumptions are correct
+- Find anything the previous Capstone analysis marked as UNKNOWN or MEDIUM confidence
+- Upgrade confidence levels with decompilation evidence
+
+## Output
+Produce a comprehensive report at `firmware/rea-global-analysis.md`:
+- Full subsystem map with function addresses and pseudo-C summaries
+- Complete audio signal chain: every stage, every gain value
+- EEPROM preset format confirmed/extended
+- BLE/MIDI command table
+- Comparison table: what V5 implements vs what stock does in each subsystem
+- Confidence rating: HIGH/MEDIUM/LOW for each finding
+- Prioritised list of anything V5 is missing or doing differently from stock
+
+Also update `firmware/space-re-full-address-table.json` with any new findings.
+
+## Important
+- This is for comprehensive understanding, not just fixing one bug
+- Use REA decompilation as the primary tool throughout
+- Be thorough but efficient - batch your REA queries
+- Do NOT modify any source files
+- Do NOT build or flash anything
+- Cross-reference all findings against existing reports to validate/upgrade confidence
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the existing reports and address table so I only investigate what's new.
+
+I'm going to check the existing reports first so I don't repeat the investigation, and I want to keep this quick.
+
+[L4 ASSISTANT]
+The prior reports cover a lot. Next I'll set up REA; the MCP server keeps one session open, which should be much faster than 20-second CLI calls.
+
+I'm checking whether the rea CLI has a batch decompile option, since each CLI call takes about 20 seconds. I also see an MCP batch_decompile tool, and opening the binary once over MCP would keep it loaded so later calls are quick. That looks like the better route, and I'll check `rea --help` as well.
+
+[L8 ASSISTANT]
+The full stock callback decompiled cleanly, and the MCP session is fast. Next I'll decompile every callee in the chain after the front end.
+
+I'm checking the full audio callback, and I need to see what happens after the 0x11988 stage. That call is actually the output interleave from float to int32 into the tx buffer, but it runs before the processing, so the output lags one block behind. The buffers afc0, afe0, and b000 are written at the end by FUN_00011b9c.
+
+Now I'm batch-decompiling a long list of callees, including the deinterleave and the gain stage, and I still need to find out the address of aux_gain_stage. I'll look that up with procedure_callees on 0x11444.
+
+[L9 ASSISTANT]
+The aux gain stage is pinned at 0x16718, so I'm moving on to decompiling the post-chain functions. The outputs are long, so I'll take them in batches of about ten.
+
+[L10 ASSISTANT]
+Going through the decoded USB audio logic: at 0x1121c the low nibble of state+0x11 picks the USB mode, and state+0x12 sets the USB mix balance from 0 to 100. In mode 2 the USB playback signal replaces the guitar output, while in mode 0 the guitar signal is copied across at reduced gain to the USB record buffers. Next I'm turning to the preset-change crossfade around 0x119f0.
+
+The preset-switch fade looks like the output crossfader: when the target slot differs from the current one, a timer gates the switch while FUN_38f8 crossfades between the two buffers. The USB mix also feeds into the output, with the playback channels scaled by 1.6 and added in for the relevant modes. I still need to decompile 0x16004 to see whether the 12-byte block is a multi-band EQ, since it gets applied to both the aux input and the main output.
+
+I'm now reading the drum machine section: the tempo is derived from a 2,880,000 constant over BPM times 8, with BPM bounded between 40 and 480. Drum samples are generated into a buffer and passed through a three-band EQ, and the drums are only enabled when a particular settings byte is 1. The function at 0x13f48 looks like a looper, controlled by state flags for record, play, and overdub.
+
+I'm reading through the remaining routines now: 0x13f48 is the looper, and 0x11b9c looks like a soft clipper/limiter driven by the parameters at 0x2000b2a4. The function at 0x169a0 seems to be a special mode keyed on the flag at 0x2001991d, possibly a tuner with a mute option, where the chain is bypassed and the output is set from the guitar signal.
+
+Next I'm listing the remaining firmware primitives to decompile, the biquad, add, scale, smoothed gain, crossfade and memset helpers, plus the 0x16004 EQ and the 0x16f7c pitch detector. Then I want to check what the V5 callback replacement does in the stock chain source.
+
+Next I'm going over the V5 callback path in the stock chain source, checking around lines 490 to 560.
+
+The audio chain has a fade, USB mix, aux EQ, a global speaker EQ, drums/looper, a soft limiter and a tuner bypass after the effects. I'm decompiling the DSP primitives next and checking V5's callback replacement.
+
+[L11 ASSISTANT]
+`0x16004` is a 9-biquad graphic EQ engine with wet/dry mix, used for the aux input (instances 1/2) and the global speaker EQ (instances 3/4). Now let me look at what V5's callback actually calls.
+
+I'm working through a 10-band EQ engine at address 0x16004: updating the parameter coefficients first, then smoothing the input gain, running a first biquad stage and eight more biquads after it, and then applying the output gain and a limiter-like stage before blending wet and dry signals.
+
+I'm checking the remaining parameter bytes and whether the enable flag is set, then mapping the instances to their roles. Next I'll look at how 0x15e74 maps the parameters, and I'm planning to check the cross-references to 0x16004 afterward.
+
+[L15 ASSISTANT]
+I'm working through the mpp_output_volume calculation: the master value gets multiplied by a small constant, about 0.0005, which comes from 1.024 × 2^-11. Then the smoother blends toward the target using a factor of roughly 0.9995, so the remaining step is about 0.0005 of the difference.
+
+I'm checking the 0x3f7fdf3b constant and working out that 1 minus it comes to about 0.0005, which is close enough to the 0x1.0628p-11 value that the small gap doesn't matter. Next I'm listing what the V5 main output leaves out compared with the stock path, starting with the soft limiter at 0x11b9c and its parameters at 0x2000b2a4 that I still need to pull from the CRT image.
+
+I'm now comparing the aux input path: the auxiliary audio gets mixed into the main bus after the global EQ, and it has its own EQ block. I'm also starting on the drums path, which I haven't checked yet.
+
+I'm checking which mute and standby conditions apply to the main output, including the settings flags that silence or bypass it, and I'm looking at where the 0x2001844c countdown gets set, since it looks like the timer that gates the input.
+
+I'm checking the input gate now: the guitar input b100 seems to be muted unless settings+5 or +9 is set, which would be odd, so I suspect those flags mean something like jack detect or a wireless receiver being present.
+
+Checking the settings bytes now: the stock firmware mutes the guitar input unless one of the settings flags is set, which looks like jack or wireless detection. Aux is gated separately by its own flag. The existing field census file may list where those settings bytes get written, so I'll look there next, and I also need to pull the CRT values at 0x2000b2a4 to compare the limiter ceiling.
+
+V5's callback skips several stock stages, including the soft limiter and global EQ. Next I'll check the stock RAM initial values and settings census files.
+
+[L16 ASSISTANT]
+I'm going to dump the RAM region from 0x20000000 to 0x20040000 as it stands after CRT init, so I can look at the useful values in crt_SP.bin.
+
+[L17 ASSISTANT]
+I'm checking the limiter settings: threshold 0.93, knee 0.1, ratio 100, ceiling 1.0, so the output tops out around 0.999. That works out to compression starting near 0.88 at roughly 100:1, which is close to the V5 setup but with a lower ceiling. Next I'm looking at the DC-block high-pass biquad.
+
+Next I'm working out the cutoff of that high-pass biquad from its coefficients, and it comes out near 21 Hz. I'm also noting that the V5 path skips this filter on the guitar input.
+
+Next I'm going through the remaining decompilation targets: the EQ parameter mapping, the tuner and USB recording routines, the looper, and a few others. I also want to find the writers for the mute timer, the tuner flag, and the 0x20006894 group of variables.
+
+I'm going to check the xrefs on the pointer block data addresses to see what they mean, starting with the tool's schema.
+
+Stock limiter is set to threshold 0.93, knee 0.1, ratio 100 and ceiling 0.999 (V5 uses 0.875), and V5 also skips the ~21 Hz high-pass on the guitar. Next I'll map the EQ parameters and look at who writes the mute timer and tuner flag.
+
+[L18 ASSISTANT]
+Now I'm working out the layout of the EQ parameter block: an enable flag, input gain, low-cut index, eight band gains, high-cut, and output gain. I'm checking how the routine at 1692e copies twelve bytes into place and sets the enable byte.
+
+Now I'm mapping the band layout: the eight band gains come from a four-pass loop over paired bytes, interpolated from a table in steps of 25. I'm also checking the peaking and cut filter routines that turn those gains into coefficients, then the limiter clamp and the wet/dry mix that the enable flag switches.
+
+Now I'm checking the remaining lookup tables at 0x1618c, 0x200061c4, and 0x20006354 to see how the band and cut indices resolve.
+
+The global EQ is an 8-band peaking EQ fed from a 12-byte block at *0x20006894. Next I'm tracing where the pointer-block entries are initialised and which code writes the mute timer and tuner flag.
+
+[L19 ASSISTANT]
+I'm looking at the block of nine consecutive references starting at 0xca4c, which looks like a pointer block initialization routine. I need the procedure that contains that address, so I'll decompile it, and I'm also planning xrefs on three other addresses: 0x2001844c, 0x2001991d, and 0x20006894. I'm not sure the decompile will work if 0xca4c isn't a function entry point, so I'm checking whether the containing procedure can be resolved first.
+
+I'm going to go ahead and issue the xrefs in parallel with the decompile, even though the decompile might not resolve if 0xca4c isn't an entry point.
+
+[L20 ASSISTANT]
+I need to find where the pointers get initialized, so I'm checking cross-references to the address 0x20006894 and decompiling the functions around 0x5c86, 0xa592, and 0x11524. The read at 0x11654 seems to fall inside the audio callback, though I'm not sure of the exact range. The 0x2001991d location only has one cross-reference, inside the callback, so it's only ever read there, and I still need to find whoever writes it.
+
+The writer for 0x2001991d is probably reached through a base pointer, maybe the 0x20019900 block, since the only cross-reference I can see is a read. 0x20019916 is set by amp_init, and the area around 0x20019910 looks like a flags block accessed by offset, which is harder to trace. Next I'll decompile the containers for 0x5c86 and 0xa578, and pull the cross-references to 0x20006894.
+
+[L21 ASSISTANT]
+Next I'm checking the main loop at 0x5c30. The boot sets a 2-second startup mute timer at 0x2001844c. Each pass waits 6 blocks, about 1 ms, then runs the knob scanner and a chain of service routines, including MIDI polling, bank service, and IR saving.
+
+I'm working through the knob scanner's mapping now: depending on a settings flag, the knobs either edit the aux EQ block or the preset's amp parameters, with a few offsets still unclear. A settings byte at +0x80 looks like a factory test mode that passes raw knob values through. Next I'll decompile the pointer-init routine at 0x59d4 and the other main-loop functions it touches.
+
+Found the main loop at 0x5c30: boot sets a 2-second output mute, then a 1 ms loop runs the knob, MIDI and bank services. Next I'm decompiling the init and loop tasks.
+
+[L22 ASSISTANT]
+I've found the auto power-off logic: if six idle conditions hold (no USB, guitar not plugged in, no wireless, and so on) for 14,400,000 samples, about five minutes, it sets a flag that triggers the power-off routine and then loops forever.
+
+Now I'm working through the memory layout: a block of pointers to the preset, settings, state, drum/looper, EQ, and tuner structures, along with the bit offsets that seem to mark the guitar jack, wireless, and USB connection flags.
+
+I'm checking the init values in the settings block, where the master volume starts at 50 and the drum-enabled flag sits at 1. I'm also noting that the factory reset path sets a mute flag, and I'm trying to pin down which test-block byte actually triggers that reset.
+
+I'm now looking at the LED handler, which drives the GPIO1 and GPIO2 set and clear registers and picks an RGB color from the preset table by slot, and I'm tracing the UI routine that ties the buttons to the node mirror.
+
+Now I'm checking whether the 31250 baud LPUART1 init points to a BLE module bridging MIDI serial, since the device has Bluetooth but no DIN port.
+
+Now I'm weighing whether the 31250 baud UART really means a BLE-MIDI bridge, which would explain the Bluetooth without a DIN port. The 0x96c2 routine looks like it hangs boot if read literally, so I suspect Ghidra mis-split the clock setup there and I'll set it aside.
+
+Next I'm going to check the codec side, so I'll find the codec init and its callers, and then look at the EEPROM routines and the power-off handler.
+
+Power management is clear now: 0x5cde is a 5-minute auto-power-off cleared by any activity, and 0xcfba drives the LEDs. Next I'll look at the UI handlers, codec writes, and the power-off routine.
+
+[L23 ASSISTANT]
+I'm mapping out the firmware routines: 0xc360 looks like GPIO debounce over 16 inputs, and 0xc5ec seems to handle switch and jack detection, checking the footswitch and settings bytes with a 2-second debounce before calling 0xc5b6 on the jack and mute fields.
+
+Now I'm checking which settings bytes the jack and mute routines read, and the +7 field is still unclear, maybe a GPIO 4 mute on the main right channel. The footswitch offsets +10 and +0xb seem to feed the up/down and looper buttons. Next I'll read the bytes at 0x20010308 to confirm what the BLE module is being sent.
+
+Now I'm working through the power-handling routine at 0x5e24, where the guitar jack in settings+5 seems to gate GPIO1 bit 4, probably the amp or power enable, with a countdown that turns things off after about 100 ms once the jack is removed. I'm leaning toward that being the speaker amp enable, but I'm not certain yet. Next I'm looking at the power-off path at 0xcea4, where the LED gets turned off.
+
+Next I'm checking the LED path at 0x9622, which looks like it pushes 0x7c bytes of RGB data to an LED chain, probably WS2812 over FlexIO or LPSPI, using the preset color table. After that I'll move on to the codec, tracing its only caller at 0xa0e8 and the nearby routines, plus the EEPROM reads around 0xf280 and 0xf2d0.
+
+Now I'm batching the remaining codec-related routines, the boot preset load at 0x7284 and the preset helpers around 0x740c, 0x73d0, 0x7450, 0x714c, 0x71fc and 0x722e, to decompile them together.
+
+The UI is mapped: 0xc360 debounces the 16 GPIO inputs, 0xc5ec turns them into jack-detect bytes, and 0x142cc talks to the BLE module over LPUART1. Next I'll look at codec init and the EEPROM/preset storage functions.
+
+[L24 ASSISTANT]
+I'm looking at the codec as a bit-banged I2C device at address 0x20, with 21 registers written once at boot and then read back to check for mismatches above five, which would set a test flag. I also need to note the codec reset is on GPIO1.
+
+I've confirmed the codec reset sits on GPIO1 and the only codec writes happen at boot, so nothing changes at runtime. The register values point to an AK4619VN, a four-channel ADC/DAC part whose register map runs from 00h to 14h, which matches the 21 registers. I'm working through what each register value configures.
+
+Now I'm going through the remaining register values, which set the ADC channel volumes, the digital filter, the analog input routing, the mute and high-pass filter control, and the first DAC volume.
+
+I'm going through the remaining register values for the DAC, checking the volume steps against the AK4619's scale, where 0x18 is 0 dB and each step is 0.5 dB. I'm also recalling the mic gain encoding in register 04, which I don't have fully pinned down yet.
+
+I'm checking the gain values in register 04 against the AK4619's scale, where 0x2 is 0 dB and each step is 3 dB. On the PP build the high nibble of register 05 is 0x8, which would be about +18 dB on one ADC channel, but on Space the same register reads 0 dB. The difference is probably in the analog front end rather than the codec itself, though I'm not fully sure of the AK4619 identification yet.
+
+I'm checking whether the AK4619's 7-bit address of 0x10 matches the 0x20 I2C address, which it does with the CAD pin tied low, so I'm marking the identification as medium confidence. I also see that the V5 startup code changes register 0x0A from 0x00 to 0x22, which matches the AK4619's short-delay filter bits, so that looks consistent.
+
+I'm checking the EEPROM header layout on page 0, mapping each byte to the state or settings field it's compared against, starting with the signature bytes and the version byte at 0x1c.
+
+I'm now going through the EEPROM header fields from byte 16 onward, including the tuner reference offset and mute fields, then moving to page 6, where the four aux-EQ presets are stored and copied into RAM.
+
+Next I'm looking at where the header gets saved after a settings change, likely through a deferred save of the globals, and I'll decompile the routines around it to confirm. I also want to check whether the I2C path is hardware LPI2C or bit-banged. After that I'll dump the BLE/MIDI command table directly from flash with Python and look at the CC application handlers.
+
+The codec is a bit-banged I2C part at address 0x20 with 21 registers written once at boot, matching an AKM AK4619VN with no runtime reconfiguration. Next I'll dump the SysEx command table and the BLE-module buffers from the binary.
+
+[L25 ASSISTANT]
+I'm checking the cut table address 0x200061c4, which gets filled in at runtime, so it reads as zero in the CRT. Next I'm decoding factory preset 0 byte by byte, and I'm unsure whether the 0x40 bypass bit means the amp is bypassed.
+
+I'm working out whether the 0x40 bit means the amp is bypassed or enabled, since the earlier notes and the factory preset bytes don't agree. My plan is to check the polarity in the amp process routine and the dispatcher before relying on it, because the V5 passthrough test depends on it.
+
+I'm now going through the preset's chain order bytes and the name field, which I'll pin down exactly in Python. Next is the command table, which has many more handlers than my notes covered, so I'll decompile the unknown IDs in a few batches. I also still need to find where the CC values get applied, since the echo routines might be the place.
+
+Next I'm decompiling the CC application candidates: 0xcc78, 0xa55e, 0xcb80, 0x159c0, 0xd0ba, and 0xc48e. I want to see whether any of them is reached from the block tick at 0x158ac.
+
+The command table has 31 live IDs, more than the earlier report showed. I'm decompiling the MIDI CC path and the per-block tick tasks next.
+
+[L26 ASSISTANT]
+Knob ADC averaging (`0xa55e`) runs inside the per-block tick `0x158ac`, so V5 keeps knobs working by calling that tick. Next, the CC consumers: xrefs on the CC latch tables.
+
+I've confirmed the knob ADC averaging runs inside the audio interrupt tick, and V5 calls into that tick, so the knobs keep working. Header changes also trigger an autosave one second later through a timer, writing to EEPROM page 0, and that stock save path should still run under V5.
+
+Next I'm checking whether the V5 flash bank conflicts with the EEPROM writes; it doesn't, since FlexSPI and I2C are separate, though the 20 ms blocking writes could stall the foreground loop. Then I'll trace the 0xcc78 latch into the three flag and value addresses and run xrefs on each to find their consumers.
+
+[L27 ASSISTANT]
+I'm checking which functions consume the values at 0xef6a and 0xf082, probably within the routines near 0xeeb2 and 0xefa2. I'll decompile those, whatever contains 0xf082, and their callers.
+
+[L28 ASSISTANT]
+CC handling is resolved: `0xefa2` is a generic binding that writes the latched CC value straight into a bound parameter byte. Next I'll find its callers to recover the actual CC map.
+
+I'm looking at 0xefa2, a generic CC binding routine that takes a descriptor holding CC numbers, value pointers, and last-seen USB and BLE values, and writes each CC value straight into the bound parameter byte. Next I want to find out which callers pass it which descriptors, starting with the main-loop tasks 0xdc6c, 0xdecc, 0xe1a8 and 0xe4f0 that 0x7012 invokes.
+
+I'm going to look at what the 0xefa2 callers are and what the 0xeeb2 single-CC routine does, so I'll pull up the callers of both and decompile 0xdc6c to see the CC mapping table.
+
+[L30 ASSISTANT]
+CC bindings come from a 24-byte-record table at RAM `0x20009408`, grouped by module ID. Let me dump it from the C-runtime image to get the actual CC-to-parameter map.
+
+I'm looking at a 24-byte-record CC binding table at RAM 0x20009408, which likely gets built at runtime, so I want to check whether the CRT image already populates that address. I also need to find what calls 0xf216.
+
+I'm going to dump the table from the CRT image and see whether the pointers lead to preset bytes, since that would let me map each CC number to its parameter.
+
+[L31 ASSISTANT]
+I'm wondering whether the CC numbers are user-assignable, starting at zero and set at runtime through SysEx, and where that mapping would be stored, possibly in flash or EEPROM. I'm also sorting out how the 0x10 and 0x01 groups lay out the preset bytes and node parameters.
+
+I'm now checking the remaining parameter groups: the 0x14 settings block, the 0x15 drum block, and the 0x21 and 0x26 EQ addresses. Working out the preset layout, the node parameter bases look like 15, 20, 27, 36, 49, 54, 61, 70, and 75, and these seem to match the earlier indices of 14, 19, 26, and so on, shifted by one.
+
+Now I'm mapping the node byte offsets, from 34 through to the level byte at 84, and noting that byte 0 and bytes 1 to 9 hold the node types. Then I'm trying to match the callback table entries to the Mighty Space chain, and I'm not yet sure which entries are the gate and which are the reverb.
+
+I'm guessing at what the node types map to: noise gate, comp/EFX, amp, IR/cab, EQ, mod, delay, and reverb. The parameter counts per node don't line up cleanly with those guesses yet, and the node 5 handler might be the IR/cab block, but I'm only moderately confident in that.
+
+Next I'm checking the factory preset decode in Python, verifying the name and chain order. After that I'll decompile the command handlers for the less familiar IDs.
+
+The CC numbers start at zero, but the bound targets map the preset parameters to byte ranges, from node 1 at 15–18 through the preset level at 84. I'm decoding a factory preset and the unexplored SysEx handlers next.
+
+[L32 ASSISTANT]
+I'm checking whether the RAM at 0xa944 holds the factory presets, and the address math (0x2000a5c4 + 0x380) lands on 0x2000a944, which fits the CRT .data section. Next I'm working out the byte format: the type byte combines an enable flag at 0x40 with the low 6 bits as the type, and I'm wondering whether a set 0x40 bit means "on" or "bypass".
+
+I'm weighing whether bit 0x40 means "on" or "bypass" by looking at the factory presets: every amp slot has that bit clear, while the input and output nodes always carry it. I'll check the polarity in the amp processing routine before settling on an answer.
+
+I'm checking the bit-0x40 polarity by looking at the factory presets: amp and reverb slots always have it clear, so I'm leaning toward it meaning bypass, and I'll verify that against the amp routine.
+
+I'm tallying the factory preset bytes by index, mapping out the 16-byte rows to see which nodes carry the 0x40 bit.
+
+Now I'm reading off the byte layout for the rest of the preset: the row offsets around 64 to 95, checking where the route bytes and the 0x32 values fall.
+
+Now I'm going through the handler addresses one by one, starting with the ones at 0x144e9 and 0x14471, then the rest of the list.
+
+Next I'm checking a final batch of handler addresses, including 0x14905, 0x148d9, and the 0x14c51 through 0x14d71 range, plus 0x10fc1 and 0x1101b, as Thumb entries. I'm splitting the 26 addresses into two batches of 13 so the decompilation output stays manageable.
+
+Factory presets confirm the layout (bypass flag in the type byte, level at 84, route at 88, chain order 89–99, name at 100); I'm decompiling the SysEx handlers in two batches next.
+
+[L34 ASSISTANT]
+I'm noting that the address 0x144e8 resolved to a containing function since Ghidra has no function starting there, which is fine. Next I'm logging two write routines: one at 0x14470 that writes preset bytes at offsets 0x55 to 0x57 and replies to command 3, sub 2, and one at 0x14862 that writes an IR directory entry with a slot index and a 0x24-byte name, then calls 0x789a.
+
+I'm going through the rest of the routines now: one reads the IR data chunk at slot and offset, another writes an IR data chunk and then saves the IR, and a few more handle the state block, the system settings, the globals, and the IR delete path. After that I'm checking the looper and drum states, then moving on to the next batch of addresses.
+
+I'm trying 0x14d70 next, and 0x148a6 failed on a retry, so I'm skipping it since it probably isn't a function start.
+
+[L36 ASSISTANT]
+Several handlers aren't function starts in Ghidra; their addresses get merged into 0x139ac. I'm working out what the unnamed ones are: 0x19B looks like the drum write, 0x1bA the aux EQ read, and 0x6f A/B are still open. Decompiling 0x14c8c suggests 0x1b B is the aux EQ write, since it stores the preset slot into the aux EQ table.
+
+I'm now settling the EQ layout: the 14-byte global and aux blocks sit contiguously in memory, and the global block appears to be always enabled, with its bytes mapped onto the input gain, filter cuts, eight bands and output gain. I still need to pin down what the remaining bytes do in the aux block.
+
+I'm reading the factory default for the global EQ as a set of bytes: input gain 50, low cut 73, bands at 75, 64, 50, 67, 36, 50, 50 and 34, high cut 81, and output gain 50. That makes it a deliberately non-flat voicing, which looks like speaker compensation applied only to the speaker output.
+
+Next I'll read the full factory default bytes from flash to check all four global EQ presets, searching for the byte pattern 32494b40 in the binary. The bands look like they sit at 0 dB around 50, with values above that boosting and values below cutting.
+
+Next I'm going through the remaining 0x70 A/B factory test handling, the sub-2 test-mode toggle, and the 0x14A/B system block. Then I'll check the router predicates at 0x10ec8 and 0x142aa, which I haven't identified yet.
+
+I'm decompiling the router predicates at 0x10ec8 and 0x142aa, plus the 0x1502c variant and 0x19334, and checking the bypass and amp polarity at 0x16ba and 0xda00. I'll also look at the 0x7488 and 0x74aa save handlers in the same batch.
+
+I've decoded the SysEx handlers for the system, globals, looper, drums, both EQ preset banks, factory-test and system actions. Next I'll look at the uncharacterised router families and check bypass polarity in the dispatcher.
+
+[L37 ASSISTANT]
+I'm realizing the firmware-update flag region gets erased first, so I need to treat this command as dangerous and keep it out of any output. I'm also checking whether the 0x10ec8 comparison on the empty parameter is related to the identity reply.
+
+Now I'm checking the remaining part of the reverse-engineering notes: the 0x142aa handler matches an F0 4E 55 "NU" header from the BLE module, and a status message there seems to mark the module as present and handshaken. I'm also noting that the version response at 0x150e6 is now inline in the router, which conflicts with the earlier 0x1502c location.
+
+Now I'm checking whether 0x1502c is a real function start, since Ghidra resolved it to 0x151ac. The version reply is inline in the router, so I'll skip hooking it and move on to the 0xda00 dispatcher, which loops over 11 nodes calling the fade routine before and after each callback.
+
+I'm going to check the handler at 0xd9c4, and I'll also confirm the dangerous 0x19304 and 0x19354 calls. After that I'll search for the global EQ default string.
+
+Both earlier assumptions were wrong: the F0 43 58 40 command erases firmware-update sectors, so it's a bootloader entry rather than a harmless query, and the BLE module on LPUART1 is confirmed as "MIGHTY SPACE". Next I'm checking bypass polarity and the DFU path.
+
+[L38 ASSISTANT]
+I'm checking the stock amp's preset bypass bit, which confirms the V5 polarity, and noting its pre-gain, post-gain, crossfade, and mono-to-stereo handling. I'm working out how the V5 NAM replaces that chain.
+
+I'm checking whether the V5 model gets the same ×0.2 pre-gain and post-gain as the stock chain, since NAM models expect unity input. Next I want to find where the post-gain value is set, probably by the function at 0x542e, so I'll look at that and a related one, and I'm also noting the route manager's crossfade ramp for reordering.
+
+The tuner mute path looks like the likely tuner mode, and the V5 build seems to skip it entirely, so the stock tuner display wouldn't work there. What I still need is whatever writes 0x2001991d, so I'm going to look at the cross-references to the 0x20019910 struct base.
+
+The stock amp bypass is confirmed as `preset[3] & 0x40`, matching V5, and the amp also scales input and applies a post-gain. Next I'll check what writes the tuner flag and how the post-gain is computed.
+
+[L39 ASSISTANT]
+I've confirmed the tuner mapping: the routine at 0x16cac compares the detected frequency against the note table at 0x24bb4 to get the cents offset. The tuner block at 0x200068a0 holds the mode, reference pitch, deflection, note, string number, validity, and mute fields, and I'm now checking how the reference value scales the cents adjustment.
+
+I'm checking whether bit 0x2001991d marks the tuner as active, and looking at where the 0xd1d4 area writes to the 0x20019910 base. I'll decompile the function containing 0xd1d4, then decide who writes 0x2000391c (the amp post gain) by checking its xrefs.
+
+The stock tuner is fully mapped: period detection at 0x169a0 feeds note and cents into the 0x200068a0 block, with a mute option at +7. I'm next looking up what toggles the tuner flag around 0xd1d4 and which code writes the amp post-gain.
+
+[L40 ASSISTANT]
+I'm checking the LED blink pattern at 0x20019910, which is the only thing that uses that base. The writer for 0x2001991d doesn't show up statically, so it's probably reached through a base pointer offset. I'll mark the tuner flag writer as medium confidence and unknown, possibly a SysEx handler. The value at 0x2000391c is only read in the amp code, so it looks like a constant from the CRT. Next I'll read that value from the CRT, along with the 0x20003900 table.
+
+I'm reading the CRT at 0x2000391c and pulling the global EQ default bytes from the flash string address, then searching for that byte pattern.
+
+[L41 ASSISTANT]
+I'm looking at the global EQ factory preset 0, which seems to be the voiced speaker EQ, and working out which engine parameter maps to which gain value.
+
+I'm now checking the stock EQ band and gain mapping against the settings offsets, and noting that V5 skips the speaker-path voicing EQ, which is likely the main tonal difference.
+
+Stock global EQ preset 0 applies a non-flat speaker voicing that V5 skips, so I'm checking V5's USB-audio code and the builder's hook list for every V5 site next.
+
+[L42 ASSISTANT]
+I'm confirming the hook at 0xa114 sits inside the codec init loop at 0xa0e8. V5 writes 0xff into two readback registers, 0x0a and 0x14, but the later readback loop at 0x9f3e overwrites those bytes anyway, so this write doesn't matter.
+
+I'm checking the readback mismatch logic: V5 changes register 0x0A to 0x22, and since the comparison reads from the same table, the values match, so there's no false fault. I'm also noting the factory test flag that gets set when mismatches exceed five. Next I'm looking at the V5 replacement of the main IRQ handler and which stock calls it keeps, including the timers and USB calls, and what it drops, like the aux gain stage and aux EQ.
+
+I'm going through the stock-versus-V5 differences now. The aux/Bluetooth path is the big one: V5 drops the aux gain stage and its EQ, so aux audio never reaches the output and that looks like a high-severity gap. Smaller items are the input gate on the guitar jack and a 21 Hz high-pass filter that V5 also leaves out.
+
+I'm now going through the USB audio modes, which depend on a state byte. In the normal mode the dry guitar signal gets recorded over USB, and in the reamp mode the guitar is replaced by USB playback, so the recording is wet. In the middle mode the recording is wet and the playback is mixed into the output with a crossfade balance.
+
+I'm checking the USB modes against V5's behavior: the stock code's mix balance between guitar and USB playback depends on state+0x12, and V5 ignores that, so the crossfade isn't reproduced. Mode 0 (dry DI record) and mode 2 (reamp) aren't covered by V5 either.
+
+I'm noting the stock code's drum machine and looper (the routines at 0x13da0, 0x140ee, and 0x13f48) aren't called by V5, so those would be silent, even though the stock UI and footswitches would still try to run them.
+
+I'm going through the remaining gaps in V5 against stock: the global/speaker EQ at 0x1692e is skipped, and the tuner path at 0x169a0 is dropped, so the stock tuner display may go dead even though V5 has its own tuner over SysEx. I'm also noting that the factory-reset silence (settings+0x26) isn't honored, and that the output meters at 0x398a, which feed b2cc/b2d4, are the next thing to check.
+
+I'm comparing V5's preset-change handling against stock, the part that comes after the soft limiter and output scaling, and I'm noting that stock also has a CPU-load meter V5 doesn't have. Next I'll move on to the preset b path.
+
+I'm checking how V5 handles preset selection. When the hybrid and responsive-controls flags are set, its preset_select hook returns early without copying the stock preset into the live settings, and instead requests a bank slot. So button preset changes after boot won't load the stock EEPROM presets, and I'm working out whether the V5 bank is meant to cover that.
+
+I still need to know whether the V5 bank restores the full 128-byte preset, so I'm reading preset_runtime.cpp and preset_bank.cpp to check.
+
+V5's codec hook (`0xa114`) is verified to keep the readback check consistent. I'm now checking whether its preset-select hook, which skips the stock EEPROM preset copy, is safe by reading V5's preset runtime.
+
+[L43 TURN_ENDED error: You've reached your monthly usage limit Request higher limits to continue using Cursor]

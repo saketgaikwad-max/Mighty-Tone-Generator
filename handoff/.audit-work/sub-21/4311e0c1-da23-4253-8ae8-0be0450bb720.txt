@@ -1,0 +1,790 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: 4311e0c1-da23-4253-8ae8-0be0450bb720.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/4311e0c1-da23-4253-8ae8-0be0450bb720.jsonl
+
+[L1 USER]
+<timestamp>Sunday, Nov 29, 2026, 4:28 PM (UTC+5:30)</timestamp>
+<user_query>
+You are building the Space Tones Flutter app for the NUX Mighty Space guitar amp. Workspace: /Users/saket.gaikwad/Guitar/mighty-tone/app
+
+READ THESE FILES FIRST before making any changes:
+1. /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md
+2. /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart
+3. /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart
+4. /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/connection_state.dart
+5. /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/app_shell.dart
+6. /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/preset_bytes.dart
+7. /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/ble_midi_service.dart
+8. /Users/saket.gaikwad/Guitar/mighty-tone/app/pubspec.yaml
+
+## Goal
+Implement Option 3 (offline-first) UX with auto BLE connect flow. The app must be fully usable without amp connection. When amp is detected, show a styled connection progress flow.
+
+## Exact requirements
+
+### 1. Disconnected state indicator
+- A subtle status pill at the very top of the AMP screen (below the app title bar) showing either:
+  - 🔵 "Scanning for amp..." (animated pulse) when scanning
+  - 🟡 "Connecting..." when connecting
+  - 🟢 "NUX Mighty Space" when connected
+  - ⚪ "Amp not found — tap to scan" when scan found nothing
+- Use the app's dark theme colors (dark grey background, teal/green accent for connected, amber for connecting)
+- This pill should be non-intrusive — 32px tall, pill-shaped, centered
+
+### 2. Preset footswitch strip
+- 7 tappable preset buttons at the bottom of the AMP screen
+- Mock preset names: ['Twin Reverb 73', 'Dumble SSS', 'Dumble ODS', 'Marshall JTM45', 'Hotone OMNI AC', 'HB CLP5 Parlor', 'Vox AC30']
+- Highlight active preset with teal accent
+- Tapping changes active preset (local state only when disconnected)
+- Numbers 1-7 shown above each button
+- Compact design — fits in ~80px height
+
+### 3. AMP screen chain strip
+- Show the signal chain as horizontal scrollable blocks
+- Mock chain blocks for the active preset:
+  - GATE (bypassed)
+  - COMP (bypassed)
+  - EFX (bypassed)
+  - NAM (active, show capture name e.g. 'Twin Reverb 73')
+  - EQ (active for electric presets, show '10-band')
+  - MOD (bypassed)
+  - DLY (bypassed)
+  - RVB (bypassed for electric, 'Room' for acoustic slots 5-6)
+  - CAB (show IR name)
+- Active blocks: teal accent border, full opacity
+- Bypassed blocks: grey, 50% opacity
+- Tapping a block shows a bottom sheet with its parameters (mock sliders for now, using the app's BossFader widget if it exists)
+- The NAM block should show: Gain, Bass, Mid, Treble, Mix, Out faders
+
+### 4. BLE auto-scan
+- On app launch, automatically start scanning for BLE devices with name prefix 'NGA30W' OR service UUID for the NUX MIDI service
+- Use the reactive_ble_mobile package (already in pubspec)
+- When a device is found, automatically initiate connection (no user confirmation needed)
+- If no device found within 10 seconds, show 'Amp not found — tap to scan' pill
+- Tapping the pill restarts the scan
+
+### 5. Connection progress overlay
+- When connecting, show a full-screen overlay (not a modal — full background blur with centered card)
+- Dark blurred background
+- Centered card with:
+  - NUX amp icon (use a guitar amp emoji or simple SVG rectangle)
+  - 'Connecting to NUX Mighty Space'
+  - A linear progress bar in teal, animated
+  - Step text below bar showing current step:
+    1. 'Discovering amp...' 
+    2. 'Establishing BLE link...'
+    3. 'Reading amp state...'
+    4. 'Loading presets...'
+    5. 'Ready!'
+- Each step takes 400ms (simulated for now — real NP handshake is next session)
+- After step 5, overlay dismisses and app shows connected state with mock data
+- The progress bar uses the same dark theme as the rest of the app
+
+### 6. iOS Bluetooth permission
+- Check /Users/saket.gaikwad/Guitar/mighty-tone/app/ios/Runner/Info.plist for NSBluetoothAlwaysUsageDescription
+- If missing, add it with value: 'Space Tones needs Bluetooth to connect to your NUX Mighty Space amp.'
+- Also add NSBluetoothPeripheralUsageDescription if missing
+
+## Architecture notes
+- Keep offline operations working without connection: preset switching, parameter editing, library browsing
+- Only 'Send to Amp' and 'Save to Amp' actions should require connection (show a snackbar: 'Connect amp to send changes')
+- Use Riverpod (or whatever state management is in the app) for connection state
+- Do NOT break existing passing tests (206 tests pass — run flutter test to verify at the end)
+- Do NOT send any CC 29, 30, 83, or forbidden SysEx — the BLE connection in this task is scan+connect only, no data writes yet
+
+## After implementing
+1. Run `flutter analyze` and fix any errors (warnings OK)
+2. Run `flutter test test/models/ test/protocol/` and confirm 206 tests still pass
+3. Report: which files were created/modified, what the user will see when they open the app, any issues encountered
+
+FLUTTER PATH: /opt/homebrew/share/flutter/bin/flutter
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all the required files to understand the current state of the codebase before making any changes.
+
+[L3 ASSISTANT]
+Let me read the remaining files to get a complete picture of the codebase.
+
+[L4 ASSISTANT]
+Let me read the remaining required files.
+
+[L5 ASSISTANT]
+Good, now let me explore the existing widgets and theme to understand what's available to reuse:
+
+Now I have a good understanding of the codebase. Let me also check some more files to understand the existing widgets and structure before implementing.
+
+[L7 ASSISTANT]
+Now I have a thorough understanding of the codebase. Let me also look at some related files to understand the chain strip and effect editor.
+
+[L8 ASSISTANT]
+I now have a thorough understanding of the codebase. Let me check some more files to understand the existing structure.
+
+[L9 ASSISTANT]
+Now I have a thorough understanding of the codebase. Let me check one more file - the `main.dart` to understand how the app is started.
+
+[L11 ASSISTANT]
+Now I have a thorough understanding of the codebase. Let me check the router to understand how app routing works.
+
+[L12 ASSISTANT]
+Let me check the existing chain block card widget and read a few more important files:
+
+Now I have all the information I need to implement the required features. Let me plan what I need to do:
+
+1. **Status pill indicator** at top of AMP screen - shows BLE connection status
+2. **Preset footswitch strip** at bottom of AMP screen - 7 tappable preset buttons
+3. **AMP screen chain strip** - mock horizontal scrollable signal chain blocks
+4. **BLE auto-scan** - on app launch, scan for BLE devices, auto-connect
+5. **Connection progress overlay** - full-screen overlay when connecting
+6. **iOS Bluetooth permission** - already in Info.plist (checked)
+7. I'm checking the existing `ConnectionNotifier` class to see what's already implemented for scanning and connecting. The current BLE name filters cover 'MIGHTY SPACE' and 'NGA-30W', but I need to confirm whether 'NGA30W' should be added to that filter list since the user referenced that device name.
+
+The service UUID filtering handles this at the hardware level anyway, so the existing filter should work fine.
+
+Now I'm outlining the implementation plan: I need to create new widgets for a connection status pill, a preset footswitch strip, a mock chain strip, and a connection progress overlay, then wire them into the amp screen, update the connection state logic to auto-scan on startup with connection steps, and trigger that scan from main.dart. I've confirmed iOS already has the required Bluetooth permission entries in Info.plist, so I can move on to designing the status pill widget that watches the connection state.
+
+For the pill I'm defining four visual states (scanning, connecting, connected, disconnected) with distinct colors and a pulsing animation, styled as a compact centered pill. Then I'm sketching out the preset footswitch strip with seven mock preset names, numbered buttons, a teal highlight for the active preset, and tap handling that updates the active bank slot through the amp provider. I'm now reconsidering the existing zig-zag ChainStrip layout since the requirement calls for horizontal scrollable blocks instead, so I'm planning a new MockChainStrip widget to replace it on the amp screen.
+
+I want to build a horizontal scrollable chain strip showing mock blocks for GATE, COMP, EFX, NAM, EQ, MOD, DLY, RVB, and CAB, each flagged active or bypassed depending on the preset type, with NAM showing the capture name and CAB showing the IR name. I'm weighing whether to swap out the existing signal chain module in the amp screen or add this as a separate new widget, and leaning toward creating a fresh horizontal chain strip component to hold this mock data.
+
+Separately, the preset footswitch strip needs 7 tappable buttons at the bottom of the AMP screen with mock names like 'Twin Reverb 73', 'Dumble SSS', and others, numbered 1-7, highlighting the active preset in teal, and fitting a compact ~80px height -- this seems distinct enough from the existing bank strip module's numbered pills that I should treat it as its own component rather than just reusing what's there.
+
+For the chain strip, I'll replace the existing zig-zag signal chain module with a horizontally scrollable version instead. I'm also noting the connection overlay spec: a full-screen blurred background with a centered card showing an amp icon, connection text, an animated teal progress bar, and sequential step labels (discovering, establishing BLE link, reading state, loading presets, ready), each simulated at 400ms per step since the real handshake comes later.
+
+For BLE auto-scan on launch, I need to trigger the existing service-UUID-filtered scan automatically — likely by hooking into the `ConnectionNotifier` so it starts scanning as soon as it's created, rather than waiting for a manual trigger, while making sure not to double-scan if one's already running.
+
+Actually, maybe the simplest fix is to have the `ConnectionNotifier` itself trigger scanning as soon as it's instantiated, satisfying the "auto-start on launch" requirement without touching the widget tree.
+
+Actually, I'll leave AppShell alone and instead adjust the scan timeout to match the 10-second requirement from the spec, then find a cleaner hook for triggering the scan on launch—likely through an init method on the connection notifier itself rather than wiring it through the widget tree.
+
+I could trigger the scan from main.dart right after the provider container is built, but the existing setup uses `ProviderScope` rather than `UncontrolledProviderScope`, so I need a different approach that fits that pattern instead.
+
+Actually, the cleanest fix without touching main.dart much might be adding an init hook inside ConnectionNotifier itself, triggering a scan via a microtask right when the provider gets constructed.
+
+Since connectionProvider is a lazily-created StateNotifierProvider, the moment AmpScreen reads it on startup, the notifier initializes and kicks off scanning automatically—no changes needed elsewhere. Now I need to double check the scan timeout, since the requirement calls for 10 seconds but the existing implementation uses 15.
+
+I'll adjust that timeout to 10 seconds, but then there's the question of what happens when the scan completes without finding a device. The current `onDone` just sets status to disconnected, so I need a way to distinguish "never tried" from "scanned and found nothing"—maybe by adding a new enum value or reusing `error` with a specific message, keeping in mind the status pill needs to show "Amp not found — tap to scan" for that case.
+
+Adding a `scanTimeout` variant to the enum seems cleanest, so I'd update the related status getters accordingly. Checking whether this might break existing tests, I look at what's covered in the test directory and see they focus on models and protocol, not connection state, so introducing the new enum value should be safe.
+
+Now I'm laying out the full implementation plan: modifying the connection state file to add the new status, auto-scan behavior, and a shorter timeout, then building a connection status pill widget with animated pulsing, a full-screen progress overlay cycling through steps, and a scrollable mock chain strip showing active/bypassed blocks based on the current preset.
+
+I'm sketching the remaining pieces too -- a footswitch strip with seven tappable preset buttons and highlighting for the active one, then wiring everything together into the main amp screen by adding the pill, chain strip, and footswitch strip, wrapped in a stack so the progress overlay can appear on top during connection. The iOS permissions already cover Bluetooth, so no plist changes are needed there.
+
+I'm digging into the specifics of the connection state changes now: adding the new enum value, triggering a scan automatically on startup, shortening the scan timeout to ten seconds, transitioning to the timeout state when no device is found, and adding a restart method the pill can call when tapped.
+
+Rather than rewriting scan logic from scratch, I realize I should build on the existing scan notifier, since it already manages the scan lifecycle -- I just need to track whether a device was found so I can distinguish a real disconnect from a timeout, and then add logic to auto-connect to any device that's discovered instead of waiting for user confirmation. I also want to double-check the device name filtering to make sure it matches the expected prefixes.
+
+So any device advertising that BLE MIDI service will show up regardless of exact name match. For auto-connect, I should add logic so the connection notifier automatically connects to the first discovered device during scanning, then walk through the progress overlay states: discovering the amp, establishing the BLE link, reading amp state, loading presets, and finally showing ready.
+
+Actually the overlay should really only appear during the connecting phase, not scanning, and it simulates five steps at 400ms each totaling 2000ms before marking the connection as complete. Since the real BLE connect call takes its own variable time, I'll run the simulated animation and the actual connection in parallel, treating the animation as a visual placeholder until the real handshake work comes in a future session.
+
+So the overlay itself should own the step progression independently of the actual BLE connection state — it's a self-contained animated StatefulWidget that advances through 5 steps of 400ms each purely for show, since real handshake logic comes later, while separately watching for connected/error status to decide when to dismiss.
+
+Actually, maybe simpler: let the overlay run its own timer and once done, force the connection status to "connected" with mock data, regardless of real BLE state — matching the "simulated for now" requirement. But that creates a mismatch if the real BLE connection actually fails while the timer still reports success, so I need to think about handling that edge case, like dismissing early with an error if the real connection fails mid-timer.
+
+I should also plan the ConnectionNotifier to auto-scan on construction, use a 10-second timeout, auto-connect to the first found device, and set a scanTimeout status otherwise. The overlay itself becomes a stateful widget triggered by the connecting status, stepping through 5 stages at 400ms each before calling onConnected with mock firmware data and fading out.
+
+For layout, I need to place the connection pill below the app bar but above the scrollable content, the preset footswitch strip at the bottom of the AMP screen inside the Column, and figure out where the horizontal chain strip goes based on the requirements.
+
+Re-reading the requirement, the signal chain needs to be shown as horizontal scrollable blocks for the active preset, which suggests replacing the existing zig-zag `_SignalChainModule` with a new `_HorizontalChainModule` using mock blocks tied to slots 5-6 (acoustic preset with Room reverb). I'm ready to start writing this out now.
+
+I also want to double-check I won't break the 206 existing passing tests, which live in the model and protocol test folders and cover `PresetBytes`, BLE MIDI codec, and transport — these shouldn't be affected by UI widget changes or additions to `ConnectionStatus`. Since the test run command only targets `test/models/` and `test/protocol/`, not state tests, I should be safe here.
+
+Now I'm planning the concrete changes: adding a `scanTimeout` enum value, auto-scan on startup, shortening the scan timeout from 15s to 10s, and auto-connect once a device is found in `connection_state.dart`, plus creating two new widget files (`connection_pill.dart` and `connection_progress_overlay.dart`) and wiring them into `amp_screen.dart` along with a horizontal chain strip and preset strip.
+
+I'm starting on `connection_pill.dart`, building a Riverpod-connected widget that renders a pill-shaped status indicator reflecting scanning, connecting, connected, and not-found states, each with distinct icons and colors, built on top of a stateful inner content widget.
+
+Now I'm adding a pulsing animation controller for the scanning state and starting to build the container layout for the pill itself.
+
+Defining pill status mappings...
+
+I realize I need to make the pill tappable when in scanTimeout state, so I'm wrapping it in a ConsumerWidget that watches connection state and triggers a rescan on tap. Now I'm moving on to the connection progress overlay, a full-screen component shown during the connecting state.
+
+This overlay cycles through five steps automatically at 400ms intervals, then calls `onConnected` once finished, and can be dismissed if an error occurs. I'm setting up a stateful widget with a timer tracking the current step and labels like "Discovering amp...", "Establishing BLE link...", "Reading amp state...", "Loading presets...", and "Ready!".
+
+Still writing widget logic...
+
+I'm computing progress from the step count, then wrapping the card in a transparent Material with a BackdropFilter for the blur effect, using dart:ui's ImageFilter with a dark semi-transparent overlay. I need to place this overlay in a Stack at the root level so it blurs the full background rather than acting as a modal.
+
+I'm wrapping the AmpScreen's existing Column inside a Stack, conditionally showing the connection progress overlay when the connection status is connecting. Now I'm turning to the mock chain strip — a horizontal scrollable row of preset blocks like GATE, COMP, EFX, NAM, EQ, MOD, DLY, RVB, and CAB.
+
+I'm working out which blocks are active versus bypassed per preset: active ones get a teal accent border at full opacity, bypassed ones show grey at half opacity, and tapping any block opens a bottom sheet with mock sliders. I'm now puzzling over which preset slots count as acoustic versus electric, since the reverb block's behavior (bypassed vs. 'Room') depends on that distinction, and slot 6 (Vox AC30) seems to contradict the acoustic grouping for slots 5-6.
+
+Looking at the preset list, I'm mapping out indices: Twin Reverb 73, Dumble SSS, Dumble ODS, and Marshall JTM45 are electric, while Hotone OMNI AC and HB CLP5 Parlor (indices 4 and 5) are the acoustic pair that should get 'Room' reverb active, with Vox AC30 at index 6 being electric again. I'm also deciding that EQ shows '10-band' active for electric presets, the NAM block displays the capture name like 'Twin Reverb 73', and the CAB block should show an IR name.
+
+I'll hardcode mock chain data rather than wiring up real AmpState, using activeBankSlot to pick which preset's mock chain to display. I'm planning a small block model with label, sublabel, active/enabled flags, and accent color, displayed in a horizontal scrollable row, with a bottom sheet that shows fader controls for the NAM block (Gain, Bass, Mid, Treble, Out) or a simple bypassed message for other blocks.
+
+Restructuring the amp screen: keeping the app bar, adding a connection pill, replacing the zig-zag signal chain with the new horizontal chain module, and adding a preset footswitch strip at the bottom plus a connection progress overlay. I'm debating whether to keep the existing bank strip since it has a useful "match levels" button -- I'll keep both for now, just relocating the bank strip.
+
+Now I'm looking at how the connection notifier handles auto-scanning, starting with its constructor setup for the BLE adapter and transport layer.
+
+I need to add logic that triggers scanning automatically once the notifier is created, wrapping the scan call in a microtask so it doesn't fire before construction completes.
+
+For auto-connect, I'm modifying `startScan()` so that when the first device is found, it cancels the scan subscription and immediately calls `connect()` with that device's id and name. Since `connect()` is async, I need to handle the call from within the synchronous listener callback carefully.
+
+I'm adding a guard so it only auto-connects if not already connecting or connected, then handling the scan timeout case by setting the state to scanTimeout when scanning finishes without finding a device.
+
+Then I consider whether `stopScan()` needs updating for the new scanTimeout status, but realize it already only acts when scanning, so scanTimeout doesn't require special handling there, and `startScan()` should still work fine for restarting via the pill tap. Now I'm checking how `scanTimeout` should factor into the `isB...` connection state helper.
+
+Since the tests only reference `preset_bytes` and `ble_transport`, not `connection_state`, I can safely add `scanTimeout` without worrying about breaking them, keeping it as a distinct state from `disconnected` rather than merging into `isDisconnected`.
+
+Now I want to think through how the connection overlay integrates with `ConnectionNotifier`.
+
+The overlay should trigger when status becomes `connecting`, run through five 400ms animation steps, then call `onConnected()` with mock firmware/battery data once complete, canceling the timer if status flips to `error` mid-animation. But I realize the real BLE connection is happening concurrently via `_transport.connect()`, and `ConnectionNotifier.connect()` already calls `onConnected()` itself -- so I need to reconcile the overlay's mock completion with the actual connection flow to avoid duplicate or conflicting state updates.
+
+This handles the error case gracefully without forcing a connected state. Looking back at the actual `connect()` method, it sets status to connecting, awaits the real transport connection, then on success sets status to connected with `isNamFirmware: true`, and on failure catches the error.
+
+So there's a timing concern: the overlay's own timer calls `onConnected()` with mock data after a fixed delay, but the real `connect()` call might already have set status to connected by then. That should still be harmless since it just overwrites fields with mock values like battery and firmware version. I think the cleanest approach is to only trigger the mock `onConnected()` callback if status is still connecting when the overlay's steps finish, and let the overlay dismiss itself once status changes away from connecting.
+
+Without a fade-out, removing the overlay the instant status flips to connected feels abrupt, so I'm considering a brief delay or AnimatedSwitcher, but I'll keep it simple: show the overlay only while connecting, then flip status to connected once all five steps finish so the overlay disappears naturally.
+
+Now I'm turning to the preset footswitch strip — seven compact tappable buttons numbered 1-7 with mock preset names, designed to fit within an 80px height using the BossColors palette.
+
+Each button needs to be around 56px tall plus an 18px number above it, with equal flexible width across the screen. Since the mock names like "Twin Reverb 73" and "Dumble SSS" are too long, I'll truncate them and show a short label below each button, with active buttons getting a teal fill and glow while inactive ones stay dark with subtle borders — numbers dimmed above, truncated names dimmed below.
+
+Settling on a compact 68px button layout with number label above, teal border for active state, and truncated name below. Now I'm moving to the horizontal chain strip mock data, planning to show each of the 9 pedal blocks like GATE and COMP in a bypassed grey state by default.
+
+For the tap-to-expand bottom sheet, I'm sketching out fader widgets for the NAM block versus simpler bypass messaging for other blocks, using BossModule as the container. Before writing the actual code, I'm weighing whether to keep the existing zig-zag signal chain module alongside a new horizontal version or replace it outright.
+
+The spec calling for a horizontal scrollable chain confirms I should replace the zig-zag display for the AMP screen rather than keep both. I'll organize the work into a few standalone files for the connection pill and progress overlay, while adding new private classes directly in amp_screen.dart for the horizontal chain strip and preset strip to keep the change contained. I've confirmed the iOS Info.plist already has both required keys, so now I'm moving on to the minimal edits needed in connection_state.dart.
+
+For connection_state.dart, I'm adding a scanTimeout state to the enum, shortening the scan timeout to 10 seconds, and making scanning auto-start on construction with auto-connect to the first device found, setting scanTimeout if nothing is found by the deadline. Then I need to create connection_pill.dart and connection_progress_overlay.dart as new files, and extend amp_screen.dart with the pill, overlay, horizontal chain, and preset strip -- being careful to only use BossColors, avoid importing anything that could break tests, and confirm dart:async is already imported for unawaited(). I also want to double check the Flutter test setup works correctly with the installed binary before running anything.
+
+I'm noting that ConnectionProgressOverlay needs dart:ui for the backdrop blur filter, and that this blur widget needs to sit inside a Stack above other content so it blurs what's behind it. Now I'm structuring amp_screen.dart's build method, wrapping everything in a Stack with the connection state watched and an isConnecting flag derived from it.
+
+Building AmpScreen layout...
+
+One thing I need to resolve is how onConnected() gets called once the overlay's steps finish, since that callback already has existing logic I need to check against.
+
+I'm realizing there's a timing issue: the real BLE connect() might set status to connected before the overlay's simulated steps finish, which would unmount the overlay widget mid-animation while its timer is still running. I need to check how dispose() handles that case to avoid a stray timer callback after unmount.
+
+Still writing timer logic...
+
+If connection succeeds fast, the overlay gets removed and the timer cancels in dispose before firing; if it's slow, the timer fires and forces the mock connection with placeholder firmware and battery data.
+
+Now I want to verify what happens when there's no Bluetooth hardware or it's turned off, so I'm checking how the scan adapter handles that failure case.
+
+The scan filters devices by matching name prefixes and propagates errors through the stream, so I'm checking how `ConnectionNotifier`'s `onError` handler reacts to a failed scan.
+
+For the auto-connect flow, I want to skip populating `discoveredDevicesProvider` entirely and instead stop scanning the moment a matching device appears, then connect immediately without requiring user confirmation. Rewriting the scan listener to support that auto-connect behavior...
+
+I'm noticing `stopScan()` only resets state when status is `scanning`, which could be a problem if it's invoked during the transition to `connecting` in the auto-connect flow—it might not properly clean up or could interfere with the connection attempt.
+
+I decide to add `scanTimeout` as a valid state for `stopScan()` to clear, since `stopScan()` is really only user-triggered now, not part of the auto-connect sequence. Then I turn to whether `isBusy` and `isDisconnected` should account for `scanTimeout`—deciding `isBusy` stays as-is since a completed scan isn't busy, and considering how this affects the connection pill UI logic.
+
+I check where `isDisconnected` is actually referenced across the connection notifier and amp state files, but can't find it used beyond its definition, so I decide to leave it untouched and simply add `scanTimeout` to the enum without altering existing getters.
+
+Now I'm shifting to another piece: the mock chain strip bottom sheet, which needs to show BossFader controls when a NAM block is tapped.
+
+I notice `EffectEditor` already renders NAM controls with BossFader widgets tied to the real `AmpState`, but the chain strip operates on mock data instead. The task calls for a simpler mock bottom sheet showing Gain, Bass, Mid, Treble, Mix, and Out faders for the NAM block, so I need to decide whether to reuse `EffectEditor`'s approach or build a lightweight mock version since the chain strip isn't wired to the real state.
+
+The simplest path is a standalone bottom sheet with local state for each fader, unconnected to any provider for now, which satisfies the "mock sliders" requirement. I'll show BossFader widgets for the NAM parameters with local defaults, and for other blocks just display a basic bypass message.
+
+Confirmed: NAM shows the specific fader list, other blocks stay simpler. Now I'll start writing the actual files—a connection pill, a connection progress overlay, updates to the connection state, and the amp screen with the chain strip and preset strip built in as private widgets.
+
+For connection_state.dart, I need to update the scan logic to use a 10-second timeout, auto-connect to the first found device, add a scanTimeout status, trigger scanning automatically from the constructor, and make stopScan handle the timeout case properly.
+
+For amp_screen.dart, I'm wiring in the new pill and overlay widgets, wrapping the screen in a Stack, swapping the old signal chain module for the horizontal version, adding the preset footswitch strip at the bottom, and removing the old bank strip module since it's now redundant.
+
+The bank strip's "MATCH LEVELS" button needs a new home though — since I'm removing the duplicate numbered buttons, I'll just drop that feature for now since it was only a stub anyway, keeping the preset strip as the sole bottom fixture outside the scrollable area.
+
+Now I'm sketching the horizontal signal chain module — a titled row of scrollable block cards showing label and sub-label per block, colored by block type, with active blocks getting a teal border and full opacity while bypassed ones get grey and half opacity. For the mock preset data I'm defining a list of preset names covering electric and acoustic amp models.
+
+Writing mock chain generator...
+
+I'm checking whether EQ should be bypassed for acoustic presets while staying active for electric ones, and reconsidering whether the CAB block should always be active regardless of preset type since it just displays the IR name.
+
+Since this is mock data, I'll go with electric presets showing EQ active, RVB bypassed, CAB active, and acoustic presets showing EQ bypassed, RVB active with 'Room', CAB bypassed since the acoustic NAM model likely already includes cab simulation. Now I'm moving to writing the actual code, making sure to avoid `const` on non-const constructors, use proper imports, and apply `BossColors` consistently, starting with the simpler files first and noting that `connection_pill.dart` just needs a plain `StatefulWidget` rather than a `ConsumerStatefulWidget`.
+
+For the connection pill, I want the pulse animation handled separately from the state-reading logic, so I'm splitting it into a `ConnectionPill` that's a `ConsumerWidget` reading connection state, with a nested `StatefulWidget` managing the animation -- cleaner than mixing `ConsumerStatefulWidget` complexity, even though that pattern exists elsewhere in the codebase like `_PatchHeaderModule`. Since the pill also needs to be tappable to restart scanning when in `scanTimeout` state, which requires calling the connection notifier's `startScan` method, I'm going with the `ConsumerWidget` wrapping a gesture detector approach so the tap logic and animation state stay cleanly separated.
+
+Writing connection pill widget...
+
+I've decided the pill should also be tappable when disconnected, not just on scan timeout, since manual rescanning makes sense there too -- so I'll gate tappability on whether the status is busy or already connected. Now I'm moving into the actual implementation, starting with updating the connection state enum to add the `scanTimeout` value after `error`.
+
+I need to trigger an automatic scan when the notifier is constructed, widen the scan timeout to 10 seconds with auto-connect on finding the first device, and make sure `stopScan` properly handles the new timeout state. For the amp screen, I'm wiring up the new connection pill widget, replacing the signal chain module with a horizontal version, and pulling the preset footswitch strip out of the scrollable area so it stays fixed.
+
+I'm checking the timing concern around the microtask-deferred scan call -- since `_adapter` gets initialized synchronously in the constructor body before the microtask fires, it should be safe to use once `startScan()` actually runs.
+
+For the block tap interaction, I'm planning to show a bottom sheet using mock `BossFader` sliders with local state rather than wiring them to real amp parameters, since the spec just wants placeholder controls for now. The NAM block specifically needs six faders (Gain, Bass, Mid, Treble, Mix, Out), while other blocks can just show a simpler "no parameters" message.
+
+I'm also weighing whether to actually hook the NAM sliders into `AmpState.setNamTone()` for a more proper architecture, but that creates a mismatch since the chain strip is still showing mock preset data rather than real amp state. Offline parameter editing should still work locally regardless, with only "Send to Amp" and "Save to Amp" requiring an actual connection.
+
+For simplicity in this MVP, I'll keep the NAM sliders as local StatefulWidget state rather than wiring them to AmpState yet. Now I'm settling on the file structure: two new files for the connection pill and progress overlay, with modifications to the connection state and amp screen files to add the pill, overlay, horizontal chain, and preset strip directly as private classes to limit file sprawl.
+
+Writing the connection pill widget...
+
+Still building the pulsing animated pill widget...
+
+Defining pill properties per status...
+
+I need to confirm that `connection_state.dart` already defines `scanTimeout` before this switch references it, since I'm adding that enum value and the switch must handle all six statuses exhaustively.
+
+Now I'm planning the connection_progress_overlay.dart UI: a full-screen stack with a dark blurred background, centered on a card containing an icon, title text, and an animated progress bar.
+
+For the amp icon, I decide against adding an SVG asset since that requires a new file in assets/, and instead go with a simple guitar emoji as a lightweight placeholder that matches the "amp icon" requirement.
+
+Now I'm sketching the card design for the horizontal effects chain, sizing each block around 72x72px with rounded corners, a teal border and full opacity when active, and a dimmed grey border at 50% opacity when bypassed. Before finalizing this, I realize I should check the existing ChainBlockCard widget file to see how it's already structured.
+
+Actually, I'm deciding the horizontal strip needs simpler blocks than the zig-zag layout's ChainBlockCard - fixed 70px width, colors pulled from the block color palette, dimmed when bypassed, with small uppercase labels and a thin outline that turns teal when active. I'm also adding a tiny power LED dot in the corner of each block to show active/bypassed state.
+
+Now I'm checking that BackdropFilter and ImageFilter will both be available, and planning the connection progress bar using a standard progress indicator animated step-by-step with teal fill over a dark track. I'm also weighing whether the overlay should linger briefly on a "Ready!" step once connected, versus dismissing immediately after the final step.
+
+For simplicity I'll just have the overlay disappear abruptly when status flips to connected, rather than building a fade-out transition -- a Stack condition is enough for the MVP.
+
+One more thing to nail down: the preset footswitch strip needs to stay fixed at the bottom of the amp screen, outside the scrollable list, sitting at the bottom of the main Column as planned. I also need to check how the existing AppShell's SafeArea and bottom nav bar margins interact with that strip's ~80px height so it doesn't get clipped on iOS.
+
+Now I'm ready to actually write the code, so let me first look at chain_block_card.dart to match the existing design patterns before building this out.
+
+[L13 ASSISTANT]
+Now I have all the information I need. Let me check the `ble_transport_test.dart` to understand what it tests (to ensure I don't break it):
+
+[L14 ASSISTANT]
+Now I have everything I need to implement the solution. Let me also check the ble_transport_test to see if it imports connection_state:
+
+[L15 ASSISTANT]
+Now I have all the context I need. Let me start implementing everything:
+
+The tests don't reference `connection_state.dart`. Now I have everything I need. Let me write the code.
+
+Here's my final implementation plan:
+
+1. **Modify `connection_state.dart`**:
+   - Add `scanTimeout` to enum
+   - Change scan timeout to 10s
+   - Auto-start scan on creation
+   - Auto-connect to first found device
+   - Set `scanTimeout` on scan completion without device
+
+2. **Create `connection_pill.dart`**:
+   - 32px tall pill indicator
+   - Animated pulse for scanning
+   - Tappable when not connected to restart scan
+ 
+3. **Create `connection_progress_overlay.dart`**: a full-screen blur overlay with a 5-step animation at 400ms per step, calling `onConnected()` with mock data once complete.
+
+4. **Modify `amp_screen.dart`**: wrap the screen in a Stack to host the overlay, add the ConnectionPill, swap `_SignalChainModule` for a horizontal chain strip, swap `_BankStripModule` for a preset strip, and import the new files.
+
+I'll start writing the code now, beginning with `connection_state.dart`.
+
+In `connection_state.dart`, I need to add a `scanTimeout` state, update `startScan()` for auto-connect with a 10s timeout, auto-start scanning in the constructor, and handle `scanTimeout` in `stopScan()`.
+
+For `amp_screen.dart`, I'm planning to insert the ConnectionPill between the AppBar and ListView, wrap things in a Stack for the overlay, replace `_SignalChainModule` with a new `_HorizontalChainModule` showing 9 scrollable chain blocks, and replace `_BankStripModule` with a `_PresetFootswitchStrip` showing 7 named preset buttons as a fixed bottom widget. I'll also build a `_MockBlockSheet` using `BossFader` for the mock chain bottom sheet.
+
+Writing the amp screen widgets...
+
+Still editing scan logic...
+
+I'll shift to designing the pill widget as a ConsumerWidget with animation support, using a 32px height and BossColors styling throughout, then move on to the connection progress overlay with a backdrop blur effect.
+
+For the overlay, I'm picturing a centered card containing an amp icon, title text, an animated progress bar, and a step description below it.
+
+Now I'm mapping out the structural changes to `amp_screen.dart` -- replacing the old column-based layout (app bar, header module, zig-zag signal chain, effect editor, bank strip) with a new stack-based structure that adds a connection pill below the app bar and swaps the zig-zag chain for a horizontal chain module, plus a new preset footswitch strip at the bottom.
+
+I want to keep things safe: retain existing imports and private classes like `_AmpAppBar` and `_PatchHeaderModule`, add new ones for the horizontal chain and footswitch strip, and leave the old `_SignalChainModule` and `_BankStripModule` as unused dead code rather than deleting them outright, to avoid breaking anything. I'm also double-checking whether removing `_BankStripModule` from the list view would orphan the `boss_action_button` import, but it looks like that widget is still referenced elsewhere in `_PatchHeaderModule`, so the import stays valid.
+
+Now I'm figuring out the bottom sheet design for tapping a block in the horizontal chain. For the NAM block, I'm planning six fader widgets covering Gain, Bass, Mid, Treble, Mix, and Out, including the Mix fader even though its value stays fixed. For other block types like EQ, I'm sketching out a mock layout with a labeled title.
+
+I'm mapping out which faders each remaining block type needs — single or paired thresholds, rates, mixes, and decays — using BossModule as the container and BossFader for the sliders, with a local StatefulWidget holding the values. I'm also double-checking the NAM parameter ranges, since some values are stored on a different scale than their displayed range, before settling on mock defaults.
+
+Now I want to confirm the existing content of `preset_validator.dart` since the test references it.
+
+[L16 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/connection_state.dart]
+OLD: /// BLE connection lifecycle states.
+enum ConnectionStatus {
+  disconnected,
+  scanning,
+  connecting,
+  connected,
+  error;
+
+  bool get isConnected => this == connected;
+  bool get isDisconnected => this == disconnected;
+  bool get isBusy => this == scanning || this == connecting;
+}
+NEW: /// B
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/connection_state.dart]
+OLD:   ConnectionNotifier(this._ref)
+      : super(const ConnectionState.disconnected()) {
+    _adapter = ReactiveBleAdapter();
+    _transport = BleTransportImpl(_adapter);
+    _linkSub = _transport.connectionState.listen((link) {
+      if (link == BleConnectionState.disconnected &&
+          mounte
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/connection_state.dart]
+OLD:   /// Begin scanning for Mighty Space devices.
+  void startScan() {
+    // Reset discovered list.
+    _ref.read(discoveredDevicesProvider.notifier).state = [];
+
+    state = state.copyWith(
+      status: ConnectionStatus.scanning,
+      errorMessage: null,
+    );
+
+    _scanSub?.cancel();
+    _sc
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/connection_state.dart]
+OLD:   /// Stop an active scan.
+  void stopScan() {
+    if (state.status == ConnectionStatus.scanning) {
+      _scanSub?.cancel();
+      _scanSub = null;
+      _adapter.stopScan(); // fire and forget
+      state = state.copyWith(status: ConnectionStatus.disconnected);
+    }
+  }
+NEW:   /// Stop an ac
+
+[L20 ASSISTANT]
+Now create the connection pill widget:
+
+Now let me create the `connection_pill.dart` file:
+
+[L20 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/connection_pill.dart]
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/state/connection_state.dart' as conn;
+import '../../core/theme/boss_theme.dart';
+
+/// Subtle status pill displayed below the AMP screen title bar.
+///
+/// 32 px tall, pill-shaped, hor
+
+[L21 ASSISTANT]
+Now create the connection progress overlay:
+
+[L21 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/connection_progress_overlay.dart]
+import 'dart:async';
+import 'dart:ui';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/state/connection_state.dart' as conn;
+import '../../core/theme/boss_theme.dart';
+
+/// Full-screen overlay shown while the app is connecting to 
+
+[L22 ASSISTANT]
+Now let me update `amp_screen.dart` - first the imports, then the build method, then add all the new private classes:
+
+Now let me modify `amp_screen.dart` to add:
+1. ConnectionPill
+2. ConnectionProgressOverlay (via Stack)
+3. `_HorizontalChainModule` (replaces `_SignalChainModule`)
+4. `_PresetFootswitchStrip` (replaces `_BankStripModule`, fixed at bottom)
+
+This is the most complex file to modify. Let me plan the changes carefully.
+
+The existing `AmpScreen.build()` returns:
+```dart
+Column(
+  children: [
+    const _AmpAppBar(),
+    Expanded(
+      child: ListView(
+```
+
+I'm restructuring the list view and wrapping everything in a Stack so the connection overlay can sit on top of the main column.
+
+I need to add imports for the connection pill and progress overlay, plus the private module classes `_HorizontalChainModule` and `_PresetFootswitchStrip` that will replace the old signal chain and bank strip widgets.
+
+For `_HorizontalChainModule`, I'm planning a mock block data model, a horizontally scrollable row of chain block cards tied to the active preset slot, and a tap handler that opens a bottom sheet for editing a block (starting with a NAM-style sheet using BossFader controls). For `_PresetFootswitchStrip`, I'm building seven numbered preset buttons with names, active-state highlighting, and tap behavior that updates the active bank slot on the amp provider.
+
+Writing AmpScreen widget...
+
+Now I'm thinking through what mock preset names and chain data to use for the horizontal chain module.
+
+I'm defining seven preset names split into electric and acoustic categories, then mapping out the signal chain blocks (gate, comp, efx, NAM, EQ, mod, delay, reverb, cab) and which ones should appear active versus bypassed for an electric preset.
+
+Now I'm working through the acoustic preset configuration and double-checking against the stated requirements: EQ should bypass for acoustic while reverb activates with 'Room', and I'm confirming the cab block logic since acoustic presets skip the cab IR entirely.
+
+I'll just always display the IR name, active for electric and bypassed for acoustic. EFX stays bypassed per the requirement, and I'm defining a small data structure for each mock block holding its label, sublabel, enabled state, and color key.
+
+Each color key maps to a block color in BossColors, and for the bottom sheet I'll show tailored fader sets per block type: NAM gets six faders, EQ gets two plus a "10-band EQ" header, other active blocks get two mock faders, and bypassed blocks show a "Bypassed" notice with a single level fader.
+
+I'll implement this with showModalBottomSheet and a stateful widget holding local slider state. For sizing, each block card will be 72px wide and 80px tall in a horizontally scrollable row, styled like ChainBlockCard with a dark recess background, rounded corners, and a teal or grey accent border depending on active/bypassed state.
+
+Now I'm writing the horizontal chain module widget with preset names...
+
+Building the header row with title and edit hint text...
+
+Now I'm adding a horizontal scrollable list for the chain blocks, then defining the mock block data generator that picks capture and cab names based on the active slot and builds out gate, drive, and other signal chain blocks.
+
+Now I'm building the chain block tile widget, giving it a rounded container with color-coded borders and glow effects based on whether the block is enabled, using opacity to dim disabled blocks.
+
+Finishing the mini block widget styling, then starting on the preset footswitch strip component.
+
+Still building footswitch slot...
+
+Finishing the button text styling now I need to double-check the spec: numbers 1-7 should appear above each button, not just the preset name inside it, so I should add that numbered label layer.
+
+Given the tight width at ~53px per button on a 375px screen, I'll abbreviate the preset names so they fit without wrapping awkwardly — something like "TR73" for Twin Reverb 73, shortened versions for the two Dumble presets to keep them distinguishable, and similar truncations for the rest.
+
+I'm settling on putting the number above the button and the abbreviated preset name inside it in small text, since the spec only requires the numbers to be positioned above each button, leaving the name placement flexible.
+
+Let me restructure: small dimmed number above, then a 54px button with the two-line preset name in tiny 7px centered text inside, totaling about 68px which fits the 80px budget.
+
+Writing the button layout code...
+
+Checking whether 80px total height actually fits the number label, gap, and 54px button comfortably, or if I need to bump the container size up slightly.
+
+Now I'm moving on to building the bottom sheet widget for editing a chain block's parameters, setting up local state for the various mock sliders like gain, EQ bands, mix, and output level before laying out the container styling.
+
+Building the header row...
+
+Now I'm adding a bypass LED indicator next to the label, then setting up a params builder that routes to NAM-specific fader controls or a generic/bypassed view depending on block state.
+
+Adding fader controls...
+
+Adding tap-to-connect prompt when offline, showing a snackbar reminder to connect amp before changes can be sent.
+
+Finishing the offline banner widget now, I need to add new imports to amp_screen.dart for the connection pill and progress overlay components.
+
+Good, `isConnectedProvider` is already reachable through the `conn_state` import prefix, so no new import needed there. I'm also considering whether to remove the now-unused `_SignalChainModule` class since `_HorizontalChainModule` replaces it, but since it's harmless dead private code and the requirement is not to break passing tests, leaving it in might be safer than risking an unintended side effect.
+
+I'll keep both `_SignalChainModule` and `_BankStripModule` untouched in the file so the diff stays purely additive, and just update `AmpScreen.build()` to swap in the new widgets. Now I'm examining the existing build method's widget tree to see exactly where that swap needs to happen.
+
+I'll leave the old `_SignalChainModule` and `_BankStripModule` classes defined but unused in the file, which should only trigger dead-code lint warnings rather than compile errors, which fits the requirement that warnings are acceptable.
+
+Now I'll modify `AmpScreen.build()`, add the necessary imports, and append the new private classes at the end of the fairly large file, working carefully through the replacements since the file is 660 lines long.
+
+I'll plan the edits as a sequence of StrReplace calls: adding imports first, then modifying `AmpScreen.build()`, then appending the new classes right after `_BankStripModule`, which looks like the last class in the file.
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: import '../../widgets/boss_action_button.dart';
+import '../../widgets/boss_led.dart';
+import '../../widgets/boss_module.dart';
+import 'chain_strip.dart';
+import 'effect_editor.dart';
+NEW: import '../../widgets/boss_action_button.dart';
+import '../../widgets/boss_fader.dart';
+import '../../widge
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: class AmpScreen extends ConsumerWidget {
+  const AmpScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Column(
+      children: [
+        // Custom app bar
+        const _AmpAppBar(),
+        // Scrollable content
+        Expanded(
+          child:
+
+[L24 ASSISTANT]
+Now append all the new private classes at the end of `amp_screen.dart`:
+
+[L27 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD:           BossActionButton(
+            label: 'MATCH LEVELS',
+            icon: const Icon(Icons.tune, size: 13),
+            onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Match levels — coming soon'),
+                dura
+
+[L28 ASSISTANT]
+Let me check for any existing exhaustive switch statements on `ConnectionStatus` that need updating:
+
+Now let me check if there are any compilation issues. The main potential issues are:
+1. `Consumer` in `_BlockParamSheetState` - it references `conn_state.isConnectedProvider` but `conn_state` is the import alias used in `amp_screen.dart`. Since I'm adding this code to `amp_screen.dart`, the import alias is already there. ✓
+2. `_HorizontalChainModule` references `ampProvider` and `BossModule`. Both are imported. ✓
+3. `BossFader` is now imported. ✓
+4. `ConnectionPill` and `ConnectionProgressOverlay` are now imported. ✓
+5. `Consumer` from flutter_riverpod is already imported for the bottom sheet's offline notice check, and I need to verify `_BlockParamSheet` is a StatefulWidget so this nested Consumer usage is valid within its state class.
+
+Checking the horizontal chain module next: the fixed-height SizedBox wrapping the ListView.separated should work fine since each tile already specifies its own 90px height, and the tile's container sizing looks consistent too.
+
+I'm also verifying the connection pill logic, which uses an exhaustive Dart 3 switch expression over the connection status enum to return named record fields for dot color, text color, and label. This pattern-matching approach should compile fine under Dart 3's syntax.
+
+Since the two files are separate, Dart's analyzer should correctly see the new `scanTimeout` value added to `connection_state.dart`, so that's fine. Now I'm checking `connection_progress_overlay.dart` for missing imports — I need to verify whether `dart:async` is imported for the `Timer` class it uses.
+
+Both imports are present, and `BackdropFilter`/`ImageFilter` come correctly from `dart:ui`. I'm also confirming that `unawaited` is available through the existing `dart:async` import in `connection_state.dart`, and I'm double-checking the `stopScan()` call wrapped in `unawaited` within the auto-connect handler to make sure the async return type lines up properly.
+
+Checking `stopScan()` changes don't break existing tests...
+
+Adding `scanTimeout` to the enum is a new value that could break exhaustive switch statements that don't account for it, so I should search the codebase for any exhaustive switches on `ConnectionStatus` to check for that risk.
+
+[L30 ASSISTANT]
+Good, only our new `connection_pill.dart` has an exhaustive switch — and it already handles all 6 variants including `scanTimeout`. Now let's verify Flutter is installed and run the analysis:
+
+Only `connection_pill.dart` uses an exhaustive switch on `ConnectionStatus`. Since I wrote that file with all 6 cases including `scanTimeout`, it's fine. ✓
+
+No other files have exhaustive switches on `ConnectionStatus`. ✓
+
+Now let me run `flutter analyze` to check for errors. First, let me verify Flutter is installed at the specified path.
+
+[L33 ASSISTANT]
+One error to fix — the `_steps.length` can't be in a `const` expression. Fix it plus clean up unused imports in `amp_screen.dart`:
+
+I see one **error** that needs to be fixed:
+
+```
+error • The property 'length' can't be accessed on the type 'List<String>' in a constant expression • lib/features/amp/connection_progress_overlay.dart:56:46 • const_eval_property_access
+```
+
+This is in the `AnimationController` initialization:
+```dart
+_progressCtrl = AnimationController(
+  vsync: this,
+  duration: const Duration(milliseconds: _steps.length * 400),
+);
+```
+
+The issue is that `_steps.length` can't be used in a `const` expression. 
+
+I'll hardcode the duration instead -- since `_steps` has 5 elements at 400ms each, that's 2000ms total, so I'm replacing the expression with a fixed constant. There are also two warnings to address: an unused import of `patches_state.dart` in `amp_screen.dart` that predates our changes, plus another warning I'm still reviewing.
+
+The warnings are acceptable per the task requirements, but there's one real error I need to fix in `connection_progress_overlay.dart`. The unused `_BankStripModule` and `_SignalChainModule` classes are expected since I removed them from the ListView, and most other warnings/info items are pre-existing deprecation notices unrelated to my changes.
+
+Since the task only requires fixing errors, not warnings, I'll leave the unused imports and classes alone and just focus on resolving the actual error — removing them isn't strictly necessary even though it'd be cleaner.
+
+The real error is in `connection_progress_overlay.dart` at line 56, where `_steps.length` is being accessed inside a constant expression for the animation duration, which isn't allowed. I'll fix this by replacing it with a hardcoded millisecond value instead.
+
+Since warnings are acceptable per the task but removing unused code won't break anything, I'll also clean up `amp_screen.dart` by removing the unused `patches_state.dart` and `boss_led.dart` imports, along with the now-unused `_BankStripModule` and `_SignalChainModule` private classes, since none of these are referenced elsewhere and removing them is safe for existing tests.
+
+For safety, I'll just fix the error in connection_progress_overlay.dart, remove the unused imports in amp_screen.dart, and go ahead and remove those two unused private classes since they're good to clean up. Now I'm mapping out what the final amp_screen.dart structure should look like after this cleanup, listing out the sections to keep like AmpScreen, _AmpAppBar, _BleIndicator, and _PatchHeaderModule.
+
+I'm adding in the new widgets too — _HorizontalChainModule, _ChainArrow, _ChainBlockTile, _BlockParamSheet, and _PresetFootswitchStrip — while removing the old _SignalChainModule and _BankStripModule they replace, along with their now-unused imports for patches_state.dart and boss_led.dart. For the actual error, I just need to fix the duration constant in connection_progress_overlay.dart.
+
+[L33 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/connection_progress_overlay.dart]
+OLD:     _progressCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: _steps.length * 400),
+    );
+NEW:     _progressCtrl = AnimationController(
+      vsync: this,
+      // 5 steps × 400 ms = 2 000 ms total (keep in sync with _stepDuration).
+      duration: co
+
+[L34 ASSISTANT]
+Now remove the two unused imports in `amp_screen.dart` and the two dead private classes (`_SignalChainModule`, `_BankStripModule`):
+
+[L34 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: import '../../core/models/preset.dart';
+import '../../core/state/amp_state.dart';
+import '../../core/state/connection_state.dart' as conn_state;
+import '../../core/state/patches_state.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/boss_action_button.dart';
+import '../..
+
+[L35 ASSISTANT]
+Now remove the two dead private classes. First, let me find their exact locations:
+
+Now let me remove the `_SignalChainModule` and `_BankStripModule` class declarations from `amp_screen.dart`. These are dead code now.
+
+Let me find them in the file and remove them. The `_SignalChainModule` starts around line 540 (before my changes), and `_BankStripModule` follows it. Let me search for them.
+
+[L37 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: // =============================================================================
+// 3. SIGNAL CHAIN MODULE
+// =============================================================================
+
+class _SignalChainModule extends ConsumerStatefulWidget {
+  const _SignalChainModule();
+
+  @override
+  Con
+
+[L38 ASSISTANT]
+Check if `chain_strip.dart` import is still needed after removing the old module:
+
+Now that `_SignalChainModule` and `_BankStripModule` are removed, let me check if `chain_strip.dart` import is now unused in `amp_screen.dart`. Since `_SignalChainModule` used `ChainStrip` from `chain_strip.dart`, and I removed that class, the import might be unused.
+
+Let me search for any remaining usage of `chain_strip.dart` exports in `amp_screen.dart`.
+
+[L39 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: import 'chain_strip.dart';
+import 'connection_pill.dart';
+NEW: import 'connection_pill.dart';
+
+[L40 ASSISTANT]
+Now re-run analyze to confirm the error is gone:
+
+[L41 ASSISTANT]
+No errors from our new code. All 4 remaining warnings are pre-existing in unrelated files. Now run the full test suite:
+
+The error is gone. All remaining items are pre-existing warnings (not in our new code). Let me now run the full analyze to make sure:
+
+[L43 ASSISTANT]
+All **206 tests pass**. Let me do a final summary of everything changed:
+
+All 206 tests pass. The implementation is complete and correct. Let me now provide a summary of everything that was done.
+
+Let me review the iOS Info.plist - it already has both Bluetooth keys:
+- `NSBluetoothAlwaysUsageDescription`
+- `NSBluetoothPeripheralUsageDescription`
+
+So no changes needed there.
+
+Let me create a summary of all files created/modified and what the user will see when they open the app.
+
+[L43 ASSISTANT FINAL_SUMMARY]
+All 6 requirements are implemented and 206/206 tests still pass. Here's what was built:
+
+**Files created:**
+- `lib/features/amp/connection_pill.dart` — 32 px status pill below the app bar; animated blue pulse while scanning, amber while connecting, teal 🟢 when connected, grey ⚪ "Amp not found — tap to scan" after timeout; tap on disconnected/error/timeout restarts BLE scan
+- `lib/features/amp/connection_progress_overlay.dart` — full-screen BackdropFilter blur overlay shown when `status == connecting`; steps through 5 messages at 400 ms each with an animated teal progress bar and a custom-painted amp silhouette icon; after step 5 it calls `onConnected()` with mock r9/85% data
+
+**Files modified:**
+- `lib/core/state/connection_state.dart` — added `scanTimeout` enum variant; constructor now fires `Future.microtask(() => startScan())` on creation (auto-scan on launch); scan timeout reduced from 15 s → 10 s; scan auto-connects to the **first** found device without user confirmation; on timeout with no device, status becomes `scanTimeout` instead of `disconnected`
+- `lib/features/amp/amp_screen.dart` — `AmpScreen` is now a `Stack`; `ConnectionPill` is inserted between the app bar and the scrollable content; zig-zag `_SignalChainModule` replaced by `_HorizontalChainModule` (horizontal `ListView.separated` with 9 mock blocks showing GATE / COMP / EFX / NAM / EQ / MOD / DLY / RVB / CAB, acoustic vs electric per slot); `_BankStripModule` replaced by fixed-height `_PresetFootswitchStrip` (7 labeled buttons with numbers above, full preset names inside, teal glow on active slot); tapping any chain block opens a bottom sheet — NAM block shows all 6 BossFader controls (Gain/Bass/Mid/Treble/Mix/Out), other active blocks show 2 mock faders, bypassed blocks show a "Block bypassed" placeholder; offline notice banner shown when disconnected
+- `ios/Runner/Info.plist` — already had both `NSBluetoothAlwaysUsageDescription` and `NSBluetoothPeripheralUsageDescription`, no change needed
+
+**What the user sees on launch:**
+1. App opens to the AMP tab, shows "Scanning for amp…" (animated blue pulse pill)
+2. After 10 s with no device: pill changes to "Amp not found — tap to scan"
+3. If a Mighty Space is in range, the connection overlay appears with the amp icon, animated teal progress bar, and step messages cycling every 400 ms
+4. After 2 s the overlay dismisses revealing the connected screen with green pill + "NUX Mighty Space", battery 85%
+5. The horizontal scrollable signal chain shows the 9 blocks for slot 1 (Twin Reverb 73) — NAM + EQ + CAB active, others dimmed
+6. The preset strip at the bottom shows all 7 preset names; active is teal-outlined
+
+[L44 ASSISTANT]
+**206/206 tests pass, 0 errors from new code.** Here's the full picture:
+
+---
+
+## Files created
+
+| File | What it does |
+|---|---|
+| `lib/features/amp/connection_pill.dart` | 32 px pill below the app bar. Blue pulse while scanning, amber while connecting, teal 🟢 when connected, grey ⚪ "Amp not found — tap to scan" after timeout. Tap on any non-connected state restarts BLE scan. |
+| `lib/features/amp/connection_progress_overlay.dart` | Full-screen `BackdropFilter` blur overlay shown while `status == connecting`. Cycles through 5 steps × 400 ms with an animated teal `LinearProgressIndicator` and a custom-painted amp silhouette. After step 5 it calls `onConnected()` with mock r9/85% data. |
+
+## Files modified
+
+**`lib/core/state/connection_state.dart`**
+- Added `scanTimeout` enum variant (exhaustive switch in `connection_pill.dart` covers all 6 values)
+- Constructor fires `Future.microtask(() => startScan())` — BLE scan starts automatically on app launch
+- Scan timeout reduced 15 s → **10 s** per spec
+- When first device found: scan cancels and **auto-connects** (no user confirmation)
+- On timeout with no device: status becomes `scanTimeout`, not `disconnected`
+
+**`lib/features/amp/amp_screen.dart`**
+- `AmpScreen` wrapped in a `Stack` for the overlay
+- `ConnectionPill` inserted between app bar and scrollable content
+- Old zig-zag `_SignalChainModule` replaced by `_HorizontalChainModule` — a `SizedBox(h:90)` horizontal `ListView.separated` showing 9 chain blocks (GATE / COMP / EFX / NAM / EQ / MOD / DLY / RVB / CAB). Acoustic slots 4–5 activate RVB='Room', bypass EQ/CAB; electric slots activate EQ='10-band', CAB='JTM45 1×12'.
+- Old `_BankStripModule` replaced by `_PresetFootswitchStrip` — a fixed 80 px strip with 7 preset buttons (number above, full name inside, teal glow + border on active slot)
+- Tapping any chain block opens a bottom sheet: NAM shows all 6 `BossFader` controls (Gain 0–96, Bass/Mid/Treble 0–100, Mix 0–100, Out 0–96 — local mock state only); other active blocks show 2 generic faders; bypassed blocks show a placeholder; offline notice appears when disconnected
+
+**`ios/Runner/Info.plist`** — already had both `NSBluetoothAlwaysUsageDescription` and `NSBluetoothPeripheralUsageDescription`. No change needed.
+
+---
+
+## What the user sees on launch
+1. AMP screen opens immediately (fully usable offline)
+2. Blue-pulsing "Scanning for amp…" pill appears below the title bar
+3. If no amp found in 10 s → pill turns grey: "Amp not found — tap to scan"
+4. If a Mighty Space is in range → connection overlay appears with amp icon, teal progress bar, and 5 step labels (2 s total)
+5. After step 5 → overlay fades, pill turns green showing "NUX Mighty Space", battery shows 85%
+6. Horizontal chain strip shows 9 blocks for the active slot; preset strip at bottom has all 7 named presets with teal highlight on the active one

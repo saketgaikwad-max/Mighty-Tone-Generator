@@ -1,0 +1,121 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 869607ca-a7ef-460d-9b2e-58f607fa5dab.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/869607ca-a7ef-460d-9b2e-58f607fa5dab.jsonl
+
+[L1 USER]
+<timestamp>Sunday, Nov 22, 2026, 2:37 PM (UTC+5:30)</timestamp>
+<user_query>
+Wire the BLE transport layer for the Space Tones Flutter app. The app controls a NUX Mighty Amp (SPCNAM01 firmware) over BLE MIDI. Right now parameter changes in the UI go nowhere — nothing is transmitted to the amp. Your job is to make the protocol layer real.
+
+App is at `/Users/saket.gaikwad/Guitar/mighty-tone/app/`
+
+## Read first (understand existing architecture)
+
+- `lib/core/protocol/ble_midi_service.dart` — BLE MIDI scanner/connector
+- `lib/core/protocol/midi_protocol.dart` — MIDI message encoding
+- `lib/core/protocol/nam_protocol.dart` — NAM-specific CC mappings
+- `lib/core/state/amp_state.dart` — amp state Riverpod notifier (source of truth)
+- `lib/core/state/connection_state.dart` — BLE connection state (note: `onError` was renamed `onBleError` to avoid Riverpod StateNotifier conflict)
+- `lib/core/models/chain.dart` — Chain and ChainBlock models
+- `lib/core/models/effect.dart` — effect/block type definitions
+- `lib/core/models/preset.dart` — Preset model
+- `lib/core/theme/boss_theme.dart` — design tokens
+- `lib/features/settings/settings_screen.dart` and `settings_modules.dart`
+- `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` (or whichever FIRMWARE-HANDOFF file is most recent in `mighty-tone/docs/`) — full CC map
+- `mighty-tone/firmware/v5/seed_v5_bank_r20.py` — parameter layout (p[] array indices)
+
+## What to build
+
+### 1. Parameter change → BLE CC transmission
+
+In `amp_state.dart`, when any parameter changes (NAM gain, level, bass, mid, treble, block bypass, etc.):
+1. Check if BLE is connected (via connection_state provider)
+2. If connected, encode the parameter change as the appropriate MIDI CC
+3. Send it over BLE via `ble_midi_service.dart`
+
+Use Riverpod listeners or a side-effect in the state notifier. Keep state update and BLE send atomic from the UI perspective.
+
+### 2. Patch switch → BLE program change
+
+When the user switches patch slot, send the appropriate program change or CC to select that slot on the amp.
+
+### 3. SAVE TO AMP
+
+The SAVE TO AMP button in the patch header currently does nothing. Wire it:
+- Dump the entire current patch parameter state as a sequence of MIDI CCs to the amp
+- Show a brief "Saved" SnackBar confirmation
+
+### 4. Connection flow
+
+In `connection_state.dart` and `ble_midi_service.dart`:
+- Scan for BLE devices with the NUX Mighty Amp service UUID
+- Auto-connect or show connect prompt when found
+- On connect, load patch state
+- On disconnect, reflect gracefully in UI (no crashes, read-only or "disconnected" state)
+
+### 5. Settings screen BLE module
+
+In `settings_screen.dart` / `settings_modules.dart`, add a BLE CONNECTION module:
+- Shows connected/disconnected status
+- Device name when connected
+- Connect/disconnect button
+- RSSI signal strength if available
+
+### 6. Compile clean
+
+After all changes:
+```
+cd /Users/saket.gaikwad/Guitar/mighty-tone/app
+flutter analyze --no-fatal-infos
+```
+Fix all errors.
+
+## Constraints
+
+- Riverpod only (no setState in feature code)
+- BLE errors surfaced via connection_state, not uncaught exceptions
+- Do NOT rename `onBleError` back to `onError`
+- Use whatever BLE package is already in `pubspec.yaml` — do not add new packages without checking first
+- BossTheme / BossColors for all UI (read boss_theme.dart for exact token names)
+
+## Return
+
+1. Summary of what was wired (which parameter changes now send CCs, which were stubs)
+2. The `flutter analyze` output
+3. The NUX BLE service UUID from the firmware docs
+4. Any CC mappings that were ambiguous or missing
+5. Any open questions
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all the relevant files to understand the existing architecture before making any changes.
+
+[L3 ASSISTANT]
+Now let me read all the other required files to understand the architecture.
+
+[L4 ASSISTANT]
+Let me continue reading the remaining files.
+
+[L5 ASSISTANT]
+Let me also read the models and other relevant files.
+
+[L7 ASSISTANT]
+Now let me read the settings_modules.dart and boss_theme.dart to understand the design tokens.
+
+[L8 ASSISTANT]
+Let me read the FIRMWARE-HANDOFF-V3.md and check for any V5 firmware file.
+
+[L9 ASSISTANT]
+Now let me check the pubspec.yaml to understand what packages are available.
+
+[L10 ASSISTANT]
+Now I have a comprehensive understanding of the codebase. Let me plan the implementation:
+
+1. **BLE service provider** - Create a Riverpod provider for `BleMidiService` with `ReactiveBleAdapter`
+2. **ConnectionNotifier** - Wire BLE scan/connect/disconnect to actual `BleMidiService` calls
+3. **AmpNotifier** - Wire parameter changes to send MIDI CC over BLE
+4. **Patch switch** - Wire preset selection to program change
+5. **SAVE TO AMP** - Wire the save button to dump CC sequence
+6. **Settings screen** - Already has BLE UI; add RSSI
+7. I should also check amp_screen.dart and the router to see how other screens consume the amp state.
+
+[L11 TURN_ENDED error: Connection stalled repeatedly]

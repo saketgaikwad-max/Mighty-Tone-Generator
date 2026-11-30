@@ -1,0 +1,621 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 6504ddc3-1651-4306-afc8-1f4b2f362fe8.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/6504ddc3-1651-4306-afc8-1f4b2f362fe8.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 20, 2026, 1:25 PM (UTC+5:30)</timestamp>
+<user_query>
+## Context
+
+You are working on a NUX Mighty Space guitar amp firmware modification project. The user has just confirmed that r10a firmware produces sound (EQ removal fixed the silence). The remaining issues to fix for r12 are:
+
+1. **Level inconsistency across NAM amps** — some much louder (Mesa), some very quiet
+2. **Overall low output level** — missing the stock amp gain frame
+3. **Silence glitch when changing stock block settings** — brief silence when tweaking parameters in the app
+
+## Root cause understanding
+
+**Stock amp gain frame**: Stock firmware processes audio as: `input × 0.2 → amp model → × 8.0`. This applies ~+12-18 dB makeup gain around the model. V5 replaces the amp model with NAM but does NOT apply this gain frame, so NAM output is 12-18 dB quieter than stock amps by default.
+
+**Current preset level bytes** (preset[84], slot 0-6): `87/40/78/89/46/56/70`
+- Slot 0 (Mesa-like): 87 → sounds good ✓
+- Slot 1: 40 → very quiet ✗ 
+- Slot 4: 46 → very quiet ✗
+- Others: inconsistent
+
+The EQ (which was applying +3-7 dB) has been removed in r10a/r11. Calibration from r8 assumed EQ was running, so preset levels are stale.
+
+**Silence glitch**: When the NUX app changes stock block parameters, it re-sends the full preset record. V5's `mpp_stock_preset_select` function and `mpp_listen_warm` muting mechanism treats this as a preset reload → brief silence.
+
+## Repository location
+
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/`
+
+Key files:
+- `src/target/link/stock_chain_firmware.cpp` — main audio chain (currently r10a state: EQ commented out, cab enabled)
+- `src/target/link/active_chain.cpp` or `active_chain.hpp` — chain plan builder (r11b has cab bypassed here)
+- `seed_v5_bank.py` — seeds preset EEPROM at top of firmware binary
+- NAM model files: `../mighty-nam-space-generated/models/` and subfolders
+- `out/build-r10a.log` — exact build commands to reference
+- `VERIFICATION-V5.md` — build verification history
+- Current state is r11b (cab bypassed, EQ removed)
+
+## Task 1: Analyze NAM capture levels
+
+Read all .nam files that are seeded into the presets. Find them in:
+- `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/models/`
+- Any other .nam files in the firmware directory
+
+For each .nam file, read its JSON header to find:
+- `metadata.output_level_dbu` or `metadata.loudness` or similar level metadata
+- `metadata.name` or filename for identification
+- Model type (lstm, wavenet, etc.)
+
+Check which .nam files are assigned to which preset slots. Read `seed_v5_bank.py` to understand the slot-to-model mapping.
+
+Create a table: slot → model file → output_level_dbu → current preset level byte → needed adjustment.
+
+## Task 2: Add makeup gain to V5's signal path
+
+In `stock_chain_firmware.cpp`, after the NAM processing and before the chain (0x6f99), add a makeup gain multiplication. The stock amp model's gain frame was approximately:
+- Input scale: × 0.2 (applied before amp model)
+- Output makeup: × 8.0 (applied after amp model)
+- Net: × 1.6 average in the linear domain (but model saturates, so effective gain is higher)
+
+For NAM, the appropriate makeup gain needs to bring the output up to match stock amp levels. Based on the analysis:
+- Stock amp node outputs approximately −12 dBFS RMS at chain output
+- NAM clean capture output at −12 dBFS input → approximately −26 to −35 dBFS output (varies by capture)
+- Needed makeup: approximately +14 to +23 dB, so ×5 to ×14
+
+Add a makeup gain constant that can be tuned. Start with ×6.0 (+15.6 dB) as a reasonable middle ground. This should be applied as:
+```cpp
+// Apply makeup gain to match stock amp model output frame
+constexpr float kNamMakeupGain = 6.0f;
+for (unsigned i = 0; i < 8; ++i) {
+    mpp_link_output[i] *= kNamMakeupGain;
+    chain_right[i] *= kNamMakeupGain;
+}
+```
+Place this after the NAM block processes but before `0x6f99` effects chain.
+
+If you can't find the exact NAM block call site, search for `mpp_link_output` and `chain_right` assignments in `stock_chain_firmware.cpp` to find the right insertion point.
+
+## Task 3: Recalibrate all 7 preset level bytes
+
+With makeup gain added, recalibrate `seed_v5_bank.py` preset[84] values for all 7 slots to target consistent output levels.
+
+Target: all slots should produce approximately the same perceived loudness. 
+- Base target: preset[84] = 72 (approximately +5.3 dB above unity, compensating for EQ removal)
+- If a NAM model has very high output_level_dbu (e.g., distorted amp capture), reduce its preset level to 65
+- If a NAM model has very low output_level_dbu (e.g., clean capture), raise its preset level to 80
+- Mesa (slot 0, currently 87 and 'sounds good') should guide the calibration — calibrate others to match
+
+Update `seed_v5_bank.py` with the new preset level values and document the reasoning.
+
+## Task 4: Investigate and fix silence glitch
+
+Read `src/target/link/stock_chain_firmware.cpp` and find `mpp_stock_preset_select`. Understand:
+1. When is `mpp_listen_warm` triggered?
+2. Does every call to `mpp_stock_preset_select` trigger muting?
+3. Can we differentiate between a "full preset change" (user switched presets) vs "parameter update" (user changed a knob/block setting)?
+
+The NUX app sends preset data when any parameter changes. If we can detect that the slot hasn't changed and only update the changed bytes without triggering mpp_listen_warm, the glitch goes away.
+
+If the fix is straightforward (e.g., add a check: only trigger muting if the slot number changed), implement it. If it's complex, document clearly what needs to be done and why.
+
+## Task 5: Build r12
+
+1. Apply changes from Tasks 2, 3, and 4
+2. Build using same commands as r10a (from `out/build-r10a.log`)
+3. Run verification checks
+4. Output: `out/NGA30W_SPCNAM01_v5_seeded_r12.bin`
+5. Record SHA-256
+6. Test in emulation: guitar should reach output with 0 faults
+7. Add Section 21 to `VERIFICATION-V5.md`
+
+## Task 6: Check r10a as the interim firmware
+
+The user is currently on r10a. Confirm:
+- r10a has EQ removed and cab ENABLED (not bypassed like r11b)
+- The preset levels in r10a are the r10 levels (87/40/78/89/46/56/70)
+- r12 should also have cab ENABLED (not bypassed), just with better levels and makeup gain
+
+## Return:
+
+1. NAM capture level table (slot → model → dbu → old level byte → new level byte)
+2. Full path and SHA-256 of r12
+3. Whether verification checks passed
+4. Makeup gain value used and reasoning
+5. Silence glitch: fix applied or explanation of what's needed
+6. Any risks or concerns for r12
+
+IMPORTANT: Run all shell commands with `required_permissions: ["all"]` to avoid sandbox restrictions.
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by surveying the V5 firmware tree, build log, and seeding script.
+
+I'm going to start by looking through the repository, keeping the exploration efficient since this is a large task.
+
+[L3 ASSISTANT]
+The build log only holds the output summary, so I'll get the actual commands from the verification doc's latest sections.
+
+I'm noticing the build log only contains the output JSON, so I still need the actual build commands. I'll check the later sections, 19 and 20, of VERIFICATION-V5.md for them.
+
+[L4 ASSISTANT]
+Note: the seed log shows slot 0 is the Fender Twin (level 87) and Mesa is slot 4 (level 46), not slot 0 as the brief assumes. Reading sections 18–20 for build commands and context.
+
+Mesa is actually in slot 4 at level 46, while slot 0 is the Fender Twin at 87, so the user's claim that slot 0 is Mesa-like doesn't hold. Since they described Mesa as much louder, the low level in slot 4 is worth noting. Next I'll read sections 18 to 20 of VERIFICATION.
+
+[L5 ASSISTANT]
+Now the main audio chain source.
+
+I'm going over the gain-frame claim in the "×0.2 → amp → ×8" chain, which I need to verify against the source. Next I'll read stock_chain_firmware.cpp in full.
+
+[L6 ASSISTANT]
+I need to confirm that NAM runs inside the `0x6f99` chain via `mpp_stock_amp_process`, so it isn't placed separately from it. That means the insertion point should be after model.process and mpp_nam_output in that function. Next I want to check which build flags apply, so I'll look at build_elf.sh.
+
+I'm checking whether the NAM block runs inside the 0x6f99 chain through mpp_stock_amp_process, then looking at mpp_nam_output in nam_controls and the build flags in build_elf.sh. I also want to verify the claimed ×0.2 and ×8.0 gain framing against the docs. Next, I'm comparing the r8 calibration against the stock median target, since the EQ was bypassed in the emulator and both stock and NAM ran under the same zero bank.
+
+I'm now going to check the stock amp gain claim against the r8 measurement, since NAM and stock both ran under the same zero-bank EQ, so the comparison should still hold. If the emulator shows the NAM slots already matching the stock median, a ×6 makeup gain would push them about 15.6 dB above the stock amps, so I'd want to measure each slot on the r10a image before deciding anything.
+
+The output level gap is the concern now: the user reports Mesa much louder than the others and a few slots very quiet, and I'm not sure yet whether that reflects the RMS or just how distorted captures compress at a real guitar's input level. The earlier r8 spread figure at a lower peak suggests the clean-versus-distorted difference grows as input drops, so the actual input level matters. I'll measure each slot on the r10a image with probe_r5 before deciding on any makeup gain, since the cab changes in r10 could have shifted levels too.
+
+Next I'll pull up the levels per slot on the r10a image and compare against the stock amp references, since the cab change could have shifted things.
+
+I'm checking whether the linker places this function outside the bank-text section, then I'll look at the silence glitch in the listening code, the bank request path, and the preset runtime. First I want to grep the docs for the 0.2 and 8.0 gain values to confirm the claimed stock gain framing.
+
+NAM runs inside `0x6f99` via `mpp_stock_amp_process`, so makeup gain belongs there; I'm reading the seeder and listening/bank code next to verify the "×0.2 / ×8.0" gain-frame claim.
+
+[L7 ASSISTANT]
+I'm tracing two separate ways the audio goes silent. The first is in `mpp_listen_prepare`, which checks parameters 1 through 98 (skipping 27–35 and 84) on every block; if any of them changes, it arms a 1200-sample warm-up, which is 200 ms of mute followed by a 21 ms ramp. That explains the glitch when tweaking any stock block knob, like reverb mix.
+
+I'm now looking at the second silence path: selecting a stock preset goes through a bank request, which pauses the engine and disables output until a recall resumes it, and then reloads the full model. Same-slot requests return early when responsive controls are on, so I still need to check which build flags are enabled in build_elf.sh. I also want to find out which stock routine the 0x73d0 hook jumps from, since that determines whether the app's re-sent preset actually triggers this path.
+
+Two separate mute mechanisms are already visible: the listening scan mutes for 200 ms on any change to preset bytes 1–98, and the stock preset select pauses the engine to reload the whole model. Next I'm checking the build flags and what triggers the 0x73d0 hook.
+
+[L9 ASSISTANT]
+I've narrowed it down: the stock preset select routine isn't what's causing the glitch, since it only runs on PC, footswitch, and boot, and the responsive controls already drop same-slot program changes. The actual culprit looks like the mute scan in the listen-prepare routine, which sets a 1200-tick warm-up whenever most parameter bytes change, leaving about 200ms of delay.
+
+Rather than mute on every byte change, the plan is to limit the mute scan to structural bytes: the node heads (p[1..10]) and chain order (p[89..98]). Continuous parameter bytes like reverb mix would be excluded, since stock applies those smoothly.
+
+I'm weighing whether to mute only on model-bit changes in the heads and chain order, since bypass toggles might be handled by stock fades, but the NAM bypass on p[3] could produce an abrupt click when it switches to dry input. I'm leaning toward keeping the mute on amp bypass changes to stay conservative.
+
+I'm checking whether a mute is also needed for type changes on the other nodes, and whether bypass toggles should keep it. The NAM bypass on node 3 is the riskiest case, since it switches to dry input and could click. I also want to confirm the listen routine has room in its code section before I change it.
+
+I'm now settling on which bytes the mute scan should cover: the node heads p[1..10] and the chain-order bytes p[88..98]. Parameter bytes in the middle range are left out, since those are the continuous controls. I still need to check what byte 88 actually controls before I commit to keeping it.
+
+I'm checking whether the cab IR parameters around p[75..80] could also cause the glitch, though stock presumably handles those smoothly. A cab model change in p[9] would reload the IR, so that one still needs the mute. I'm also weighing whether bypass-bit toggles need a mute, since stock fades them, though a block coming back from bypass may carry stale state.
+
+I'm keeping the full head-byte scan, bypass bits included, so a block toggled on or off still mutes for 200ms while plain parameter tweaks no longer do. That's the minimal fix, and I can relax the bypass case later if it's acceptable. Next I need to locate the source .nam files and their metadata, since the seeder reads the .bin files from research/nam-captures/extracted.
+
+The brief's correction is that 0x73d0 only fires on Program Change, footswitch, or boot, not on parameter edits, so the knob glitch comes from the listening scan instead. I'm checking the NAM capture sources and their metadata next.
+
+[L10 ASSISTANT]
+The seeded slots come from the A2-Lite captures inside these zips, not from `mighty-nam-space-generated/models/`. I'll read the `.nam` metadata straight out of each zip.
+
+The generated models directory has .nam files too, like lstm, wavenet, and riffsmith. The find seemed to return only three results despite the -name "*.nam" pattern, so I'm wondering if those are symlinks or the search stopped early. Either way, the seeded models come from the zips, so I'll read the metadata from there.
+
+[L10 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/research/nam-captures && sed -n 1,200p extract_lite.py | head -80; python3 - <<'EOF'
+import zipfile,json,glob
+for z i]
+
+[L12 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/research/nam-captures && python3 - <<'EOF'
+import zipfile,json,struct,hashlib
+from pathlib import Path
+picks={0:("197]
+
+[L13 ASSISTANT]
+I'm checking which loudness figure applies: the metadata seems to reflect the full slimmable model, and the Lite sub-model should be close to it. The listed values run from Mesa at -12.2 down to Twin at -28.0, with the standard-input output loudness noted for the NAM models.
+
+I'm noticing the brief contradicts itself: it calls Mesa much louder but also says slot 4 (which is Mesa) is very quiet, so I can't satisfy both from the field notes alone. The r10 cab changes since the r8 calibration were never measured, so I'll measure r10a in emulation per slot at a couple of input levels against the stock amp references.
+
+All seven seeded captures are WaveNet A2-Lite submodels whose `output_level_dbu` is unusable, so I'm using `metadata.loudness` instead, and next I'll trace the "×0.2 / ×8.0 gain frame" claim and find the level probe tool.
+
+[L14 ASSISTANT]
+The repo's analysis puts the stock frame net at about +4 dB, not the +12–18 dB I'd assumed, and advises against copying that number literally. Calibration had already matched stock amp node levels, so multiplying by six across the board would leave NAM roughly 15 dB hotter than stock. Still, the user's complaint is about low output, so I need to check whether the NAM output level with the current calibration is actually where it should be.
+
+I'm checking whether the r10a output levels hold up against stock, since the r8 calibration matched stock amp levels at peak 0.3. The stock firmware's EQ may have been attenuating in the emulator, which would make a direct comparison unfair now that r10a has no EQ in its path.
+
+I'm wondering whether the "EQ bands 50" setting in the harness means the graphic EQ is held flat, which would make the emulated EQ only about 0.3 dB of attenuation instead of the large zero-bank losses I had assumed. If so, the stock-versus-r10a comparison wouldn't be unfair after all. I want to grep the probe scripts for that setting to confirm.
+
+The repo's own notes put the stock frame at about +4.08 dB, not +12–18 dB, and the r8 calibration already matched the NAM slots to the stock median. I'm measuring r10a against stock directly before choosing a makeup value, starting with how the harness handles the global EQ bank.
+
+[L16 ASSISTANT]
+I'm checking which preset the harness writes to: the pointer at +0x18 resolves to the GEQ table, which it sets to flat 50s. That means the stock amp measurements were taken with EQ effectively flat, around −0.3 dB. The V5 pre-volume tap sits at the entry of mpp_output_volume, after the EQ stage, so under the flat bank it carries the same roughly −0.3 dB offset.
+
+The stock pre-volume tap at 0x1169e sits ahead of the stock EQ call at 0x1175e, so the comparison is fair: both chains are measured before EQ. That leaves the r8 relative calibration standing, though on hardware the stock firmware also applies the factory +3 dB global EQ after the tap. Under emulation the V5 pre-volume level of -21.36 matches the stock median, which suggests r10a lands roughly 3 dB quieter than stock, before accounting for the unmeasured r10 cab changes. Next I'm running the r10a seeded payload across slots 0–6 at peak 0.3 in parallel, using its symbols file.
+
+The EQ bank is pinned flat and both taps sit upstream of it, so r8's NAM-versus-stock comparison holds. Next I'll measure r10a's per-slot levels with the r10 cabs, all seven slots in parallel.
+
+[L17 ASSISTANT]
+While those run, I'll pull the stock-amp references and look at `mpp_nam_output`, which is where NAM's output gain is applied.
+
+I'm going to check the stock amp reference values while those run, and think through how makeup gain could be implemented. The output gain step in nam_controls' mpp_nam_output looks like a natural place to fold it in, so I'll check nam_controls_runtime as well.
+
+[L17 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import json,glob,statistics
+for p in ('0.1','0.3','1.0'):
+    v=[]
+    for a in rang]
+
+[L19 ASSISTANT]
+I'm weighing where to apply the makeup gain: scaling after the full mix would also boost the dry signal, so it's cleaner to scale only the model output right after model.process and before mpp_nam_output, then mix dry and wet.
+
+I'm leaning toward scaling only the wet signal, since the NAM output is the value that finish reads, and the tap at mpp_nam_output would include the makeup too, which is fine. The real question is how much gain to add: firmware makeup and the p[84] level are interchangeable, but p[84] tops out at about +12 dB, and the slots at 87 and 89 are already close to that cap, so a firmware makeup would let every slot move up together.
+
+Stock amps run hotter in the hardware than I'd assumed, and I'm wondering whether the "too quiet" complaint is really about NAM or about the whole unit. Adding the full 15.6 dB would push NAM well above stock at the same master and start hitting the output ceiling at higher master settings, so I need to check that against the actual level reports before settling on a gain.
+
+I'm checking the level numbers against the stock-amp spread: NAM sits near the stock median at the test peak, while the loudest stock amps run about 9 dB hotter. So the "too quiet" complaint may be measured against those louder amps rather than the average one, and I need to see which comparison the user actually made.
+
+I'm settling on a target loudness and choosing the makeup gain so that the preset level lands mid-range, leaving room in both directions. The parent wants it louder, but full ×6 would put NAM well above the stock amps, so I'm weighing what the target should be.
+
+I'm working out how to pick the target level: a factory global EQ that stock amps get but this build doesn't would explain some of the gap, and the parent's ×6 starting point could be reframed around a target p[84] near 72. I'll check the real measurements before fixing the gain, then recompute p[84] from the measured level, the target, and the makeup factor.
+
+I'm reconsidering the ×6 makeup: forcing p[84] to about 72 would mean targeting roughly 20 dB above the stock median, which would push peaks into the output protection and cause pumping at higher master settings. I'll make the makeup gain a tunable constant and pick its value from the measurements, then explain the tradeoff.
+
+I'm weighing a firmware gain of 2.0 (about +6 dB) against the stock-amp median plus the missing factory EQ, since a full ×6 would put NAM well above every stock amp at the same master. The p[84] target would then be recomputed from the measured level, the chosen target, and the makeup factor.
+
+I'm checking whether K=2 is better than K=1.6 for the target: with K=2 the Twin slot at 75 keeps more headroom, and the quietest slot lands around 28, still inside the 0 to 100 range.
+
+I'm considering how loud Mesa sounds at softer playing levels: at a lower input peak the clean captures drop around 10 dB while the Mesa compresses, so it could still feel louder by several dB even though the peak-level match looks fine. The real chain-in level on the hardware is unknown, which makes that comparison hard to settle from the numbers alone.
+
+I'm thinking about measuring at a peak of 0.1 as well and calibrating to the geometric mean of 0.1 and 0.3, since the softer level may better match how the instrument actually plays. I'll look at the r8 summary for the 0.1 spread first.
+
+Stock-amp references span about 27 dB at the same input level, and r8's match to NAM sits at their median of −21.36 dBFS. I'm pulling r8's off-reference results next while the r10a runs finish.
+
+[L20 ASSISTANT]
+I'm comparing the r10a per-amp cab levels against the earlier r8 run, which used JZ120 throughout. The pre-volume values now span about 13.6 dB, with the Fishman slot noticeably quieter, likely because JZ120 is now enabled there, while the TR212, DR112 and GB412 slots sit 7 to 9 dB louder, and I'm wondering whether those IRs simply carry more energy.
+
+The r10a pre-volume levels come out mostly louder than r8's, with the cab swaps accounting for most of the shift; the global EQ change was only about 0.3 dB. Slot 3 jumps the most at +9.3 dB, and the Fishman slot drops by 4.1 dB, which fits JZ120 now being enabled there. That also explains why some slots sound quiet and others loud on r10a.
+
+I'm checking the slot 1 and slot 4 levels against what was reported, and the measurements line up with the quiet slots. Slot 0 already sounds good at about −14.3 dB pre-volume, so I'm thinking about recalibrating the other slots to land near that level.
+
+Working out the makeup gain now: to hit the −14.3 dB target, slot 5 (Fishman) needs about +11.3 dB, which would push its p[84] past the 100 cap. Slots 1, 3 and 4 land in a workable range, so I'll pick a makeup gain K that centers all the p[84] values.
+
+I'm working out the target offset now: centering the p[84] values around 62 would mean shifting them down by about 4.1 to 4.8 dB. That works out to a makeup gain of roughly 1.6 to 1.74, and K=1.6 (+4.08 dB) matches the stock amp node's net frame gain, which gives me a defensible starting point. I'll convert that 4.08 dB into p[84] steps at 0.24 dB each.
+
+I'm settling the target level now: with the makeup gain, slots 1 through 6 would land at roughly 39, 59, 63, 42, 86 and 55 on the p[84] scale. The open question is whether to aim above slot 0's current level, since the complaint is overall low output. I'm also weighing headroom, because slot 0 already peaks near −0.8 dBFS at a 0.3 input, and hotter clean captures could clip once the input is driven harder.
+
+I'm settling on the target level now: I'll aim for the slot 0 level of about −14.3 dB, since that's the one that already sounds good. I'm weighing whether going louder than that would push the protect limiter in at higher master settings, though the quiet slots are probably the main source of the low-output complaint.
+
+I'm weighing a target level of about −11.3 dBFS, roughly 3 dB above slot 0's current level to make up for the dropped global EQ. The concern is headroom: slot 0 already peaks near +2 dBFS pre-volume at the reference input, so a higher target would bring the protect limiter in sooner at high master settings.
+
+I'm going with a higher target of about −11.3 dBFS, which lands just above the loudest stock amps. Centering the p[84] values needs roughly a 6 dB makeup gain, so I'm trying K=2.0 and checking where each slot falls.
+
+I'm weighing a target of about −11.3 dBFS against a makeup gain of K=2.0 or K=2.5. K=2.0 gives an exact +6.02 dB, but it pushes Fishman to about 91, past the seeder's cap of 90. K=2.5 keeps every slot under 83 and leaves at least 4 dB of headroom across the board, so I'm leaning toward that.
+
+I'm settling on a makeup gain of K=2.5 (about +7.96 dB), since it keeps every slot's p[84] value comfortably inside the cap with room on both sides. I'll apply it to the wet path only, with mix at 100 by default, and calibrate at the 0.3 reference peak. The off-reference spreads at 0.1 and 1.0 input can be checked after the next run.
+
+I'm checking whether the makeup gain can live in the same constant spot as the rest of the stock amp processing, and whether the .text section has room for it. The table lookup is assumed to be exact enough at 0.24 dB per step that the predicted levels should hold within about 0.1 dB.
+
+Adding the makeup gain as a small loop on the model output, applied in the USB path and mirrored in the non-USB path so both stay consistent. The constant gets declared up front, and I'll check whether a short comment about its basis is warranted.
+
+I'm adding the makeup gain as a small loop over the model output, applied in the USB path and mirrored in the non-USB path so they stay consistent. The constant gets declared up front, with a short comment noting that the preset levels are calibrated against it. Then I'll revert the r11b diagnostic in active_chain.hpp and limit the silence scan in listening.cpp to the head and route/chain parameter ranges.
+
+Still working through the silence-scan logic, now leaning toward a loop that skips the parameter bytes 11 through 87 and only checks effect types, bypass bits, and routing.
+
+I'm checking whether the delay time parameters, which feed buffer length, might cause a glitch on change, though the stock blocks behave the same way. I'm also confirming that the cut EQ node reads its parameters live, and that the active chain plan relies only on the head and chain bytes.
+
+I'm checking whether the stock preset-select path gets triggered by the app's parameter writes, and it looks like same-slot program changes are ignored, so nothing needs to change there. I'll look at how active_chain.hpp compiles the chain next.
+
+Pre-volume levels in r10a now span 13.6 dB, mainly because the r10 cab IRs changed the levels on several slots, so that is the likely cause rather than a missing amp frame. Next I'll check how the active chain uses preset bytes before changing the mute scan.
+
+[L21 ASSISTANT]
+I'm confirming that the plan only relies on the heads (bypass) and the chain p[89..99], and that the scans of p[1..10] and p[88..98] cover the structural parts, so I'll keep p[88] as well. Next I need to restore the cab section in active_chain.hpp to its r11 form, with the `if(!(preset[id]&64))` check, and I still have to verify that the r11-base listing contains active_chain. After that I'll make all the edits.
+
+Limiting the listening scan to those bands is safe, since the plan builder only reads node bypass bits and chain order bytes. I'm now restoring the cab, adding the makeup gain, and narrowing the mute scan.
+
+[L21 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.hpp]
+OLD:    // DIAGNOSTIC r11b: CAB (node 9) always planned as bypassed, as if p[9] had 0x40.
+   // TODO: restore after the r11b listen test.
+   if(!(preset[id]&64)&&id!=9){
+NEW:    if(!(preset[id]&64)){
+
+[L22 ASSISTANT]
+Before adding new code, I'll confirm the reverted tree rebuilds the r11 (= r10a) ELF bit-for-bit (`b2ce15e2…`).
+
+I'll first confirm the reverted source reproduces the r11 ELF (b2ce15e2…) as a baseline, building into a temp directory before I add the makeup changes.
+
+[L23 ASSISTANT]
+The baseline reproduces the r10a/r11 ELF exactly, which confirms the cab is enabled and the EQ is removed. Now the makeup gain and the mute-scan change.
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp]
+OLD: #ifdef MPP_USB_NAM_CONTROLS
+ model.process(mpp_nam_input(left),l,8);mpp_nam_output(left,right,l,r);
+#else
+ model.process(left,l,8);
+ for(unsigned i=0;i<8;++i)r[i]=l[i];
+#endif
+}
+NEW: #ifdef MPP_USB_NAM_CONTROLS
+ model.process(mpp_nam_input(left),l,8);
+ for(unsigned i=0;i<8;++i)l[i]*=kNamMakeupG
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp]
+OLD: extern "C" void mpp_stock_amp_process(const float* left,const float* right,float* l,float* r){
+NEW: // Fixed wet-only makeup on the raw capture output, ahead of the NAM tone/mix
+// stage. The seeded preset levels p[84] (seed_v5_bank.py) are calibrated with it.
+constexpr float kNamMakeupGain=2.5
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/listening.cpp]
+OLD:  // Includes effect types, bypass, parameters, preset level and chain order.
+ // Changes settle with NAM bypassed/read-only primed and the output muted.
+ // 1200 blocks = 200 ms at the stock 48 kHz, eight-frame block size.
+ for(unsigned i=1;i<99;++i){
+#ifdef MPP_USB_NAM_CONTROLS
+  if((i>=27&&i<
+
+[L24 ASSISTANT]
+Building r12 with the same commands used for r10a, r11 and r11b.
+
+I'm checking that the new p[11..87] skip covers the earlier MPP_USB_NAM_CONTROLS skip ranges, which it does since those fall inside it. The flag is still present in the build, so that's fine. I also want to confirm skipping that range won't break anything, and the delay type bits in the p[7] header still mute as before, so it looks safe. Next, the build.
+
+[L25 ASSISTANT]
+I've confirmed the symbols shifted by 0x1c each and the code grew 28 bytes, while the banktext stayed the same. Next I want to measure r12 without a seed, but I need a calibrated seed first, so I'll seed it with the r10 levels to get r12pre and then compute the final levels from that.
+
+I'm predicting the r12pre pre-volume as r10a plus 7.96 dB, but I want to verify that the makeup gain actually holds. So I'll run an r12pre seed, which means updating the seeder's payload hash and output suffix and passing the override at runtime the way earlier rounds did.
+
+The build passes with crt_identical true and .banktext unchanged, though .text grew 28 B and shifted the IRQ entry. Next I'll measure the old r10 levels as an "r12pre" build to confirm the makeup gain before recalibrating.
+
+[L25 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+import sys; sys.argv=['x']
+import seed_v5_bank as S
+S.V5_PAYLOAD_SHA='8a16ed603c69b099525]
+
+[L26 ASSISTANT]
+I'm settling on a target level for the adjustment. Slot 0 sounds good at −14.29, but the overall level feels low, so I'm aiming for the loudest stock factory amps at about −12.4 dBFS, roughly 1.9 dB above slot 0 and around 9 dB above the stock reference I was weighing.
+
+I'm working out the update formula: the new value for that slot is the old value plus the gap between my target and the measured level, divided by the per-step change, then rounded. I still need the measurement before I can compute it, and I'll clamp the result to 0–100 with a level cap of 90.
+
+While the tests run, I'm setting the calibration target at −12.4 dBFS, matching the loudest stock amps at the same reference input, which puts every slot about 2 dB above slot 0's r10a level.
+
+[L27 ASSISTANT]
+Checking that every slot came out to a uniform +7.96 dB over the previous run, and it does. Next I'm working out the new step levels from the target of −12.4 dB, starting with slot 0 and slot 1.
+
+Working through the remaining slots now: I've got the step offsets for slots 2 through 6, and they come out to 51, 54, 34, 78 and 47. Slot 1 settles at 31, since it lands closer to the −12.4 dB target than 30 does. Next I'll compute the values in a script and update the seeder to match.
+
+Next I'm checking how big verify_r11.py is, so I know whether to adapt it for the r12 run.
+
+Emulation shows every slot rising by exactly +7.96 dB versus r10a with no faults. Next I'm computing new p[84] values to bring each slot to −12.4 dBFS.
+
+[L27 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import json
+T=-12.4; old=[87,40,78,89,46,56,70]; new=[]
+for s in range(7):
+    pv=js]
+
+[L28 ASSISTANT]
+The new levels are 62/31/51/54/34/78/47. Every one sits between 31 and 78, so the app has at least +5 dB of upward headroom on every slot (r10a had only 2.6 dB on slot 3). Updating the seeder now.
+
+I'm moving on to the seeder now. The brief suggests 72 as the base with 65 and 80 as the other values, but the data points to a better choice, so I'll go with that and note the reason in the docs.
+
+[L28 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: LISTEN_FLAG = 1
+OUT_SUFFIX = '_r10'
+
+# Unseeded r9 payload (r6 code with the NAM marker at p[0x7D..0x7F]), VERIFICATION-V5.md §16.
+# r10 is a seeder-only change; the firmware payload is unchanged from r9.
+V5_PAYLOAD_SHA = '60fa734aa9ad223ef82298d86c8ae4dcd6c5e7209645cccd1159eb97646eab66'
+NEW: L
+
+[L28 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: # Together they bring each slot's full chain (NAM -> cab IR 1 -> preset level;
+# EQ and reverb bypassed) to the median of the 7 stock V3.0.4 factory amps,
+# -21.36 dBFS RMS before the master/route stage, for a plucked DI peaking at
+# 0.16 FS at the chain input (probe_r5_levels.py peak=0.3). Dri
+
+[L29 ASSISTANT]
+Now the per-slot level values in `CAPTURES`.
+
+[L29 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from pathlib import Path
+p=Path('seed_v5_bank.py'); s=p.read_text()
+pairs=[("charact]
+
+[L30 ASSISTANT]
+Seeding and repackaging r12, then measuring all 7 slots at three input levels in parallel.
+
+[L31 ASSISTANT]
+Auto-review blocked running the seeding and the detached probes together. I'll split them: seed first, then run the probes in the foreground with a bounded wait.
+
+I'm going to split this into two steps: seeding runs first locally, then the probes run in the foreground with a time bound. I'll wrap the probes in one foreground Python script that runs them in parallel and waits for all of them to finish.
+
+[L32 ASSISTANT]
+The r12 container is built (15,009,675 B, SHA-256 `c5ffe9b3…`). Next: level measurement at three input levels, in the foreground with a bounded wait.
+
+[L32 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import subprocess
+procs=[]
+for p in ('0.1','0.3','1.0'):
+    for s in range(7):
+    ]
+
+[L33 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF' | tee out/r12-work/r12-levels-summary.txt
+import json,statistics
+names=['Twin','Dumb]
+
+[L34 ASSISTANT]
+At reference, every capture lands within 0.15 dB, all around −12.3 to −12.4. Off-reference the spread widens to 9.2 and 11.4, which matches r8 and looks like a property of the captures themselves. The clean captures (Twin, SSS, Fishman) scale linearly with input, while the drives compress. At soft input of 0.1, the drives come out about 8 dB louder than the cleans, which would explain why Mesa sounded much louder if the user was playing softly. I should also note that the Twin hits a peak of 1.0 before volume, which puts its pre-volume peak at +11.
+
+The stock amp shows the same peak behavior, so this limiter clipping isn't unique to the new amps. Next I'll check the master-stage gain at master 50, which should be about −14 dB, and then set up verification: running the audio-gate probe on the dual input and testing the glitch fix by changing a parameter byte mid-stream.
+
+At the reference input, r12 sits within 0.15 dB of the −12.4 target on every slot with no faults, and the off-reference spreads match r8 as expected for those captures. Next I'll run the regression emulation and directly test the silence-glitch fix.
+
+[L35 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import subprocess
+W='out/r12-work/'
+jobs=[(['python3','probe_audio_gate.py','out/spc]
+
+[L36 ASSISTANT]
+I'm cross-checking the IRQ word at 0x25fe0 against the build log's jump address and the expected value from the emulation run, and the offset from r11 works out. Next I'm working out the steady-state cost, which peaks around 74,164 in this window, with the cab apparently enabled.
+
+I'm planning a probe script that boots both r12 and r10a with input, changes the reverb parameter at block 300, and measures the warm-up and zero-output counts over the following blocks. I want to reuse the main loop from probe_audio_gate, so I'll look through the rest of that file first.
+
+Guitar regresses clean to TX with 74,164 IRQ instructions, matching r10a and confirming the cab convolution is back. I'm writing a probe against r10a to test the silence-glitch fix next.
+
+[L37 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_r12_settle.py]
+#!/usr/bin/env python3
+"""Offline probe: does an app-style live preset edit mute the output (listen settle)?
+
+Same boot and dual-ADC 1 kHz input as probe_audio_gate.py. The 200 ms settle is
+allowed to finish naturally (no mpp_listen_warm stub) and the output ramp to
+complete, then one live-preset by
+
+[L38 ASSISTANT]
+One caveat on block counts: emulation runs past 1999 blocks are invalid (§19.5), so the probe stays at 1900. Running it on r10a as the baseline and on r12.
+
+I'm confirming that the pins attribute exists on e, since probe_r5_levels already uses it. I'm also noting that faults latch at callback 2000, and the settle plus watch window totals 1900, so it stays under that. Next I'll run the probe on r12 and r10a together in the foreground.
+
+[L38 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+import subprocess
+W='out/r12-work/'
+jobs=[]
+for ed in ['param_reverb','param_cab','p]
+
+[L39 ASSISTANT]
+Edits are all muting as expected: the 400 watched blocks went silent in r10a, and the parameter-only edits in r12 produced no silent blocks while structural edits still muted. The watched window understates the real gap, though, so the actual mute is closer to 200 ms plus a 21 ms ramp. Now I want to check the param_cab result from r12.
+
+Checking whether the parameter changes introduced any output discontinuities, since clicks were never tested. Next I'll write verify_r12.py with the checks, adapting from verify_r11b.py.
+
+The glitch fix checks out in emulation: parameter edits on r12 produce zero silent blocks, while enabling a block or reordering the chain still settles as before. I'm writing the r12 verifier next, adapted from verify_r11b.py.
+
+[L40 ASSISTANT]
+Before writing the verifier, I'll archive the r12 artifacts and check exactly which symbols moved relative to r11.
+
+I'm writing verify_r12.py to check the r12 build against r11 (r10a), starting by archiving the r12 artifacts into out/r12-base. The checks cover container size and extraction, then each slot's validity, backup, marker, and NAM defaults, the cab settings and new levels, the name, chain, and bypass states, and finally confirming the records match r11 except for the levels and CRC.
+
+Next I'm checking the per-slot details, including the p[84] and CRC masking for the record comparison and that stray preset changes only touch index 84. I'm also looking at whether the bank diff is limited to those bytes, whether the banktext code matches r11 (it calls into the moved listening section, so I need to see which symbols shifted), and confirming the node 9 dispatch has no extra comparison. Last, I'll verify the makeup gain literal and the listening behavior through the emulation probe results.
+
+Next I'll check the emulation output: the levels should keep their spread within 0.5 at the 0.3 setting with no faults, and the SysEx id4 word and the absent EQ literal need confirming too. After that come the builder audits and the probe_audio_gate JSON, which has to show guitar_reaches_tx with zero faults. I'm starting by archiving the r12 outputs and inspecting the symbol diffs.
+
+[L41 ASSISTANT]
+Only four symbols moved, all by +0x1c, and the bank is untouched. I'll check the disassembly of the two changed functions so the verifier can pin them.
+
+I'm comparing the binary diff regions: the 0x1f0e0–0x1f11f range that looks like the retired audio listening code, the 0x1ff8e onward block in .text where mpp_stock_amp_process sits, and the shifted text at 0x20010–0x20491. I also need to check the jump literals at 0x73d4, 0x11448, and 0x25fe0, plus the banktext references at 0x3669e2 and 0x366a14, to confirm those diffs are just offset shifts.
+
+I'm checking that the banktext differences are just +0x1c relocations, so I'll write a verifier that confirms every differing word there matches that pattern. I also want the disassembly of mpp_stock_amp_process and mpp_listen_prepare from the r12 ELF to pull out patterns for that verifier.
+
+[L42 ASSISTANT]
+Both changed functions compile as intended: the scan skips exactly i ∈ 11..87, and the model output gets a `vmul` by an immediate 2.5 before `mpp_nam_output`. Writing the verifier.
+
+I'm checking the r12 listen loop for a compiler bug: when i falls in 11 to 87 the skip path sets r3 to i+1, and the non-skip path also lands on i+1, so both agree. The same size means it fits in place. Next I'll write verify_r12.py.
+
+[L42 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r12.py]
+#!/usr/bin/env python3
+"""Verify r12 against r11 (= r10a, the image on the amp): NAM makeup, preset
+level recalibration, narrowed listen-settle scan; cab IR enabled.
+
+Changes from r11:
+- stock_chain_firmware.cpp mpp_stock_amp_process: the raw capture output is
+  multiplied by kNamMakeupGain = 2.5 (+
+
+[L44 ASSISTANT]
+One check failed, on a `.banktext` word at `0x3669e0`. I'll inspect it before deciding whether it's a real problem or a gap in the check.
+
+[L44 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 -c "
+a=open('out/r11-base/spcnam01-v5-payload.bin','rb').read();b=open('out/r12-base/spcnam01-]
+
+[L45 ASSISTANT]
+I'm working through the movw immediate relocations, where the thunks point from 0x369 to 0x385. The diff in the encoded word isn't a straight shift because the low byte carries into the immediate bits, so I'm comparing the little-endian words directly.
+
+I'm checking the second relocation's diff too, and it comes out as 0x1c in the low byte, so both cases should accept either the plain shift or the shifted-by-16 form, matching how the r11b verifier handles it. I'll update the check to allow both.
+
+The thunk immediate (0x369 → 0x385) puts the +0x1c at bit 16 of the little-endian word, which `verify_r11b.py` already allows, so the check was too strict and I'm fixing it.
+
+[L45 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r12.py]
+OLD:     bad = [hex(w) for w in bwords
+           if struct.unpack_from('<I', p12, w)[0] - struct.unpack_from('<I', p11, w)[0] != SHIFT]
+    check(not bad, f'.banktext: {len(bwords)} words differ, each a +0x{SHIFT:x} relocation (stray: {bad})')
+NEW:     # Literal words (+0x1c) or thunk movw imm8 fie
+
+[L47 ASSISTANT]
+The 81/81 tests pass, and the r10a build is confirmed: levels are 87/40, cabs are enabled, and EQ is removed. The r10a ELF matches r11, and the r12-work baseline built from the reverted source hashes to the same b2ce15e2. Next I'll append Section 21 to VERIFICATION-V5.md and update the artifact SHA table.
+
+All 81 checks pass, and r10a checks out: its levels are set, all cabs are enabled, and my rebuild matches its ELF exactly. I'm writing Section 21 of VERIFICATION-V5.md next.
+
+[L48 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && cat >> VERIFICATION-V5.md <<'EOF'
+
+## 21. r12 (2026-11-20): NAM makeup ×2.5, per-slot level recalibrat]
+
+[L49 ASSISTANT]
+I'm checking the per-slot loudness deltas against r10a. Slot 0 works out to +1.96 rather than the +1.7 I'd claimed, so that needs fixing, and the twin figure becomes +2.0. The other slots run from about −0.4 up to +13.2, and I'm now looking at the range across them.
+
+I'm working out the limiter threshold next: the Twin's +11.9 dB peak at full input would hit the protect ceiling once the master stage passes roughly master 50%, not the 35–40% I'd written, so that figure needs correcting too.
+
+I'm correcting Section 21.7 to match the measurements: Twin's gain over r10a is +2.0 dB, and the limiter threshold is about master 50%, not 35–40%.
+
+[L49 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/VERIFICATION-V5.md]
+OLD: - **Louder.** At the same master setting, r12 is +1.7 dB (Twin) to +13.2 dB (Fishman) louder than r10a. Slots 1 and 4 are +5.8 / +5.1 dB, and JTM45 is −0.4 dB. **Start the first listen with master low.**
+- **Limiter at high master on clean slots.** With hard playing (peak 1.0), Twin and Fishman pre-volume peaks reach +10…+12 dBFS. `mpp_output_protect` (8-sample block gain, 0.875 ceiling) then engages above roughly master 35–40 % on those slots.
+NEW: - **Louder.** At the same master setting, r12 vs r10a is: Twin +2.0, SSS +5.8, ODS +1.5, JTM45 −0.4, Mesa +5.1, Fishman +13.2, AC30 +2.4 dB. **Start the first listen with master low.**
+- **Limiter at high master on clean slots.** With hard playing (peak 1.0), Twin and Fishman pre-volume peaks reach +10.5…+11.9 dBFS. `mpp_output_protect` (8-sample block gain, 0.875 = −1.16 dBFS ceiling) then engages once the master stage exceeds about −13 dB, i.e. above roughly master byte 50 on those slots.
+
+[L50 ASSISTANT]
+Final check: the source diff against the r11b state I started from.
+
+I'm checking whether to restore the payload file, which now holds the unseeded r12 output, and that matches how earlier rounds were left, so it can stay. The leftover backup copy of the unseeded r11b payload is fine too. Next I'll run a final diff review of the source changes.
+
+[L51 ASSISTANT FINAL_SUMMARY]
+r12 is built and passes all 81 verification checks, but it is untested on hardware: `NGA30W_SPCNAM01_v5_seeded_r12.bin`, SHA-256 `c5ffe9b3…`. In emulation every slot now sits within 0.15 dB of the others, and changing a block's parameters in the app no longer mutes the output.
+
+- **Levels:** the unevenness came from r10's per-amp cabs (3–9 dB hotter than JZ120; Fishman lost 4 dB), not a missing amp gain frame. That frame is only +4 dB, so ×6 would have overshot.
+- **Changes:** fixed ×2.5 makeup on the NAM output (+8 dB), recalibrated levels 62/31/51/54/34/78/47, and the 200 ms settle-mute no longer fires on parameter edits.
+- **Glitch cause:** the per-block listening scan in `listening.cpp`, not `mpp_stock_preset_select`. Turning a block on/off or reordering it still mutes briefly.
+- **Main risk:** quiet slots get louder by up to +13 dB (Fishman), so start with master low.
+
+[L52 ASSISTANT]
+r12 is built and passes all 81 verification checks, but it hasn't been tested on hardware. In emulation every slot reaches the output with 0 faults and the levels are within 0.15 dB of each other. Three things in the brief turned out to be wrong, and they changed what I did.
+
+- **Slot numbering:** Mesa is slot 4 (level 46). Slot 0 is the Fender Twin (level 87).
+- **The amp gain frame:** the stock `×0.2 → model → ×8` frame is a net **+4.08 dB** according to the repo's own analysis, not +12–18 dB. r8 had already matched every NAM slot to the middle of the stock amps' level range. So ×6 would have overshot by about 15 dB.
+- **Where NAM runs:** it runs inside the `0x6f99` chain, as the replacement amp block in `mpp_stock_amp_process`. That's where the makeup gain had to go.
+
+**1. NAM capture levels**
+
+All seven are WaveNet "A2-Lite" models taken from the capture zips. `output_level_dbu` is missing on three files and the same value (12.24) on the other four, so it can't rank them. I used `metadata.loudness` plus measured levels instead.
+
+| Slot | Model | Loudness | Old level | Measured on r10a | New level |
+|---|---|---|---|---|---|
+| 0 | Fender Twin | −28.0 | 87 | −14.3 | **62** |
+| 1 | Dumble SSS | −17.5 | 40 | −18.1 | **31** |
+| 2 | Dumble ODS | −24.4 | 78 | −13.8 | **51** |
+| 3 | Marshall JTM45 | −22.7 | 89 | −12.0 | **54** |
+| 4 | Mesa IIC+ | −12.2 | 46 | −17.4 | **34** |
+| 5 | Fishman | −23.2 | 56 | −25.6 | **78** |
+| 6 | Vox AC30 | −19.4 | 70 | −14.9 | **47** |
+
+The real cause of the uneven levels is the r10 per-amp cabs, which r8's calibration never measured. They are 3–9 dB hotter than the JZ120 cab used in r8, and Fishman lost 4 dB going from no cab to JZ120.
+
+**2. r12 file and SHA-256**
+
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r12.bin`
+`c5ffe9b332f9a45d4fc91ccb3694a93103c4ae15d7b0c5a52029a3c75374171c` (15,009,675 bytes)
+
+**3. Verification**
+
+- **`verify_r12.py`:** 81/81 pass. Both build audits pass and the base image section is identical to stock.
+- **Changes vs r11:** the only preset bytes that changed are the seven levels.
+- **Cab:** enabled. The temporary r11b cab bypass is undone, and CPU cost per audio block (74k instructions) matches r10a.
+- **Emulation:** the guitar reaches the output with 0 faults, and all patch sites check out.
+- **Documentation:** Section 21 is added to `VERIFICATION-V5.md`.
+
+**4. Makeup gain: ×2.5 (+7.96 dB)**
+
+It's applied to the NAM model's output only, before NAM's tone/mix stage. Makeup and preset level add together, so this constant mainly moves all seven levels to between 31 and 78. Every slot then has at least +5 dB of room up in the app; r10a had only 2.6 dB on slot 3. I calibrated to −12.4 dBFS, the level of the loudest stock amps. That is about 2 dB above slot 0 on r10a, which the user said sounds good.
+
+**5. Silence glitch: fixed**
+
+`mpp_stock_preset_select` isn't involved. It only runs on preset changes (footswitch, buttons, MIDI program change) and boot, and a change to the slot already playing is already ignored. The real cause was the per-block check in `listening.cpp`: any change to preset bytes 1–98 muted the output for 200 ms. Now only block type/on-off bytes (1–10) and routing/chain-order bytes (88–98) trigger it. In emulation, reverb, cab-level and delay-time edits mute on r10a but not on r12. Switching a block on/off or reordering the chain still mutes on both, by design.
+
+**6. Interim image (r10a)**
+
+r10a has the EQ removed, the cab enabled, and levels 87/40/78/89/46/56/70. I rebuilt it bit-exactly to confirm. r12 keeps the cab enabled too.
+
+**Risks for r12**
+
+- **Much louder on some slots:** Fishman is +13 dB, SSS +6 dB and Mesa +5 dB compared with r10a. Start with master low.
+- **Clipping protection on hard playing:** on the Twin and Fishman slots, the output protection can kick in above about master 50% and sound like pumping or fuzz. If it does, lower those slots' level or reduce the makeup constant.
+- **Soft playing:** the levels match only around the reference input level. When playing softly, the drive captures stay about 8 dB louder than the clean ones. That is likely why Mesa sounded loud, and one fixed level per slot can't remove it.
+- **Possible clicks on edits:** parameter edits now apply instantly without the mute, so some changes (cab cuts, delay time) may click like they do on stock firmware. This can't be checked in emulation.
+
+The new scripts are `verify_r12.py` and `probe_r12_settle.py`; logs are in `out/r12-work/`.

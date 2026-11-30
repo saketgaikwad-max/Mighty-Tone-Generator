@@ -1,0 +1,123 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: a22e65a7-bc51-4288-a2dd-8019d5c0d050.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/a22e65a7-bc51-4288-a2dd-8019d5c0d050.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 24, 2026, 9:52 AM (UTC+5:30)</timestamp>
+<user_query>
+Fix critical BLE protocol bugs in the Space Tones Flutter app. Wrong SysEx framing means every effect assignment is silently ignored by the amp. Wrong save command means saves vanish on power cycle.
+
+Mandatory reading BEFORE touching any code:
+1. mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md - authoritative BLE/SysEx protocol spec
+2. mighty-tone/docs/FIRMWARE-HANDOFF-V3.md - session context and framing examples
+3. ~/.research/mighty-nam/app/lib/nam/nam_tone_client.dart - reference implementation to port the correct framing FROM
+
+Then fix: mighty-tone/app/lib/core/protocol/nam_protocol.dart
+
+Fix B2 - N-family framing: The correct SysEx frame structure is in SPACE-PLATFORM-REFERENCE.md under N-family commands. Current code is missing the required direction/length header bytes, has no pack7 encoding, no nonce, no CRC. Port the correct framing from the reference implementation.
+
+Fix B2 - NAM mix default: Any code that initialises a NAM preset mix value must use 100 (full wet), not 50.
+
+Fix B2 - Remove NO looper: Remove any reference to a looper OFF or NO looper SysEx command - it does not exist.
+
+Fix B6 - Save path: Replace the EEPROM-only save command (the 0x75 0x30 slot pattern) with the correct NS op2 save documented in SPACE-PLATFORM-REFERENCE.md. EEPROM saves vanish on power cycle.
+
+Do not touch firmware files. Do not introduce CC 29, CC 30, CC 83, or SysEx F0 43 58 40.
+
+Return: summary of each change made and confirm N-family framing matches the reference.
+</user_query>
+
+[L2 ASSISTANT]
+I'll read the mandatory docs and the target file first.
+
+I'm going to begin by reading the required documentation and then open the target file.
+
+[L3 ASSISTANT]
+The current file looks mostly fixed already, since the CLAUDE.md audit seems to describe an older state. What's still open is that the NC and NW builders don't follow the N-family framing, so they may be missing the version byte and possibly the nonce or CRC. I'll need to locate the reference file, which the notes give as a path under ~/.research/ that doesn't exist, so I'll check the ~/Guitar/.research/ location CLAUDE.md mentions.
+
+The reference path `~/.research/...` is missing, so I'm checking `~/Guitar/.research/...` and spec §1.6 instead.
+
+[L4 ASSISTANT]
+The reference file isn't at the given path; searching inside the workspace's `.research` folder.
+
+The glob pattern starting from the home directory returned too many results, so I'll narrow the search to specific paths instead.
+
+[L8 ASSISTANT]
+I'm checking the framing in nam_protocol.dart against the reference, and the read command's header and payload layout already line up with what the reference specifies.
+
+I'm confirming the read and write framing matches the reference, then turning to the NC/NW commands, which are built by hand and skip the length check. I need to check the firmware source to see what format it expects for those.
+
+The rewritten nam_protocol.dart seems to already use V5 framing. Next I'm checking the hand-built NC/NW builders against firmware and searching the app for any 0x75 save, looper, or mix-50 code.
+
+[L10 ASSISTANT]
+The core of `nam_protocol.dart` already matches the spec, so I'm checking whether callers elsewhere in the app still use the old APIs (a `level` field, old save, looper).
+
+I'm checking whether nam_protocol.dart is already rewritten, since git shows it as untracked, and looking for other callers of the old functions like buildSave and NamToneParams.
+
+I'm also searching the codebase for any remaining uses of the removed APIs, such as references to `.level` and app-wide `0x30` save calls or looper SysEx.
+
+[L12 ASSISTANT]
+The file looks like a prior session already patched it, so the open problem is the NC and NW builders in nam_protocol.dart. They build their frames by hand instead of going through _nFrame, and they lean on asserts that disappear in release builds. Their layout matches what the firmware expects, so I'll check the NC frame lengths next.
+
+I'm checking the NC and NW frame lengths against the firmware's minimum and maximum sizes, and both come out within bounds. The question now is whether something other than framing is causing the silent ignore, and I'm also weighing whether routing these through _nFrame would change the wire format I need to keep.
+
+I'm weighing whether throwing an ArgumentError for out-of-range slot or algorithm values is the right fix, since the firmware silently drops those and asserts disappear in release builds. I need to check the callers in amp_state.dart, because an exception thrown from a UI handler could crash the app, and only assignSlotAlgo currently guards its slot index.
+
+I'm going through the rest of nam_protocol.dart now, starting with the header doc and the nonce generators, which look fine on a quick read. I'm also starting to check the NS frame length calculation.
+
+I'm checking the remaining framing details: the NS save and read lengths, and the reply layout, where the length field sits at bytes 12–13 and the current-slot and occupied-mask bytes follow at 14 and 15.
+
+Now I'm running through the remaining checks: the NU operations stay on page 0 as the spec requires, and the 5x7 encoding only sends values within the 7-bit range that the validated tone and FX parameters allow. I'm also confirming the mix default and that the save command is not used anywhere in the app.
+
+I'm checking the remaining frame sizes now: the NG write at 25 bytes, NV at 20, NF at 51, the NF read at 13, the NR fetch at 12, and NP at 9 all look consistent with their layouts. There's no test file covering this and no Dart SDK to run, so I'm relying on manual byte-level verification.
+
+Now I'm editing the NC and NW builders.
+
+`nam_protocol.dart` is already on the V5 spec and nothing in `lib/` still sends the old looper frames, so the only gap left is the Plan A NC/NW builders. I'm routing them through `_nFrame` and adding real range checks, since the `assert`s vanish in release builds.
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/nam_protocol.dart]
+OLD: /// Wire (raw SysEx, no BLE-MIDI header):
+/// ```
+/// F0 43 58 70 04 02 4E 43 <pack7([slotIndex, algoId])> F7
+/// ```
+Uint8List buildNsNc(int slotIndex, int algoId) {
+  assert(slotIndex >= 0 && slotIndex <= 8, 'slotIndex must be 0–8');
+  assert(algoId >= 0 && algoId <= 127, 'algoId must be 0–12
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/nam_protocol.dart]
+OLD: /// For values ≤ 0x7F, pack7([slot, p0, p1]) → `[0x00, slot, p0, p1]` (4 bytes),
+/// giving a 13-byte total message.
+Uint8List buildNsNw(int slotIndex, int p0Raw, int p1Raw) {
+  assert(slotIndex >= 0 && slotIndex <= 8, 'slotIndex must be 0–8');
+  final payload = pack7([slotIndex & 0x7F, p0Raw &
+
+[L13 ASSISTANT]
+Next I'm checking that callers only pass values the new range checks accept.
+
+I'm checking that the frame length is still sufficient for both message types, and that the byte output matches the earlier version for valid inputs. Next I'm looking at the callers: `assignSlotAlgo` now throws if the algorithm ID is above 3, and `setSlotParam` has no slot guard, so I'm weighing what an exception from a Flutter UI callback would do.
+
+Next I'm checking which algorithm IDs exist in the DSP catalog, since that decides whether the new throw in `assignSlotAlgo` can ever fire in practice. The gesture-callback exception is reported but doesn't crash, so that part seems acceptable.
+
+[L14 ASSISTANT]
+I've confirmed the catalog covers algoIds 0 through 3 and that the parameters are clamped to 0–127. Next I'm doing a final pass over the edited region, and I'm considering a byte-level check by replicating the output in Python, though I've already verified it mentally and consider it done.
+
+[L14 ASSISTANT FINAL_SUMMARY]
+The B2/B6 fixes you described were already in `nam_protocol.dart` when I opened it; an earlier rewrite had applied them. I checked them against the spec, the reference client and our firmware source. My only code change was hardening the Plan A NC/NW builders, which could still have their commands silently dropped by the amp.
+
+[L15 ASSISTANT]
+The B2/B6 fixes you described were already in `nam_protocol.dart` when I opened it. The file is untracked, so there's no git history, but an earlier rewrite had clearly applied them. I checked each one against the spec, the reference client and our firmware source. My only code change was in the Plan A effect-assignment builders (NC/NW), which could still have commands silently dropped by the amp. Nothing was compiled or run: there's no Flutter or Dart SDK on this machine.
+
+The reference client isn't at `~/.research/...`. I used `~/Guitar/.research/mighty-nam/app/lib/nam/nam_tone_client.dart`, the path `CLAUDE.md` gives.
+
+**Status of each requested fix:**
+- **N-family framing (already correct):** every builder goes through one shared frame helper. It emits `F0 43 58 70 04 02 4E <letter>`, enforces the firmware's length limit (9 to 329 bytes, not counting F7) and rejects any byte above 0x7F. NS and NL frames are `pack7`-encoded. NG, NV, NF and NU carry the 2-byte nonce (never zero), and writes carry `00` plus the model CRC as five 7-bit bytes. NS carries a non-zero 32-bit nonce and a CRC32.
+- **NAM mix default (already correct):** `NamToneParams` defaults `mix` to 100. The old `level = 50` field is gone, and no caller references it.
+- **Looper command (already absent):** there's no `NO` command letter, and no looper SysEx anywhere in `lib/`. The remaining looper references are a UI screen and the stock CC constants (80, 81, 107).
+- **Save path (already correct):** `buildNsSave` builds the spec's NS op2 request, with model CRC, live-preset CRC, listen flag, buffer size, SHA-256 and name. `PatchesNotifier.saveToAmp` uses it. No `0x75 30 <slot>` save exists in the app; 0x75 is only used for the battery query and factory reset.
+
+**What I changed:** `buildNsNc` and `buildNsNw` built their frames by hand and checked ranges with `assert`, which release builds strip. An out-of-range slot or algorithm would be masked, sent, and then dropped by the firmware with no error (it rejects slot > 8 and algorithm > 3). Both now go through the shared frame helper and throw `ArgumentError` on bad values. The bytes sent for valid input are unchanged.
+
+I deliberately did not add a version byte, nonce or CRC to NC/NW. The handler in our firmware (`stock_chain_firmware.cpp`) reads the packed data straight from byte 8 of the message and has no nonce or CRC check, so adding them would break these commands. All current callers pass values in range.
+
+**Framing vs. the reference:** the reference client only covers NG and NV. Our read and write builders produce exactly the same bytes, and reply validation matches it. The one difference is that our reads send slot 0 instead of 127, and the spec says the firmware ignores the slot on reads.
+
+**Constraints:** no firmware files were touched, and nothing sends CC 29, 30 or 83 or SysEx `F0 43 58 40`. The amp code explicitly skips CC 27 and never sends CC 29 or 30.

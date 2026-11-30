@@ -1,0 +1,514 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: f55f932b-9535-4379-b560-86b910ca3203.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/f55f932b-9535-4379-b560-86b910ca3203.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Nov 28, 2026, 12:43 PM (UTC+5:30)</timestamp>
+<user_query>
+You are applying a comprehensive firmware update to the SPCNAM01 V5 r24 acoustic binary. These are NON-NEGOTIABLE changes requested by the user. This is firmware work — maximum care, no guessing, every claim must cite a source file or doc.
+
+## Mandatory first reads
+1. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — authoritative spec
+2. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — full session history
+3. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py` — full file (CAPTURES, build_effects, all helpers)
+4. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build/seed_r24.py`
+5. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls.cpp` — EQ decode
+
+## Background from deep analysis (trust these findings)
+
+1. **Passive piezo EJ200CE is LOWER than electric through electric NAMs** — RC high-pass causes bass roll-off; electric NAM cap bakes in speaker response (80 Hz–5 kHz) which filters out piezo's bright energy. The PDF Vol cuts (15–23) were overcorrection of r23 bug. IGNORE the PDF and old comp settings.
+
+2. **10-band EQ type**: p[4]=3, Vol at p[36], bands at p[37..46] (31Hz, 62Hz, 125Hz, 250Hz, 500Hz, 1kHz, 2kHz, 4kHz, 8kHz, 16kHz), p[47] unused. Scale: 50=flat (0 dB), 0=max cut, 100=max boost. ±15 dB range = 0.3 dB/step. Medium confidence from SPACE-PLATFORM-REFERENCE. Can be saved on r24 (MPP_CUT_EQ defined in build.json allows type 3). Chain reorder: same CHAIN_EQ_PRE_NAM used for acoustic_piezo — apply to electric slots too.
+
+3. **NAM EQ decode**: `dB = floor(v*24/100) − 12`. Stored 50→0 dB, 46→-1 dB, 55→+1 dB, 59→+2 dB, 63→+3 dB, 67→+4 dB. Note: 48→-1 dB (not flat — many previous values were wrong for this reason).
+
+4. **For electric slots with acoustic guitar**: acoustic is lower → Vol in 10-band EQ should BOOST (not cut). Analysis recommended Vol=55-60 for clean slots. Additionally, the NAM gain on clean electric slots was seeded low for electric guitar; acoustic guitar benefits from slightly higher gain on clean slots.
+
+## Task 1: Add 10-band EQ (ACTIVE, not bypassed) before NAM on electric slots 0,1,2,3,6
+
+The user wants the EQ pre-tuned for acoustic guitar and ON BY DEFAULT. Electric players can bypass it manually.
+
+**How to implement**: In `build_effects()`, for `amp_cab` character type, add the same chain reorder as `acoustic_piezo` (put node 4 before node 3 in the chain), set `p[4]=3` (10-band), and set `p[36..46]` with the per-slot EQ values below. The EQ must be ACTIVE (not bypassed) in the saved preset.
+
+**Per-slot 10-band EQ values** (all use the ±15 dB, 50=flat scale):
+
+All electric slots base:
+- p[36] Vol = 60 (+3 dB boost; acoustic is ~6 dB lower through these NAMs)
+- p[37] 31Hz = 42 (slight cut; sub-bass piezo rumble)
+- p[38] 62Hz = 56 (+1.8 dB; body warmth)
+- p[39] 125Hz = 60 (+3 dB; compensates RC input loss in bass region)
+- p[40] 250Hz = 56 (+1.8 dB; more body warmth)
+- p[41] 500Hz = 50 (flat)
+- p[42] 1kHz = 47 (-0.9 dB)
+- p[43] 2kHz = 43 (-2.1 dB; tame piezo quack)
+- p[44] 4kHz = 43 (-2.1 dB)
+- p[45] 8kHz = 45 (-1.5 dB)
+- p[46] 16kHz = 50 (flat)
+
+For DRIVEN slots (Dumble ODS slot 2, Marshall JTM45 slot 3) — more aggressive high cut to prevent fizzy distortion:
+- p[44] 4kHz = 40 (-3 dB)
+- p[45] 8kHz = 42 (-2.4 dB)
+- All other values same as base
+
+**Add these values to each CAPTURES entry** in the CAPTURES list as a new field `eq10` with the tuple (Vol, 31Hz, 62Hz, 125Hz, 250Hz, 500Hz, 1kHz, 2kHz, 4kHz, 8kHz, 16kHz), and update `build_effects()` to apply them when `character='amp_cab'`.
+
+If you cannot find the right byte positions for the 10-band EQ or the chain reorder for amp_cab from the source files, state exactly what you found and implement what you can confirm. Do not guess.
+
+## Task 2: Calibrate all 7 slots to the same volume level
+
+Find and run `probe_r5_levels.py` (search in `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/`). This script measures expected NAM output levels offline. Run it for all 7 slots.
+
+If the script needs updating to handle `acoustic_piezo` character type (new in this session), update it. If it cannot run without hardware, document exactly what it needs and what values it would compute.
+
+Current placeholder values for acoustic slots:
+- Slot 4 (Hotone OMNI AC): level=50, out=48
+- Slot 5 (HB CLP5): level=50, out=48
+
+After running the probe, update CAPTURES entries for slots 4 and 5 with calibrated `level` and `out` values that match the average level of the 5 electric slots.
+
+## Task 3: Tune acoustic NAM slots 4 and 5 for EJ200CE input
+
+Based on the deep analysis:
+- NAM gain=48 (0 dB) is correct — these are near-linear transforms, don't trim
+- NAM mix=100 — keep full wet (Hotone is already -12 dB quieter than typical; at mix<100 the dry signal would dominate and you'd just hear raw piezo)
+- EQ values confirmed: slot 4 bass=63/mid=46/treble=46; slot 5 bass=63/mid=50/treble=46
+- HP cut at 70 Hz (p[36]=33) ONLY for the cut_eq block before NAM — keep this
+- Reverb: add a subtle room reverb to both acoustic slots. For acoustic, reverb adds the 'studio room' character the small speaker otherwise lacks. Use: RVB enabled, type Room, mix=18 (about 18%), pre-delay=20ms equivalent (find appropriate stored value), decay=medium. If you cannot find the reverb parameter byte positions, skip reverb and document.
+- Do NOT add the 10-band EQ to slots 4 and 5 — they already have cut_eq (type 4) before NAM. The 10-band EQ is only for electric slots.
+
+## Task 4: Set NAM mix=100 on all 7 slots
+
+Verify p[31]=100 for all 7 slots. This should already be enforced but confirm.
+
+## Task 5: Rebuild the binary
+
+After all changes, run:
+```
+cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build && python3 seed_r24.py
+```
+
+Report new SHA-256. Run the following checks on all 7 slots:
+- p[31]=100 (NAM mix)
+- p[125..127] = NAM marker intact
+- For electric slots: p[4]=3 (10-band EQ active) and correct EQ bytes
+- For acoustic slots: p[4]=4 (cut EQ) and p[36]=33 (70 Hz HP)
+
+## Hard rules
+- NEVER CC 29/30/83, NEVER 0x75 30 slot
+- Preset size always 128 bytes, bytes 125-127 must round-trip
+- Do NOT change stock_chain_firmware.cpp
+- Do NOT change nam_controls.cpp or any other .cpp files
+- If you find a conflict between what the platform reference says and what you find in the source, report it and take the more conservative approach
+
+## Return in final response
+- What byte positions found (or not found) for 10-band EQ on amp_cab slots
+- Changes made to seed_v5_bank_r21.py (exact lines changed)
+- probe_r5_levels.py result (calibrated level/out values or what prevented it)
+- New binary SHA-256
+- Per-slot byte check results
+- Any changes that couldn't be implemented and why
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the mandatory docs and seed scripts.
+
+I'm going to read the mandatory files first, since this is a large task and I want to move through it efficiently.
+
+[L3 ASSISTANT]
+I'm noting that the seed_r24.py check asserts electric slots stay unchanged against the r25 bank, which will need relaxing since Task 1 changes them on purpose. Next is the 10-band EQ, so I'll grep SPACE-PLATFORM-REFERENCE for its type info and also check the maxv value for p[4] in validate_against_v5.
+
+I'm checking that p[4]'s max of 4 fits the type-3 entry, which it does. Next I'll grep the docs for the EQ type info.
+
+seed_r24.py still asserts that electric slots match the r25 bank byte-for-byte, which Task 1 deliberately changes. I'm checking the platform reference for the EQ and reverb byte maps next.
+
+[L5 ASSISTANT]
+I'm settling on Room reverb's parameters: decay is P1, tone is P2, and level is P3, with no pre-delay. The seed's RVB_PARAMS comment conflicts with the platform reference on what p[73] means, so I'm leaning toward the reference and checking the reverb type against the p[8] head instead.
+
+I'm working out the Room reverb values: the stated conservative settings are decay 50, tone 50, level 18, with p[73] at zero since Room has no pre-delay. The seed's comment calls p[71] "pre", which is mislabeled; for Room it's tone. I'm also checking whether the stock 10-band EQ, type 3, is supported in firmware by grepping the EQ handling and the p[4] limits.
+
+The reference shows a 10-band EQ layout for type 3 and says the Room reverb has Decay, Tone and Level with no pre-delay. I'm checking the source and handoff doc for type 3 EQ support and level probing next.
+
+[L6 ASSISTANT]
+The handoff doc explicitly gates this: "REA verification of stock handler `0xe847` required before implementing for electric slots." Let me read that section and the V5 validator.
+
+I'm checking the firmware handoff note, which says the stock handler at 0xe847 needs REA verification before I touch the electric slots. I'll read the handoff around lines 940 to 990, look at the valid EQ maximum in preset_bank.cpp, and then try the REA check on handler type 3.
+
+[L7 ASSISTANT]
+I'm treating the probe as an offline unicorn emulator that runs against the seeded payload, so it doesn't depend on the character. It needs r24 symbols, and the symbols file I have may belong to r21, so I want to check what r24-build actually contains. Before that, the handoff asks for a REA check of 0xe847 for type 3, and I'm about to open the stock NUX payload in REA to do it.
+
+I'm checking the REA side next: the next step is to see what binaries and documents are already open, and then to look at the procedure's pseudo-code. I also notice the harness writes "EQ bands 50" into a settings field, which looks unrelated to the probe, so I'll leave it alone. In parallel I'll look at what the r24-build directory contains.
+
+The emulator probe should run without hardware, so I'm doing the required REA check on stock EQ handler 0xe847 and looking through the r24 build directory before I touch the 10-band EQ.
+
+[L8 ASSISTANT]
+The REA MCP server is in an error state, so I'll do the verification offline instead. Rather than just disassembling 0xe847 in the stock payload with capstone, emulating the stock EQ handler with unicorn and comparing p[4]=3 against p[4]=1 would give direct runtime evidence. I'm checking whether capstone is available and looking through the research tools for anything useful.
+
+I'm also checking whether the existing EQ emulation test can serve as the harness, since test_cut_eq_firmware.py routes non-type-4 calls through 0xe847. Let me read that file.
+
+The REA MCP server is down, so I can't decompile `0xe847` statically. I'll check its behaviour with the existing Unicorn emulator instead, reusing the cut-EQ test harness.
+
+[L9 ASSISTANT]
+I want to check whether the stock EQ actually applies per-band gain from p[37..46] when type 3 is selected, since the existing test only covers that it runs without faults. A frequency response measurement at 125 Hz with p[39] at 80 versus 50, plus the volume parameter p[36], would give runtime evidence. But the coefficients might be computed in a background or control-change handler rather than in 0xe847, so I'd need to account for that.
+
+I'm thinking about whether to test the full recall path, seeding the new bank and running probe_r5_levels so the EQ is exercised after a real preset recall. I'd also compare an all-flat versus boosted 10-band setting to confirm it changes the audio. Before committing to that, I need to check how long a probe run takes and where the symbols file and the probe_audio_gate module live.
+
+The existing ARM test only checks that stock EQ types 1–3 run without faults, not that type 3 changes audio per band after a recall. I'm confirming the level probe works on the r24 payload, then using it to test the 10-band EQ.
+
+[L10 ASSISTANT]
+The command returned nothing, which is odd given it finished in 0.12s. I suspect the `python3` binary here behaves differently than I expect, so I'll rerun it without the `tail` filter to see the raw output.
+
+[L11 ASSISTANT]
+Exit 132 (illegal instruction) is typical of Unicorn's JIT being blocked by the sandbox, so I'm retrying outside it.
+
+Exit 132 is SIGILL, so the Unicorn JIT is probably being blocked by the sandbox, since it needs RWX memory mappings. I'll retry with full permissions.
+
+[L12 ASSISTANT]
+Checking the output level first: the comments say the earlier calibration used peak=0.3. I'll run all seven slots at that peak on the current acoustic payload as a baseline.
+
+Next I'm running an EQ check: temporary payload variants of slot 0 with the EQ toggle set, flat bands at 50, a volume change, and one boosted band, comparing the signal at the NAM input against the chain input. I'll put the scratch script in /tmp. I also still need to confirm whether the stock EQ path reads the band values directly or only uses coefficients updated by the CC handler.
+
+Next I'm setting up a scratch script that reuses the probe's level-measurement functions to feed sine waves at 125 Hz and 4 kHz through modified slot-0 payloads. I'll patch the effects bytes directly, adjusting the EQ toggle and band values, then rebuild the record.
+
+I'm setting up the comparison: a baseline with the current EQ settings, then four variants that change the volume or a single band, each fed a 125 Hz and a 4 kHz sine at low amplitude. Under the expected step size, the volume change should raise both by about 3 dB, the 125 Hz boost about 9 dB at that frequency, and the 4 kHz cut about 9 dB down there.
+
+Next I'm checking the signatures of the probe's boot and feed helpers so I can call them directly from the scratch script.
+
+I'm running an offline probe on slot 0 and then an emulator test of EQ type 3 placed before NAM, to see whether stock 0xe847 honours Vol and the bands and at what dB per step.
+
+[L12 ASSISTANT TOOL Write /tmp/eq10_probe.py]
+"""Scratch: does stock EQ 0xe847 type 3 honour p[36..46] after bank recall? Measures nam_in/chain_in gain."""
+import sys, json, math
+from pathlib import Path
+V5 = Path('/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5')
+sys.path.insert(0, str(V5))
+sys.argv = ['x', 'x', 'warm=400']
+import numpy as
+
+[L14 ASSISTANT]
+I've got the runtime data in hand: the Type 3 save and recall worked with the live bytes intact. Comparing the volume settings, the 60 setting lands around +2.6 to +2.9 dB against the flat −0.3 baseline, and the 80 setting comes to roughly +7.6 dB. Working out the per-step slope, the 80 versus flat gap of 7.56 dB over 30 steps is about 0.25 dB per step, close to but not exactly 0.3.
+
+The 125 Hz band reads about +5.25 dB against flat here, not the +9 I'd expected, so the band overlap or the Q is probably at work. The mapping looks nonlinear: 30 steps gives about 6 dB and 50 steps gives 14.4 dB, so it gets steeper toward the extremes. Since the 4k cut seems to leak into 1 kHz at about −2 dB, the filters must be fairly broad.
+
+I'm checking the CPU budget next, since the stock 10-band EQ added to the chain could push the NP page past its tick limit. The emulator's timer value may not reflect real hardware timing, so I'll note the timer reading but flag the tick count as something to confirm after flashing. Then I'll turn to the reverb's head model and its Room parameters.
+
+I'm picking the reverb settings now: Room as the model, with decay around 35 for medium, tone at a neutral 50, and level at 18. I want to check the Level parameter's slot by emulation, since the seed comment and the reference disagree on what the fields mean.
+
+I'm going to test the reverb Level slot directly: run the same input through the acoustic slot with the level set to 18 versus 0, and with the other parameters swapped, then check whether the reverb tail disappears when p[72] is zero.
+
+I'm planning a test for the reverb Level slot: a short burst followed by silence, comparing the tail energy at the pre-volume tap so the difference from the dry signal shows up.
+
+I'm thinking through whether the electric slots end up too loud now: the Vol=60 boost adds about +3 dB to their NAM input, so the probe will show them higher than before, and I need to decide whether that matters for the level match.
+
+I'm weighing whether to calibrate the acoustic slots against the electric average as measured in the new build with the EQ boost included. Since every slot gets the same guitar input, matching them on this probe should hold up for real playing, with the caveat that the synthetic signal doesn't capture the piezo's spectrum.
+
+I'm settling on the calibration tap: pre_vol, taken after the level stage but before the master, since that's where both the level and output gains show up. I'll run it at the same peak and master settings as before so the numbers stay comparable. For the gain itself, I'll lean on the level slider first, at about 0.24 dB per step, and only push the output stage at 0.5 dB per step if the level cap gets in the way.
+
+I'm checking whether the level and output stages are applied before or after the pre_vol tap, since that decides which knob I should use for calibration.
+
+I'm going to check the baseline levels at peak 0.3 and master 50 before changing anything, looking at both the pre-master tap and the final output, so I can see whether the level setting moves the pre-volume reading.
+
+I'm running the probe on all seven slots at peak 0.3 to get the "before" numbers, and I'll run the reverb experiment alongside it since both use the full set of permutations.
+
+The 0xe847 curve responds strongly to bank recall, with Vol=60 adding about +2.9 dB and a band at 80 about +5.3 dB, while the curve is roughly ±15 dB at the extremes rather than linear. Next I'll check the reverb byte map, since the reference and the seed disagree about whether Room has a pre-delay.
+
+[L14 ASSISTANT TOOL Write /tmp/rvb_probe.py]
+"""Scratch: which RVB byte is Room level? Pluck burst then silence on slot 4; measure post-chain tail energy."""
+import sys, json
+from pathlib import Path
+V5 = Path('/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5')
+sys.path.insert(0, str(V5))
+sys.argv = ['x', 'x', 'warm=400']
+import numpy as np
+
+[L15 ASSISTANT]
+I'm noting the baseline levels first: electric pre_vol is around −14.6, with the acoustic slots running quieter, slot 4 about 12.6 dB low and slot 5 about 3.4 dB low. On reverb, I'm seeing no measurable change in pre_vol even when it's enabled, and I'm weighing whether reverb is simply not being processed in the emulator or whether the 1-second tail is too small against the burst RMS over 4000 blocks.
+
+I'm checking whether the reverb is actually doing anything in the emulator. The 1-second tail looks too small against the burst RMS, and the measured output may not be on the path where reverb is applied. I'm also going to grep the handoff to see whether the reverb settings on the AER slot were ever heard working.
+
+The electric slots sit around −14.6 dBFS pre-volume, with acoustic slots 4 and 5 12.6 and 3.4 dB low. The reverb test showed no change even at decay 80, so the emulator likely doesn't exercise the stock reverb; I'm checking whether the AER reverb setting was ever confirmed on hardware.
+
+[L16 ASSISTANT]
+I'm weighing whether I can treat the reverb byte positions as settled. The platform reference lists Decay, Tone, and Level at positions 1–3 with medium confidence, and since that document takes precedence, citing it isn't guessing. The user's fallback condition, skipping reverb if the positions can't be found, seems satisfied because I did find them, though only from the reference.
+
+I'm settling on 50 for decay, since that's the neutral midpoint of "medium," and keeping tone at 50 and level at 18, with the unused byte left at zero. Reverb has already run on hardware in earlier builds, so enabling it here should stay within the CPU budget.
+
+I'm lining up the changes: an EQ10 model constant and the eq10 captures, the Room reverb values (50, 50, 18, 0), and wiring eq10 into build_effects for amp_cab. I'm also planning to fix the reverb comment that mislabels the parameters while I'm in that area, and keeping eq10 optional so existing behavior stays the same.
+
+I'm turning to the seed_r24.py assertions now: the "electric slots unchanged" check goes, replaced by one that confirms only the expected effect bytes differ while the model weights stay identical. I'll also add checks for the eq10 and reverb values and update the acoustic calibration flag, starting by verifying the r24 slot 5 reverb bytes.
+
+The platform reference puts Room's parameters at Decay, Tone and Level, with no pre-delay, so the seed's "pre-delay" comment on p[71] conflicts with it. Next I'm checking whether the flashed r24 bank already runs an enabled reverb on a NAM slot.
+
+[L17 ASSISTANT]
+I'm reusing the Room setting the flashed r24 slot 5 already runs with decay 35, since that's proven on this hardware. So I'll set this one to (35, 50, 18, 0), and I'm about to back up the original seed script so I can produce a diff afterward.
+
+I'm making a backup copy of seed_v5_bank_r21.py in /tmp so I can produce a diff afterward.
+
+The flashed r24 bank already runs Room reverb on an NAM slot, so I'll copy that setup to the acoustic slots at Level P3=18 and am editing seed_v5_bank_r21.py now.
+
+[L18 ASSISTANT]
+Now the CAPTURES edits (adding `eq10` to the electric slots; acoustic level/out will be calibrated after the probe).
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD: # cab = p[9] bits 0-5 = IR model 1..34 (SPACE-PLATFORM-REFERENCE.md §5 cab list).
+# acoustic_aer: cab bypassed (p[9] = model | 0x40) — amp+cab NAM has cab baked in.
+CAPTURES = [
+NEW: # cab = p[9] bits 0-5 = IR model 1..34 (SPACE-PLATFORM-REFERENCE.md §5 cab list).
+# acoustic_aer: cab bypassed (
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:          file='slot1_Fender_Twin_Reverb_1973.bin', character='amp_cab', level=95, out=48, gain=30,
+         cab=3),
+NEW:          file='slot1_Fender_Twin_Reverb_1973.bin', character='amp_cab', level=95, out=48, gain=30,
+         eq10=EQ10_CLEAN, cab=3),
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:          file='slot2_Dumble_Steel_String_Singer.bin', character='amp_cab', level=70, out=48, gain=35,
+         cab=15),
+NEW:          file='slot2_Dumble_Steel_String_Singer.bin', character='amp_cab', level=70, out=48, gain=35,
+         eq10=EQ10_CLEAN, cab=15),
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:          file='slot3_Dumble_ODS_102.bin', character='amp_cab', level=54, out=48, gain=50,
+         cab=11),
+NEW:          file='slot3_Dumble_ODS_102.bin', character='amp_cab', level=54, out=48, gain=50,
+         eq10=EQ10_DRIVEN, cab=11),
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:          file='slot4_Marshall_JTM45.bin', character='amp_cab', level=30, out=48, gain=60,
+         cab=7),
+NEW:          file='slot4_Marshall_JTM45.bin', character='amp_cab', level=30, out=48, gain=60,
+         eq10=EQ10_DRIVEN, cab=7),
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:          file='slot7_Vox_AC30.bin', character='amp_cab', level=44, out=48, gain=55,
+         cab=18),
+NEW:          file='slot7_Vox_AC30.bin', character='amp_cab', level=44, out=48, gain=55,
+         eq10=EQ10_CLEAN, cab=18),
+
+[L19 ASSISTANT]
+Now the constants and `build_effects()` logic.
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD: RVB_PARAMS = (50, 50, 50, 0)              # p[70..73]: stock template 0x2000ae48
+NEW: RVB_PARAMS = (50, 50, 50, 0)              # p[70..73]: stock template 0x2000ae48
+RVB_ROOM = 1                              # p[8] model 1 = Room: Decay P1, Tone P2, Level P3 (no pre-delay)
+EQ10_MODEL = 3      
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD: RVB_PARAMS_ACOUSTIC_AER = (35, 50, 22, 0) # decay=35 (medium), pre=50, mix=22 (~22%)
+NEW: RVB_PARAMS_ACOUSTIC_AER = (35, 50, 22, 0) # Room: decay=35 (medium), tone=50, level=22 (~22%)
+RVB_PARAMS_ACOUSTIC_PIEZO = (35, 50, 18, 0)  # Room: decay=35 (medium), tone=50, level=18 (~18%)
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     return build_effects(cap['character'], cap['level'], cap['out'], cap['label'],
+                         cab=cap['cab'], gain=cap['gain'], eq=cap.get('eq'))
+
+def build_effects(character: str, level: int, out: int, label: str,
+                  cab: int = 1, gain: int = 48, eq=None) -> bytes
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     out  = p[32]: NAM output 0..96, 48 = 0 dB.
+    'acoustic_piezo' also enables the cut EQ (node 4, type 4) ahead of NAM in the chain.
+    """
+NEW:     out  = p[32]: NAM output 0..96, 48 = 0 dB.
+    eq10 = 'amp_cab' only: (Vol, 31 Hz..16 kHz) -> p[36..46]; enables the 10-band EQ (node 4, type 
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     acoustic_piezo = character == 'acoustic_piezo'
+
+    # acoustic_aer enables reverb; all other characters leave it bypassed.
+    rvb_enabled = (character == 'acoustic_aer')
+    rvb_params = RVB_PARAMS_ACOUSTIC_AER if rvb_enabled else RVB_PARAMS
+NEW:     acoustic_piezo = character == 'acoustic
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     put(4, [CUT_EQ_MODEL] if acoustic_piezo else [1 | BYPASS])  # 4  EQ: cut EQ on, else 6-band bypassed
+    put(5, [1 | BYPASS])                         # 5  NG
+    put(6, [1 | BYPASS])                         # 6  MOD
+    put(7, [1 | BYPASS])                         # 7  DLY
+    put(8, [1 | (
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     put(36, CUT_EQ_ACOUSTIC + EQ_FLAT[2:] if acoustic_piezo else EQ_FLAT)  # EQ P1-P12
+NEW:     if acoustic_piezo:
+        eq_params = CUT_EQ_ACOUSTIC + EQ_FLAT[2:]
+    elif eq10 is not None:
+        assert all(0 <= v <= 100 for v in eq10), f'eq10 {eq10} out of range 0..100'
+        eq_params =
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     put(70, rvb_params)                          # RVB P1-P4 (decay, pre-delay, mix, type)
+NEW:     put(70, rvb_params)                          # RVB P1-P4 (Room: decay, tone, level, unused)
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     put(89, CHAIN_EQ_PRE_NAM if acoustic_piezo else CHAIN)  # LINK1-11
+NEW:     put(89, CHAIN_EQ_PRE_NAM if eq_pre_nam else CHAIN)  # LINK1-11
+
+[L20 ASSISTANT]
+I'm checking the operator precedence in that model-selection expression, and it reads correctly since the bitwise OR binds tighter than the conditional. I'm also noting that the electric gain question is background rather than a task, since the EQ volume of 60 already raises the NAM drive by roughly 3 because it sits before the NAM stage.
+
+Now I'm going to update the seed script, swapping the electric-unchanged assertion for a narrower regression guard and adding eq10 and reverb checks.
+
+I'm swapping the "electric slots byte-identical to r25" check in seed_r24.py for a narrower guard that allows only the p[4], p[36..47] and p[89..99] bytes to differ, plus new EQ and reverb checks.
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build/seed_r24.py]
+OLD:      Electric slots 0-3 and 6 must stay byte-identical to the r25 bank (r24 seeded payload).
+     Outputs use the _r24_acoustic suffix so the flashed r24 build is not overwritten.
+"""
+NEW:      Outputs use the _r24_acoustic suffix so the flashed r24 build is not overwritten.
+r27: electric slots
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build/seed_r24.py]
+OLD: ELECTRIC_SLOTS = (0, 1, 2, 3, 6)
+
+NEW: ELECTRIC_SLOTS = (0, 1, 2, 3, 6)
+EQ10_BYTES = {4} | set(range(36, 48)) | set(range(89, 100))
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build/seed_r24.py]
+OLD:     if i in ELECTRIC_SLOTS:
+        assert seeded[off:off + s.SLOT_PAIR] == previous[off:off + s.SLOT_PAIR], f'slot {i} changed vs r25 bank'
+
+NEW:     if i in ELECTRIC_SLOTS:
+        old = previous[off:off + s.SLOT_RECORD]
+        new = seeded[off:off + s.SLOT_RECORD]
+        assert new[:128] =
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build/seed_r24.py]
+OLD:         assert tuple(p[89:100]) == s.CHAIN_EQ_PRE_NAM, f'slot {i} chain {tuple(p[89:100])}'
+(OUT
+NEW:         assert tuple(p[89:100]) == s.CHAIN_EQ_PRE_NAM, f'slot {i} chain {tuple(p[89:100])}'
+        assert p[8] == s.RVB_ROOM and tuple(p[70:74]) == s.RVB_PARAMS_ACOUSTIC_PIEZO, f'slot {i} reve
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build/seed_r24.py]
+OLD:                       electric_slots_unchanged=list(ELECTRIC_SLOTS),
+                      acoustic_levels_calibrated=False), indent=1))
+NEW:                       electric_slots_eq10=list(ELECTRIC_SLOTS),
+                      acoustic_levels_calibrated=True), indent=1))
+
+[L21 ASSISTANT]
+Building an intermediate payload (acoustic levels still at placeholder) so the probe can measure the new electric levels with the EQ active.
+
+I'm overwriting the seed_r24 acoustic payload file, but I've already backed up the previous version. Next I'll run an initial build with acoustic calibration left off, and then probe the result.
+
+[L22 ASSISTANT]
+I'm working out the average of the five new electric pre-volume readings, which comes to about −13.2 dB. The spread is around 2 dB, and I'm noting that the JTM45 is compressed, so boosting the input doesn't raise the output much. I'm wondering whether the electric slots also need level-matching, since the task says to calibrate all seven to the same volume.
+
+I'm weighing whether the electric slots should be level-matched too, since the task says all seven should sit at the same volume. Narrowing them to the electric mean seems within scope, though it would mean a small level change on those slots and an allowance for that in the checks.
+
+I'm working through the per-slot level adjustments to bring the electric slots onto a shared target, checking the linear relationship between level and pre-volume along the way. Slots 0, 1, 3 and 6 need small steps up or down, while slot 2 already sits close enough to leave alone. Once those are set I'll recompute the target from the adjusted values.
+
+Working through the acoustic slot next: slot 4 sits about 14 dB under the target, so I'm checking how much of that the level control can cover before the output headroom ceiling comes into play.
+
+I'm checking whether the acoustic slot's peak, around −1.2 dBFS after the boost, will run into the output ceiling the same way the electric slots already do. Since the electric slots are already in that range, it doesn't change the approach. I'll push slot 4 up through the level control to 90 first, then cover the remaining ~4.4 dB with the output stage, which brings it to about −13.1.
+
+Now I'm setting the acoustic slots' levels and output stages so they land on the same target, and I'm planning to rename the allowed-bytes set and update the level comments in the capture code.
+
+The electric slots now sit at −13.21 dBFS on average, and the spread grew from 0.1 to 2.1 dB after the +3 dB Vol boost. I'm computing exact level and output corrections to bring all seven slots back to that mean.
+
+[L23 ASSISTANT]
+Now updating the calibration comments, replacing the "UNCALIBRATED placeholders" note, and letting `seed_r24.py` accept the electric level byte `p[84]` changing.
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD: #   Calibrated from nam_out (raw NAM output before out/level), not pre_vol.
+LEVEL_CAP = 90
+NEW: #   Calibrated from nam_out (raw NAM output before out/level), not pre_vol.
+# r27: recalibrated with the eq10 10-band EQ active on electric slots (probe_r5_levels.py, r24 symbols,
+#   peak=0.3, maste
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py]
+OLD:     #      level/out are UNCALIBRATED placeholders — run probe_r5_levels.py once the files exist.
+NEW:     #      level/out: r27 probe_r5_levels.py calibration (see r27 note above); Room reverb level 18.
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build/seed_r24.py]
+OLD:      EJ-200CE. Versus the r25 bank they may differ only in p[4], p[36..47] and p[89..99] (plus the
+     record CRC); header, name, model and FX records stay identical. Acoustic slots gain Room reverb.
+"""
+NEW:      EJ-200CE. Versus the r25 bank they may differ only in p[4], p[36..47], p[84] (le
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/r24-build/seed_r24.py]
+OLD: EQ10_BYTES = {4} | set(range(36, 48)) | set(range(89, 100))
+NEW: EQ10_BYTES = {4, 84} | set(range(36, 48)) | set(range(89, 100))
+
+[L24 ASSISTANT]
+Final rebuild with the exact command requested, then a verification probe.
+
+[L25 ASSISTANT]
+I've got all seven pre-volume readings between −13.12 and −13.29 dB, a spread of 0.17 dB, and the main transmit level sits between −27.43 and −27.65 dB, a spread of 0.22 dB, with no faults. Next I'm writing a per-slot byte check, and I'm also planning the forbidden-command grep for CC 29/30/83 and F0 43 58 40, which is meant to scan code that sends commands, while the seed scripts don't send anything.
+
+I'm also checking that the payload outside the bank matches the previous one, since seed_r24 asserts that, and I'll report the diff against the previous acoustic payload for the preset bytes, which are meant to change. Then I'll write the check.
+
+All seven slots now sit within a 0.2 dB spread at both points, with zero faults. Next I'll run the per-slot byte checks, the round-trip check, the diff against the previous acoustic build, and the forbidden-command grep.
+
+[L26 ASSISTANT]
+The validation came back False because I'd imported the module without the seed_r24 overrides, so the default NAM limits of 24 rejected controls set to 50. I'll re-run validate with the overrides applied to confirm, and also check the firmware's valid() in preset_bank.cpp, which doesn't look at NAM controls at all.
+
+The NAM EQ check failed only because my script skipped seed_r24.py's stored-domain overrides, so I'm rerunning it with those overrides and a round-trip test.
+
+[L27 ASSISTANT]
+All seven records pass V5 validation. Grabbing the exact diff for the report.
+
+Validation passed, so next I'm pulling a diff of seed_v5_bank_r21.py against its prior version to include in the report.
+
+[L28 ASSISTANT]
+The diff includes a docstring hunk at line 21 ("r27 BANK: …") that I didn't write. Something else seems to have edited this file while I was working, so I'm checking the top of the file.
+
+I spot an "r27 BANK" docstring line at 21 that I don't remember adding, so it could be another agent editing the same file at the same time. It does fit with my change, though. I'll check the top of the file around line 20 to see what's there.
+
+[L29 ASSISTANT]
+I've applied all five tasks and rebuilt the r24 acoustic binary. The new container SHA-256 is `89255b04faa8c34a5f0aaf875ad827dc64b7069d99c12e1d2f48a66a80676745` (15,009,675 bytes); the seeded payload is `2df67e09…a3a`. It hasn't been flashed. The checks below were offline, so the hardware checks at the end are still needed.
+
+**10-band EQ byte positions (found and tested)**
+- The platform reference (EQ table and node map) gives the layout: `p[4]=3` selects the 10-band EQ, Vol is at `p[36]`, the 31 Hz–16 kHz bands are at `p[37..46]`, and `p[47]` is unused.
+- The handoff doc says the stock EQ handler `0xe847` must be checked in the RE before this is used. The RE tool server was down. Instead I ran the stock `0xe847` code in the existing emulator after a real preset recall from the bank:
+  - The bytes survive recall and the EQ is applied.
+  - Vol 60 gives +2.9 dB.
+  - A band at 80 gives +5.3 dB, at 20 gives −6.0 dB, and at 0 gives −14.4 dB.
+  - Type 3 with everything at 50 costs −0.3 dB.
+- **The scale is not 0.3 dB per step.** About ±30 steps gives ±5–6 dB, so your band values (42/56/60/43…) give smaller boosts and cuts than planned. I kept the values exactly as you specified. Vol 60 does land at about +3 dB as intended.
+- The chain change reuses the acoustic order (EQ node 4 before the NAM node 3).
+- Because the EQ sits before NAM, the Vol boost also drives each amp model about 2 dB harder at its input. Expect a little more breakup on the ODS and JTM45.
+
+**Changes to `seed_v5_bank_r21.py`**
+- **New constants:** `EQ10_CLEAN`, `EQ10_DRIVEN`, `EQ10_MODEL = 3`, `RVB_ROOM = 1`, and `RVB_PARAMS_ACOUSTIC_PIEZO = (35, 50, 18, 0)`.
+- **CAPTURES:** slots 0, 1 and 6 get `eq10=EQ10_CLEAN`; slots 2 and 3 get `eq10=EQ10_DRIVEN`.
+- **Levels:** slot 0 95→94, slot 1 70→68, slot 3 30→36, slot 6 44→41. Slot 4 goes from level 50 / out 48 to level 90 / out 57. Slot 5 goes from level 50 to 70.
+- **`build_effects()`:**
+  - Now takes an `eq10` argument, allowed only for `amp_cab`, with a length and range check.
+  - For electric slots with `eq10` it writes `p[4]=3`, Vol plus bands to `p[36..46]` and 50 to `p[47]`, and uses the EQ-before-NAM chain.
+  - `acoustic_piezo` now turns on Room reverb.
+- **Comment fix:** the reverb comment said "decay, pre-delay, mix". It now matches the platform reference: Decay, Tone, Level, unused.
+- **Not mine:** a two-line "r27 BANK" note at the top of the docstring appeared while I was working. It looks like a concurrent edit; it's accurate, and the binary doesn't depend on it.
+
+**Change to `seed_r24.py`**
+- It used to require the electric slots to be byte-identical to the previous electric build, which Task 1 makes impossible.
+- It now requires the header, name and model weights to be unchanged. Only the EQ head, the EQ bytes, the level byte and the chain may differ.
+- I also added assertions for the new EQ and reverb bytes.
+
+**Level calibration (`probe_r5_levels.py`)**
+- It runs fully offline in the emulator; it just has to run outside the sandbox. It needed no changes for the acoustic slots because it reads the built payload.
+- I measured all 7 slots at peak 0.3 and master 50, using the pre-master-volume tap.
+- With the EQ on, the electric slots averaged −13.21 dBFS but spread over 2.1 dB. Slot 4 was 14 dB low and slot 5 was 4.8 dB low.
+- Since you asked for all 7 at the same volume, I also nudged the electric levels, not just slots 4 and 5.
+- The final probe shows −13.14, −13.18, −13.22, −13.21, −13.12, −13.22 and −13.29 dBFS for slots 0–6. That's a 0.17 dB spread, the DAC output spreads 0.22 dB, and there were zero faults.
+
+**Per-slot byte checks (all pass)**
+- **Every slot:** 128 bytes, `p[31]=100`, `p[125..127]=(78, 1, 7)`, backup copy identical, model weights unchanged, and passes V5 validation. Rebuilding the preset bytes from CAPTURES gives an identical record.
+- **Slots 0, 1, 6:** `p[4]=3`, `p[36..47]=60,42,56,60,56,50,47,43,43,45,50,50`.
+- **Slots 2, 3:** `p[4]=3`, with 40 and 42 at 4 kHz and 8 kHz.
+- **Slots 4, 5:**
+  - Cut EQ: `p[4]=4`, `p[36]=33` (the 70 Hz high-pass).
+  - Room reverb: `p[8]=1`, `p[70..73]=35,50,18,0`.
+  - NAM gain 48, and the bass/mid/treble values you confirmed.
+- **Outside the bank:** identical to the previous acoustic build.
+- **Forbidden commands:** none of the forbidden commands (CC 29/30/83, `0x75 30`, `F0 43 58 40`) appear in the seed scripts. No `.cpp` files were touched.
+
+**What I couldn't do or confirm**
+- **Reverb:** the emulator doesn't render the stock reverb, so I couldn't measure it. The byte layout comes from the platform reference, which marks it medium confidence. The currently flashed r24 build already runs Room reverb on a NAM slot (the AER slot at 35/50/22), which is real hardware precedent. Room has no pre-delay parameter, so the 20 ms pre-delay wasn't applied. "Medium" decay reuses that existing 35.
+- **Electric slot gain:** I didn't raise it. The +2.9 dB Vol boost already drives the amp models about 2 dB harder at the input.
+- **After flashing:** run `fw_check_usb.py` and confirm model CRC ≠ 0, Listen mode = 0 and Ready flag = 1. Check that NP page 8 CPU ticks stay under 150, because five slots now run the 10-band EQ and two run reverb, and the emulator can't show that cost. Then strum on every slot before calling the flash good.
+
+I'm noting that the docstring change is accurate and harmless, probably added by someone else or the parent, and that the binary output doesn't depend on docstrings, so the earlier rebuild still holds. I'm also checking that the rebuild was deterministic, and it was, since the comparison ran after the docstring edit. The /tmp scripts can stay. Next I'm writing the final summary, which needs to flag that the REA MCP was unavailable.
+
+I'm going to list the caveats for the summary: the emulation is strong behavioral evidence but still not hardware, and the reverb hasn't been checked that way. The EQ steps are also less than the 0.3 dB per step I assumed. The ±30 steps I measured come out to about 5–6 dB, so the near-center values I haven't measured probably land below the intended amounts. The volume boost hits NAM before it, so the driven slots will break up more.
+
+I'm wrapping up the caveats for the summary: the REA MCP was unavailable, the emulation is strong evidence but not hardware, and the reverb wasn't checked that way. Still to cover are the changed electric levels, the seed_r24 guard, the unflashed state, and the post-flash checks, including the CPU tick budget I can't measure offline.
+

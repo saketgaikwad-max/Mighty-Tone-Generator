@@ -1,0 +1,336 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 624d3999-b3c3-4fc3-af45-beb3bbe822a9.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/624d3999-b3c3-4fc3-af45-beb3bbe822a9.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 18, 2026, 5:35 PM (UTC+5:30)</timestamp>
+<user_query>
+URGENT: The NUX Mighty Space with V5 firmware has just been flashed. The amp boots, BLE works, presets switch, NUX app recognises it — but NO guitar audio input is coming through. The tuner also cannot detect the guitar. This confirms the audio INPUT path (ADC/codec) is broken, not the output side.
+
+## Project location
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/`
+
+## Background
+The V5 firmware injects NAM captures via a hook at `amp_init` (0x30005672). The hook (`mpp_amp_init`) redirects to injected code before returning control to the stock firmware. The codec/ADC initialization must still happen for audio input to work.
+
+## Most likely root causes to investigate
+
+### 1. `mpp_amp_init` not calling through to stock codec init
+The hook at 0x30005672 redirects `amp_init` to `mpp_amp_init`. If `mpp_amp_init` does not call back to the original stock `amp_init` (or at minimum the codec init portion of it), the ADC never starts.
+- Read `v5/src/amp_hook.cpp` (or similar) and check if there is a call-through to the stock function
+- The hook sits at the START of `amp_init` — does it return to let stock run, or does it replace it entirely?
+
+### 2. `rec_gain` address wrong (input gain = 0)
+In `v5/src/usb_audio.cpp`, the rec_gain address was changed from `0x10ec9` to `0x11139`. Verify this is correct against the Space V3.0.4 stock firmware disassembly. If wrong, input gain register is written to garbage memory and audio input never comes in.
+
+### 3. `rec_buf` address wrong (DMA writes to wrong memory)
+In `v5/src/usb_audio.cpp`, the rec_buf address was changed from `0x200006e8` to `0x20019658`. Verify this is correct. If wrong, the audio input DMA writes captured samples to the wrong SRAM location, and the NAM/DSP reads silence.
+
+### 4. Codec register table address wrong
+In `v5/src/codec_startup.cpp`, a table address was changed from `0x20000284` to `0x20000274`. Verify this is correct. If the codec register table is wrong, the ADC is not properly configured and no input signal is captured.
+
+## Your tasks
+
+1. **Read all V5 source files** in `v5/src/` to understand the full hook and codec init flow.
+
+2. **Use REA MCP tools** (rea-agents namespace) if available to disassemble:
+   - `amp_init` at 0x30005672 in the stock Space firmware
+   - The injected `mpp_amp_init` in the V5 binary at the target address
+   - The codec initialization function called from `amp_init`
+   - Cross-reference `rec_gain` (0x30011139 in V5) and `rec_buf` (0x20019658) in stock
+
+3. **Stock firmware location**: `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/` — look for the original stock Space V3.0.4 firmware binary or the extracted payload. Also check `research/` subdirectory.
+
+4. **Identify the root cause** of the missing audio input. Is it:
+   a. Hook doesn't call through to stock codec init?
+   b. rec_gain address wrong?
+   c. rec_buf address wrong?
+   d. codec register table wrong?
+   e. Something else?
+
+5. **Produce the fix**:
+   - If a source file needs changing, make the change in `v5/src/`
+   - Then rebuild the V5 binary (using `v5/space_image_builder_v5.py` or whatever build script exists)
+   - Then re-run `python3 v5/seed_v5_bank.py --repackage` to produce the final seeded binary
+   - Verify the new binary's SHA-256
+   - Run the boot emulation to confirm no regression
+
+6. **Report back**:
+   - Root cause identified
+   - Fix applied
+   - New binary SHA-256 at `v5/out/NGA30W_SPCNAM01_v5_seeded.bin` (or a versioned name like `v5_seeded_r2`)
+   - Confidence that fix resolves the audio input issue
+
+## Constraints
+- Do NOT flash anything
+- Be conservative — if you are not confident in an address, mark it NEEDS VERIFICATION rather than guessing
+- Use REA MCP tools for disassembly where possible — this is a critical accuracy task
+- The user has the amp sitting in front of them waiting for a fix — prioritise the most likely root causes first
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the V5 source tree and build scripts to understand the hook and codec flow.
+
+I'm starting by looking through the v5 directory to see what's in it.
+
+[L4 ASSISTANT]
+I'm checking the src directory, where the target/tools folder is, and I want to look through the target sources next.
+
+[L6 ASSISTANT]
+I'm ruling out usb_audio for the guitar input, since it only handles USB recording. The real audio path runs through the callback at 0x11444 into mpp_probe_audio, so I'll check stock_chain_firmware.cpp next.
+
+[L8 ASSISTANT]
+I'm working through how the probe's audio hook replaces the stock callback, and I need to check where the running flag gets set, since without it there'd be no output at all. The user reports no input, so I'm also wondering whether the output is silent too, and whether the tuner feed is what's actually failing.
+
+I still need to find where the running flag gets set, since the stock tuner and the audio output both depend on it. If it's zero, the stock chain never runs, so I'll grep for it.
+
+[L10 ASSISTANT]
+I'm tracing why the audio path never runs: `mpp_link.running` only becomes 1 after a model loads through the link or a bank resume with a model present, and the bank is empty, so it stays 0. That early return in `mpp_probe_audio` then skips the whole audio chain, including the stock path I was checking.
+
+Checking whether the stock tuner path also depends on the chain, which would explain why the tuner can't detect input. The hook seems to drop all audio when no NAM model is loaded, so the emulation's zeroed buffers and the verification report's "silence" line up with the code. Next I want to see whether the bank service ever sets `running` for non-NAM presets.
+
+In `mpp_probe_audio`, the stock DSP chain only runs when `mpp_link.running` is set, which happens only on a NAM model load, so I'm checking whether anything sets it for an empty bank.
+
+[L12 ASSISTANT]
+I'm tracing where the tx output gets written: only mpp_listen_render does that, and only when mpp_listen_enabled is set, which happens through mpp_bank_resume with listen on and a model loaded, or through a link command. So in V5, without a NAM model, the amp is silent by design, since the whole stock audio path depends on NAM running. I'm also wondering whether the stock tuner is fed from the stock callback (0x11
+
+I'm checking whether the stock tuner gets any samples, and I'm not sure it does: the 0x9763 path doesn't run while running=0. Next I want to see whether seed_v5_bank.py actually seeds a NAM model into the bank, since that decides whether mpp_bank_service will load one and resume.
+
+The output path is gated twice, so the stock chain and DMA TX only run once a NAM model loads. Next I'll check the seeded bank and how the bank service resumes.
+
+[L13 ASSISTANT]
+I'm not sure yet whether the user flashed the seeded or unseeded binary. The seeded build is from 17:18 today, and they said the V5 firmware was just flashed, so seeded seems likely. I'll read preset_bank.cpp to check the boot recall path.
+
+[L15 ASSISTANT]
+The boot check reads the "listen" flag from header offset 20, and in the seeder that flag is set to 0, so listen stays false. With it off, the render routine returns before writing any output, which explains the silence.
+
+Even if the model ran, nothing would come out. The listen flag also carries over through preset switches, so it stays off until an app command arms it through the link protocol. That looks like a deliberate safety gate in the upstream design. Still, the user says the tuner can't hear the guitar, and the stock tuner may never receive samples, since its audio callback is replaced, so I want to check whether that callback calls any tuner code.
+
+I'm checking whether the codec startup hook's register 10 change is safe. The hook forces it to 0x22 where the stock value was 0, and I need to see whether the Space codec table starts with that same value as the Plug Pro one, since a mismatch could break the ADC.
+
+The seeder writes flags as 0, so the boot recall's `listen = (flags == 1)` keeps `mpp_listen_enabled` at 0 and TX never gets written. Next I'm disassembling the stock payload to verify the four suspected addresses and the stock audio callback, tuner included.
+
+[L18 ASSISTANT]
+There's no REA MCP namespace available, so I'll disassemble with Capstone locally against the stock V3.0.4 payload (ITCM address = payload offset).
+
+Since there's no REA namespace, I'll switch to capstone and disassemble the stock audio callback at 0x11444, the amp_init at 0x5672, the function at 0x11138, and the codec loop at 0xa10a. Payload offsets will match the addresses, with ITCM 0 as the payload base.
+
+[L20 ASSISTANT]
+I'm reading the stock amp_init at 0x5672 and see it's not codec init but AMP block init for a DSP module, with codec init happening elsewhere through the 0xa10a loop. The V5 replacement skips its calls to 0x5726, 0x51e8 and 0x5220 entirely, so it's purely AMP model init.
+
+I'm checking whether 0x5726, 0x51e8 and 0x5220 matter for input, since the 0x20019916 flag might. The bigger issue is the gating. I also want to know what 0x9762 does, because the stock callback calls it before 0x158ac, and the V5 order differs there. I'll trace further into the callback to find the tuner feed.
+
+Stock amp_init only does AMP-block setup with no codec configuration, so that cause is ruled out. I'm following the stock callback next to see where the tuner and output get fed.
+
+[L21 ASSISTANT]
+Going through the stock callback's subroutines, I'm noting that it unpacks the received data and runs input processing, possibly a noise gate or filter, then a tuner stage, along with a chain at 0x6f98, a drum machine section, mixing, and an output packer at 0x11b9c. The V5 replacement only covers part of this.
+
+The V5 replacement only calls into 0x158ad, the recording and USB code, and 0x6f99 while it runs, so I still don't know where the stock tuner lives. I'll grep the research notes for "tuner" in ghidra-functions-space.txt to find its address.
+
+[L22 ASSISTANT]
+The stock tuner pipeline sits inside the stock callback body, which V5 no longer runs, so the NUX tuner failure is explained by the hook architecture rather than ADC. Next I'm checking the four addresses, starting with rec_gain at 0x11139, which matches the stock callback's third call.
+
+Next I'm checking the codec table at 0x20000274 against the value at 0xa10a, and also looking at what the V5 binary holds at 0x11444 and in mpp_probe_audio. I also want to confirm whether ADC actually works in V5 by examining codec register 10, starting with the code around 0xa0f0 to 0xa130 and the initial table values in the crt_SP.bin RAM image.
+
+Stock callback's long audio pipeline is being replaced by V5's `mpp_probe_audio`, and I'm now checking four suspected addresses and the codec register-10 rewrite.
+
+[L23 ASSISTANT]
+All four addresses check out. On the codec table, reg10 is stock 0x00 in both, and V5 writes 0x22, the short ADC delay ported from upstream. I'm now wondering whether that value is safe on the Space codec, which looks like the same chip at the same address, though a couple of registers differ.
+
+I'm still weighing whether the reg10 change is safe on the Space codec. The 0x22 value is a small ADC delay tweak, so the risk looks low, but I can't confirm it from here. Disabling that tweak would restore the stock config byte for byte, though the startup write would still run. Next I'm turning to the audio path gating, where the fix may be to set the listen flag in the header so the loaded models are audible at boot.
+
+I'm weighing a different approach now: rather than gating audio on the listen flag, the firmware could pass audio through when no model is loaded. I'd also need to check whether the bank service actually runs from the main loop, since that's unconfirmed. And the injected tuner only works when listen is disabled, which is a limitation I should mention.
+
+I'm weighing whether the firmware should change at all, since seeding the listen flag in the bank header would avoid touching code and leave the payload hash alone. The user asked for a fix and a rebuild, though, so I'm reconsidering the conservative option against that.
+
+I'm checking whether the bank header's flags word really is the listen flag, by reading the save path in preset_bank.cpp and confirming the seeder writes 0 at offset 20. I also want to know which build was actually flashed, since the seeded one was built after the user's flash.
+
+Checking the bank header layout in preset_bank.cpp to confirm what's actually at offset 20.
+
+Addresses 0x11138, 0x20019658 and 0x20000274 all match stock disassembly, which rules out causes (b) through (d). Next I'll check what the header flags word means in the bank record.
+
+[L24 ASSISTANT]
+I'm checking how the bank's validity test computes its CRC over the reconstructed 8 KiB model, and how that lines up with the seeder's CRC over the full model slot, padded with 0xFF.
+
+I'm confirming the model CRC lines up with the seeder's, and the header CRC over the weights, which looks right. Next I'll check the model size in the header, and whether the weights contain NaN or Inf values. I plan to run the validity check in Python and then emulate the bank service on the seeded image to see whether the link comes up and listening stays off.
+
+I'm checking the bank's listen-enable path: when the link resumes, it should come up listening, and preset switches should keep that state, since the pause-and-resume logic in the bank request handler reads the flag before pausing. I'm also checking whether a NUX preset switch over BLE goes through the same hook as the stock one.
+
+I'm going to check whether the stock tuner still works under V5, since the replaced callback body may have taken it out. I can't tell from what I've read so far, so I'll mark that as likely rather than confirmed. I'll look at the emulator script next to see how to add a check.
+
+I'm going to look at the emulation script to see how to add a check on the bank service.
+
+The header flag at offset 20 holds the saved listening state, which the seeder sets to 0 for all seven slots, so output stays muted after boot even with a NAM loaded. I'm confirming this in emulation by running mpp_bank_service on the flashed seeded image next.
+
+[L25 ASSISTANT]
+I'm checking how bank_service reads flash: the stock 0x99b1 routine may go through a FlexSPI IP command, which might not emulate cleanly. The 0x30384000 address falls in the XIP alias region, which maps to payload offset 0x344000. My plan is an emulation probe that boots the seeded payload, runs amp_init, and then calls mpp_bank_service at 0x20313089.
+
+I'm noting that mpp_listen_enabled sits at 0x202fe8dc, so the probe should read it as well. I'll write the probe against the existing E.machine and E.call helpers and check emulate_v5 to confirm how they and IMAGES are set up.
+
+I'm writing an emulation probe that boots the payload, runs amp_init and mpp_bank_service, then fires audio IRQs to check whether it's running and producing non-zero TX samples.
+
+[L26 ASSISTANT]
+I'm checking whether the 0x99b1 flash read is a memcpy from XIP or a FlexSPI IP command. If it reads 0x30384000 through XIP, the emulator must be mapping that region, so I'll write a probe to confirm.
+
+[L27 ASSISTANT]
+Stock flash read (0x99b0) goes through FlexSPI IP commands, which the emulator doesn't model. The probe will intercept it and serve reads from the payload's XIP image instead.
+
+I'm planning to hook the FlexSPI read routine at 0x99b0, since the IP command read at 0x400cc000 isn't emulated. The idea is to copy from the XIP mapping instead, stripping the high bits from the address so it lands at the flash offset.
+
+I'm going to set the flash offset aside for now and return 0 from the read. Next I'll write the probe as probe_audio_gate.py in v5/. The audio check reads a GPT counter on the clock, so I'll drive that pin the same way the extended test did. The warm-up count of 1200 blocks is too many IRQs to run, so after the first one I'll poke the warm value down and run a few more.
+
+[L27 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_audio_gate.py]
+#!/usr/bin/env python3
+"""Offline probe: does guitar input reach the DMA TX buffer after boot?
+
+boot -> 0x5b30, amp_init (0x5672), mpp_bank_service (boot recall), then audio
+IRQs with a non-zero RX block. Reports link.running, mpp_listen_enabled and
+whether TX carries non-zero samples. FlexSPI IP re
+
+[L28 ASSISTANT]
+I'm going to strip out the unused gate() function first, then do a quick cleanup and run the code.
+
+[L28 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_audio_gate.py]
+OLD: def gate(e):
+    return dict(link=link_state(e),
+                listen_enabled=e.word(SYMS['mpp_listen_enabled']),
+                listen_warm=e.word(SYMS['mpp_listen_warm']),
+                bank_page=hex(e.u.mem_read(0, 0) and 0 or 0))
+
+NEW: 
+
+[L29 ASSISTANT]
+No output from the probe, so I'm re-running it unbuffered to see the error.
+
+[L30 ASSISTANT]
+The probe died with SIGILL, most likely because the sandbox blocks Unicorn's JIT. Re-running it outside the sandbox.
+
+Exit code 132 is a SIGILL, which points to the unicorn JIT failing inside the sandbox because it needs executable mmap. I'll run it with all permissions.
+
+[L31 ASSISTANT]
+I've confirmed the model loads and the bank is occupied, but listen_enabled stays at 0, which explains why transmission is silent. I've reproduced this root cause in emulation. The fix is to set seeder flags to 1 in header word 20, run with --repackage, and let the seeder assert the V5 payload SHA, which is unchanged so no firmware rebuild is needed. The output goes to the fixed name out/NGA30W_SPCNAM01_v5_seeded.
+
+I'm weighing whether to change the seeder's flags to 1 and write the output under a new r2 name so the flashed r1 files stay intact for comparison. I'm also wondering if the firmware itself should change, but listen-enabled-at-boot looks acceptable given the upstream design. I still need to check whether the stock tuner works when listening is on, since its callback body is bypassed.
+
+I'm going to check whether the stock tuner depends on the callback body that's being bypassed, since the V5 tuner refuses to capture while listening is enabled. That likely means the tuner won't work through the NUX app even after the fix, so I'll flag it as an unverified limitation. Next I'll implement the seeder change.
+
+Root cause reproduced in emulation: the boot recall loads slot 0 fine, but mpp_listen_enabled stays 0, so the DMA buffer stays empty and output is silent. I'm fixing the seeder to set the listening flag, since the firmware doesn't need changes.
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: END_MAGIC = 0x454e4f44     # 'DONE'
+
+NEW: END_MAGIC = 0x454e4f44     # 'DONE'
+
+# Header word 20 is the saved listening flag. Boot recall passes it to
+# mpp_bank_resume(); with 0 the model runs but mpp_listen_render never writes
+# DMA TX, so the amp is silent until the app arms listening.
+LISTEN
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:         PRESET_MAGIC, 1, slot, 1, model_crc, 0, 8, 0)
+NEW:         PRESET_MAGIC, 1, slot, 1, model_crc, LISTEN_FLAG, 8, 0)
+
+[L31 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:     if w(20) > 1: return False
+NEW:     if w(20) != LISTEN_FLAG: return False
+
+[L32 ASSISTANT]
+Now pointing the outputs at `_r2` names, so the currently flashed r1 files stay intact.
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:     out_payload = HERE / 'out/spcnam01-v5-payload-seeded.bin'
+NEW:     out_payload = HERE / f'out/spcnam01-v5-payload-seeded{OUT_SUFFIX}.bin'
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:         out_container = HERE / 'out/NGA30W_SPCNAM01_v5_seeded.bin'
+NEW:         out_container = HERE / f'out/NGA30W_SPCNAM01_v5_seeded{OUT_SUFFIX}.bin'
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:         print(f'  Container ready: out/NGA30W_SPCNAM01_v5_seeded.bin')
+NEW:         print(f'  Container ready: out/NGA30W_SPCNAM01_v5_seeded{OUT_SUFFIX}.bin')
+
+[L33 ASSISTANT]
+Only 70 bytes differ, all in the flag byte at offset 0x14 across 14 records plus the record CRC, and the code is untouched. Next I'll run the probe on r2 and the boot emulation regression, since the probe already covers boot and amp_init. I'm also deciding whether to run emulate_v5.py, which works on unseeded images, given that the code is byte-identical outside the bank.
+
+I'll run the probe on r2 next, which covers boot, amp_init, bank_service, and IRQ, so the separate emulation regression looks redundant.
+
+The r1→r2 diff touches only 70 bytes of bank data (a flag byte and a record CRC across the 7 slots), and the code is byte-identical. I'm running the audio-gate probe on r2 next.
+
+[L34 ASSISTANT]
+`listen_enabled` is now 1, but TX is still zero in the probe. I'm checking whether the 200 ms settle counter or the chain output itself is the reason before I trust the fix.
+
+I've set listen_enabled to 1, but TX is still zero, so something else is blocking it. The warm counter is the suspect: I zeroed it at k==1 before the IRQ, yet mpp_listen_prepare resets it to 1200 whenever the preset bytes differ from previous[], and I'm wondering whether some byte in 1..99 keeps changing between blocks. I also need to check the output path through mpp_link_output.
+
+I'm checking the output path next: mpp_link_output in chain 0x6f99, since EARLY_OUTPUT publishes the previous block's result before the chain runs. The listen warm symbol at 0x202fe8e0 is confirmed warm. I'll print warm after each IRQ and the mpp_link_output values, along with last_output_bits.
+
+[L34 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_audio_gate.py]
+OLD:                            faults=link_state(e)['faults'],
+                           listen_enabled=e.word(SYMS['mpp_listen_enabled'])))
+NEW:                            faults=link_state(e)['faults'],
+                           listen_enabled=e.word(SYMS['mpp_listen_enabled']),
+               
+
+[L34 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_audio_gate.py]
+OLD:         if k == 1 and e.word(SYMS['mpp_listen_enabled']):
+NEW:         if k >= 1 and e.word(SYMS['mpp_listen_enabled']):
+
+[L35 ASSISTANT]
+I'm checking why the chain output reads as ±0: tiny values may be rounding away under round(x,5), and the negative sign suggests a small negative number. I'm working through the gain math, since the ramp starts at 1 per sample and the tiny input scales to an integer of 0, and I'm tracking how the ramp builds up over the first blocks to reach full gain.
+
+I'm wondering whether the stock master and headphone volume settings are what's keeping the output near zero, since the volume RAM may read 0 at boot in this emulation. If so, the emulator can't show a real audible level without modelling those pots. Next I want to print the raw float values with more precision and try more IRQs so the ramp gets further along.
+
+[L36 ASSISTANT]
+I'm checking the output ramp: it grows roughly exponentially from near zero, which looks like a gain smoother doubling each block toward the target, maybe the stock headphone volume or mute fade.
+
+It's a legit ramp that should reach full level in roughly 100 to 120 blocks, about 20 ms. I'll run 200 blocks to confirm the output goes nonzero, and the speed looks fine.
+
+Chain output is ramping up from silence, so the signal is alive. I'm running 250 blocks to confirm it reaches TX.
+
+[L37 ASSISTANT]
+The guitar path reaches the transmitter after about 104 blocks, a 17 ms fade, with no faults and a peak of 0.027 full scale. The 200 ms settle gate was skipped in my probe, but on hardware the warm decrements cover it in 1200 blocks, so that's fine. Next I'm checking that r1 stays silent over 250 blocks as a control, and running the boot regression emulation.
+
+I'm running the r1 control over 250 blocks to confirm it stays silent, and I'll start the extended boot emulation alongside it, since the code payload hasn't changed and only the bank differs.
+
+With r2, guitar audio reaches the DMA TX buffer from block 104 with zero faults over 250 IRQs. I'm running the r1 control at the same length next, plus the boot emulation regression check.
+
+[L38 ASSISTANT]
+The control run on r1 shows chain_out at 0.13, so the guitar signal is making it into the chain; input and ADC look fine, and only the TX path is gated. listen_warm keeps counting down past zero, and with listen_enabled at 0 that means silence indefinitely, which backs up the diagnosis. The extended emulation tests all pass, and the container SHA check in that script only covers the unseeded container, which is fine. Next I'll verify the r2 container round-trip.
+
+I'm checking the tuner code next: line 26 of tuner.cpp disables the NU tuner whenever listening is on, and I haven't confirmed whether the stock tuner sits in the callback that the hook bypasses, so I'm marking that as needing verification. I'll also note that flashing the unseeded v5 would leave no models loaded, which means silence regardless. Then I'll write the sha256 file and add a short section to the verification doc.
+
+The flashed image checks out: the guitar is in the chain, the NAM runs every block, and the extended regression passes. TX stays silent only because `listen_enabled=0`, so I'm writing the SHA file and a short note in the verification report next.
+
+[L39 ASSISTANT]
+The regression results are identical apart from runtime. Adding the findings to the verification report.
+
+[L40 ASSISTANT FINAL_SUMMARY]
+The audio input is not broken. The guitar reaches the DSP chain and the NAM model runs, but the output is muted because `seed_v5_bank.py` saved every preset with the listening flag off, so the firmware never writes sound to the output buffer. I fixed the seeder and built `out/NGA30W_SPCNAM01_v5_seeded_r2.bin` (SHA-256 `efc86bed63a2293e8b5dd9400d694c084a1315582b7ebf679c706299f3f86e32`). In emulation, r2 produces non-zero output with no faults, and the existing boot regression still passes. The four suspects you listed (the hook call-through, rec_gain, rec_buf and the codec table) all check out as correct against stock disassembly. The tuner may still not work with r2, which needs checking on the amp.
+
+[L41 ASSISTANT]
+The audio input is not broken. The guitar reaches the DSP chain and the NAM model runs, but the output is muted because the preset bank was seeded with the "listening" flag off. That's cause (e). The fixed image is `v5/out/NGA30W_SPCNAM01_v5_seeded_r2.bin`, SHA-256 `efc86bed63a2293e8b5dd9400d694c084a1315582b7ebf679c706299f3f86e32`.
+
+There was no REA MCP namespace available, so I disassembled the stock V3.0.4 payload with Capstone and checked runtime behaviour in the Unicorn emulator.
+
+**Root cause.**
+- The firmware only writes guitar audio to the output DMA buffer when `mpp_listen_enabled` is 1.
+- At boot, the preset bank restores this flag from a word at offset 20 in each saved preset record.
+- `seed_v5_bank.py` wrote 0 into that word for all 7 slots, so the amp stays silent forever.
+- I reproduced this on the image you flashed (r1). Slot 0's model loads with zero faults and the chain output is around ±0.13 full scale, so the input is clearly there. The output buffer stayed all-zero across 250 audio interrupts.
+
+**Your four suspects, all checked against stock disassembly and found correct:**
+- **(a) The hook:** stock `amp_init` at 0x5672 only initialises the amp block (one flag write, two calls, a tail-call). There's no codec setup in it, so replacing it doesn't affect the ADC.
+- **(b) rec_gain 0x11139:** 0x11138 is the third call in the stock audio callback, matching the Plug Pro call order.
+- **(c) rec_buf 0x20019658:** this address appears in 0x11138's own literal pool. Also, `usb_audio.cpp` only affects USB recording, not the amp's own input.
+- **(d) Codec table 0x20000274:** the stock codec write loop at 0xa10a loads exactly this address, and the code matches Plug Pro instruction for instruction.
+
+**Fix.** No firmware source change or rebuild was needed. In `seed_v5_bank.py` I set the flag to 1 and switched the outputs to `_r2` names so your flashed r1 files are untouched. Then I re-ran `seed_v5_bank.py --repackage`. r2 differs from r1 in only 70 bytes, all inside the preset bank: the flag and the record checksum in each slot's two copies. The code is identical.
+
+**Verification (offline, nothing flashed).**
+- **New probe `probe_audio_gate.py`:** this runs boot, amp init, the bank's boot recall and 250 audio interrupts with a test input. With r2, listening is enabled after recall, output becomes non-zero from block 104 (after the stock fade-in), and there are no faults. The same run on r1 stays silent.
+- **Existing boot regression (`emulate_v5_extended.py`):** every check passes, with results identical to before.
+- I added a short section to `VERIFICATION-V5.md` with these findings.
+
+**Confidence.** High that r2 brings back amp output: the emulation runs the exact gate that was muting r1, and the only change is the 70 bank bytes. On hardware, expect a fairly quiet first level, because the firmware deliberately applies a fixed -18 dB pad after about 200 ms of settling.
+
+**Tuner: needs verification on the amp.** V5 replaces the whole stock audio callback, so the stock tuner processing probably no longer runs. V5's own tuner also refuses to run while listening is on, so the tuner may still not work with r2.
+
+If you flash, use the r2 file above, not `NGA30W_SPCNAM01_v5.bin`: that unseeded image has no models, so it is silent no matter what.

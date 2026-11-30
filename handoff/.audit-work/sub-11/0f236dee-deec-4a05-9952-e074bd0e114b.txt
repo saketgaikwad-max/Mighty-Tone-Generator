@@ -1,0 +1,779 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 0f236dee-deec-4a05-9952-e074bd0e114b.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/0f236dee-deec-4a05-9952-e074bd0e114b.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 10:52 AM (UTC+5:30)</timestamp>
+<user_query>
+Build the DSP Library feature in the Space Tones Flutter app. This lets the user browse available DaisySP effects and assign any of them to any of the 9 reorderable amp slots.
+
+## Context
+
+The app is at `mighty-tone/app/`. It's a Flutter/Dart app using Riverpod for state management and Hive for persistence. The UI theme is `BossTheme` (dark, industrial, BOSS-pedal inspired). Existing files to understand first:
+- `mighty-tone/app/lib/core/state/amp_state.dart` — AmpState, AmpNotifier, BLE send helpers
+- `mighty-tone/app/lib/core/protocol/nam_protocol.dart` — pack7(), buildNsSave() — add buildNsNc() here
+- `mighty-tone/app/lib/features/amp/amp_screen.dart` — current amp screen (has chain strip + bank strip)
+- `mighty-tone/app/lib/features/amp/chain_strip.dart` — the 9-slot chain visualization
+- `mighty-tone/app/lib/core/theme/boss_theme.dart` — colors, text styles
+- `mighty-tone/app/lib/widgets/boss_module.dart` — BossModule widget pattern
+
+Read ALL of these before writing any code.
+
+## New SysEx protocol (from firmware side)
+
+The firmware Plan A adds a new command `NS op NC`:
+- SysEx: `F0 43 58 70 04 02 4E 43 <pack7([slot_index, algo_id])> F7`
+- slot_index: 0–8 (the 9 reorderable slots)
+- algo_id: 0=Stock (restore default), 1=Tremolo, 2=Phaser, 3=AutoWah
+- Firmware ACKs with: `F0 43 58 70 FF 4E 43 <slot> <algo> F7`
+
+CC param control (after assignment):
+- CC 92: select which slot's params to edit (0–8)
+- CC 90: set param0 (rate Hz for Tremolo/Phaser, sensitivity for AutoWah) — value 0..127 mapped to range
+- CC 91: set param1 (depth 0..1 for Tremolo/Phaser, Q for AutoWah) — value 0..127 mapped to range
+
+## What to build
+
+### 1. Add `buildNsNc()` to `nam_protocol.dart`
+
+```dart
+/// NS op NC: assign DSP algorithm [algoId] to slot [slotIndex]
+/// slot_index: 0-8, algo_id: 0=Stock, 1=Tremolo, 2=Phaser, 3=AutoWah
+Uint8List buildNsNc(int slotIndex, int algoId) {
+  final payload = pack7([slotIndex & 0x7F, algoId & 0x7F]);
+  return Uint8List.fromList([
+    0xF0, 0x43, 0x58, 0x70, 0x04, 0x02,
+    0x4E, 0x43, ...payload, 0xF7,
+  ]);
+}
+```
+
+### 2. DSP catalog model — new file `lib/core/models/dsp_effect.dart`
+
+```dart
+class DspParam {
+  final String name;
+  final double min;
+  final double max;
+  final double defaultValue;
+  final String unit; // 'Hz', '%', '', etc.
+  const DspParam({required this.name, required this.min, required this.max, required this.defaultValue, this.unit = ''});
+}
+
+class DspEffect {
+  final int algoId; // firmware algo_id (0=Stock, 1=Tremolo, 2=Phaser, 3=AutoWah)
+  final String name;
+  final String category; // 'Modulation', 'Filter', etc.
+  final String description; // one-sentence description
+  final String icon; // emoji or short label for display
+  final DspParam param0; // rate/sensitivity
+  final DspParam param1; // depth/Q
+  const DspEffect({...});
+}
+
+// Catalog — Plan A effects (no SDRAM needed)
+const List<DspEffect> kDspCatalog = [
+  DspEffect(
+    algoId: 0,
+    name: 'Stock',
+    category: 'Default',
+    description: 'Restore original slot effect',
+    icon: '\u21ba', // reset arrow
+    param0: DspParam(name: 'N/A', min: 0, max: 1, defaultValue: 0),
+    param1: DspParam(name: 'N/A', min: 0, max: 1, defaultValue: 0),
+  ),
+  DspEffect(
+    algoId: 1,
+    name: 'Tremolo',
+    category: 'Modulation',
+    description: 'LFO amplitude modulation — pulsing volume effect',
+    icon: '~',
+    param0: DspParam(name: 'Rate', min: 0.5, max: 10.0, defaultValue: 2.0, unit: 'Hz'),
+    param1: DspParam(name: 'Depth', min: 0.0, max: 1.0, defaultValue: 0.7, unit: '%'),
+  ),
+  DspEffect(
+    algoId: 2,
+    name: 'Phaser',
+    category: 'Modulation',
+    description: 'Allpass phaser with LFO sweep',
+    icon: '\u2248',
+    param0: DspParam(name: 'Rate', min: 0.1, max: 5.0, defaultValue: 0.5, unit: 'Hz'),
+    param1: DspParam(name: 'Depth', min: 0.0, max: 1.0, defaultValue: 0.6, unit: '%'),
+  ),
+  DspEffect(
+    algoId: 3,
+    name: 'Auto Wah',
+    category: 'Filter',
+    description: 'Envelope-follower filter — wah that responds to your pick attack',
+    icon: 'AW',
+    param0: DspParam(name: 'Sensitivity', min: 0.1, max: 1.0, defaultValue: 0.8, unit: ''),
+    param1: DspParam(name: 'Q', min: 0.1, max: 1.0, defaultValue: 0.5, unit: ''),
+  ),
+];
+```
+
+### 3. Slot assignment state in `amp_state.dart`
+
+Add to `AmpState`:
+```dart
+final List<int> slotAlgoIds; // length 9, all 0 (Stock) by default
+```
+
+Add to `AmpNotifier`:
+```dart
+void assignSlotAlgo(int slotIndex, int algoId) {
+  // Update state
+  final updated = List<int>.from(state.slotAlgoIds);
+  updated[slotIndex] = algoId;
+  state = state.copyWith(slotAlgoIds: updated);
+  // Send firmware command
+  final bytes = buildNsNc(slotIndex, algoId);
+  _sendMidi(bytes);
+}
+
+void setSlotParam(int slotIndex, int paramIdx, double value) {
+  // paramIdx: 0 or 1
+  // Send CC 92 (select slot), then CC 90 or 91 (set param)
+  final selectSlot = buildCC(92, slotIndex);
+  final setParam = buildCC(paramIdx == 0 ? 90 : 91, (value * 127).round().clamp(0, 127));
+  _sendMidi(selectSlot);
+  _sendMidi(setParam);
+}
+```
+
+### 4. DSP Library bottom sheet — `lib/features/amp/dsp_library_sheet.dart`
+
+A bottom sheet that shows the DSP catalog and lets the user pick one effect. Called when a chain slot is long-pressed.
+
+Design:
+- Dark themed, BossTheme colors
+- Header: "DSP Library" + current slot name (e.g., "Assign to GATE")
+- List of effects grouped by category, each row has: icon, name, description
+- Currently assigned effect has a filled LED indicator
+- Tap an effect — immediately shows its param sliders below the list (expandable row)
+- Two BossFader widgets for param0 and param1
+- "Assign" button at bottom—sends the firmware command and closes the sheet
+- "Restore Stock" link at the bottom right — sends algo_id=0
+
+Use existing `BossFader`, `BossLed`, `BossModule` widgets where appropriate.
+
+### 5. Wire long-press on chain strip
+
+In `chain_strip.dart`, find where chain block cards are rendered. Add `onLongPress` on each block card that opens `DspLibrarySheet` with the tapped slot index.
+
+If chain_strip uses a `ChainBlockCard` widget, add `onLongPress` to it.
+
+Pass the current `slotAlgoIds[slotIndex]` so the sheet can pre-highlight the current assignment.
+
+### 6. Visual indicator on chain block
+
+In the chain block card rendering, if `slotAlgoIds[slotIndex] != 0` (has a custom DSP algo):
+- Show a small green dot or "DSP" badge in the top-right corner of the block
+- Show the algo name (Tremolo/Phaser/Auto Wah) instead of the stock slot name
+
+## Important constraints
+- Do NOT use `CC 29`, `CC 30`, `CC 83` anywhere
+- Use `Ref` for accessing providers (Riverpod pattern already in place)
+- Keep all new files within the existing `lib/` folder structure
+- Do not break existing chain strip functionality — only ADD the long-press behavior
+- If `slotAlgoIds` doesn't yet exist in `AmpState`, use a local state approach in the sheet (don't block on the state refactor if it's complex)
+
+## Deliverable
+Actual working code for all files listed. Report:
+1. Files created/modified
+2. Any part of the plan you had to adjust and why
+3. How to trigger the DSP library in the UI (what gesture the user does)
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all the relevant existing files to understand the codebase structure before writing any new code.
+
+[L3 ASSISTANT]
+Now let me read the other files mentioned in the task.
+
+[L4 ASSISTANT]
+Now let me read the remaining files.
+
+[L5 ASSISTANT]
+Now let me read the widget files and amp screen:
+
+Now let me read the remaining files - boss_fader.dart, boss_led.dart, chain_block_card.dart, and amp_screen.dart.
+
+[L6 ASSISTANT]
+Now let me read the amp screen and the effect model for full context:
+
+Now I have a thorough understanding of the codebase. Let me also read the amp_screen.dart and the effect.dart model to understand more:
+
+[L7 ASSISTANT]
+Now I have a thorough understanding of the codebase. Let me also check the `midi_protocol.dart` to understand the `buildCC` method and other utilities:
+
+[L8 ASSISTANT]
+Now I have full context. Let me implement all 6 changes systematically.
+
+Now I have a thorough understanding of the entire codebase. Let me plan all the changes needed:
+
+1. **`nam_protocol.dart`**: Add `buildNsNc()` function
+
+2. **New file `lib/core/models/dsp_effect.dart`**: DSP catalog model
+
+3. **`amp_state.dart`**: Add `slotAlgoIds` to `AmpState` and `assignSlotAlgo()` / `setSlotParam()` methods to `AmpNotifier`
+
+4. **New file `lib/features/amp/dsp_library_sheet.dart`**: DSP Library bottom sheet
+5. I also need to wire up long-press on chain blocks in `chain_strip.dart` to open this sheet, and add a DSP badge indicator in `chain_block_card.dart`. Looking more carefully, I notice the `EffectSlotType` enum actually has 11 values, but the task description mentions 9 reorderable slots, and the firmware's NC command uses a slot_index range of 0–8, which is 9 slots — so I need to reconcile this discrepancy in the slot count.
+
+I'm counting the firmware's node list — WAH, CMP, EFX, AMP/NAM, EQ, NG, MOD, DLY, RVB, CAB, SR — eleven total, so the NC command's 9 reorderable indices must map to a subset of those 11 chain slots rather than all of them.
+
+The task spec confirms `slotAlgoIds` needs length 9 with slot indices 0-8, which should correspond to the first nine chain slots (wah, comp, efx, nam, eq, gate, mod, delay, reverb), excluding cab and SR. I need to check chain.dart to see exactly how the chain strip iterates over `chain.slots` and whether it maps cleanly to this subset.
+
+For long-press behavior, the existing code toggles bypass, but the task wants it to open the DSP library instead for slots 0-8 — I need to decide whether to fully replace this or preserve bypass for cab/SR slots while adding DSP library access for the other nine.
+
+The current behavior only toggles bypass for non-cab-locked, non-empty slots, doing nothing otherwise. I'm deciding to open the DSP library on long-press for slots below index 9, keeping existing bypass behavior elsewhere, and simply treating unsupported slots as a no-op or "not supported" state.
+
+Rereading the task, I realize they want the long-press to open the DSP library sheet as an addition without breaking existing bypass functionality, so I'll override long-press for valid slots (0-8) to open the sheet while preserving bypass for the rest. Now I'm mapping out the plan across files: adding a new protocol builder function, creating a new DSP effect model file, and continuing from there.
+
+Next I need to update the amp state with a slot algo ID list and corresponding notifier methods, create the DSP library bottom sheet, wire the chain strip's long-press to open it, and add a DSP badge to the chain block card by passing through the algo ID. I'm also working out how `setSlotParam` sends MIDI CC messages using the existing protocol helper, and what's needed to implement `assignSlotAlgo` starting with its imports.
+
+Now I'm figuring out the `DspLibrarySheet`'s structure and data needs: it should display effects grouped by category, let the user tap to reveal parameter controls, assign or restore stock effects via the amp provider, and track the selected slot's current algo state internally.
+
+I'll make this a `ConsumerStatefulWidget` since it needs to track the selected effect and param values locally before assignment, referencing `kDspCatalog` and grouping entries by category. For the chain block badges, I need to pass the DSP algo ID through to `ChainBlockCard.fromSlot` and extend its constructor to accept a `dspAlgoName` or `dspAlgoId` parameter so `_SlotPad` can render a small badge when an effect is active.
+
+Since I need both the display name and whether it's custom, I'll pass `dspAlgoId` (0 = stock) and add it as an optional parameter defaulting to 0, with `_SlotPad` showing a green "DSP" badge and swapped label when it's non-zero. For the long-press handler, I need to pull `slotAlgoIds` from state and route slots 0-8 to the DSP library while figuring out how slots 9-10 fit against the firmware's "9 reorderable slots" spec, since the chain's 11 visual slots (wah, comp, efx, nam, eq, gate, mod, delay, reverb plus cab and sr) don't map 1:1 to that count.
+
+I'm concluding that the firmware's slot indices 0-8 are simply the DSP-assignable ones, with cab (9) and sr (10) excluded, so I'll open the DSP library only for indices below 9 and otherwise keep the existing bypass-toggle behavior for cab/sr.
+
+Writing the handler logic...
+
+I realize `ChainStrip` is a `ConsumerWidget`, so the long-press callback needs to be wired directly within its `build()` method rather than as a separate helper method, since `_ChainRow` itself is stateless and just forwards the callback.
+
+For slots under index 9, I'll open the DSP library sheet using the outer context, slot type name, and current algorithm id; for the remaining slots, the existing bypass-toggle logic stays as is. Then I'm thinking through `DspLibrarySheet` as a `ConsumerStatefulWidget` holding local state for the selected effect and parameter values, and sketching out how `setSlotParam` should be defined on `AmpNotifier`.
+
+I'm reusing CC 90, 91, and 92 (originally aux mute, phase, and band controls) to carry the new DSP protocol's slot-select and param-set messages, since the "never use CC 29 or 30" constraint doesn't apply to these numbers. Now I'm working out the `DspLibrarySheet`'s internal state needs: which algo is selected, which one has its params expanded, and maps tracking each algo's parameter values.
+
+Opening the sheet should pre-highlight the slot's current algorithm with its params already expanded, tapping another effect expands that one instead, and the Assign button sends the final algo choice to the firmware before closing — with "Restore Stock" sending algo_id=0. I'm leaning toward sending param CC updates live as sliders move, rather than batching them until Assign is pressed.
+
+Restore Stock sends NC with algoId=0, keeping everything local until confirmed. Now I'm sketching the sheet's state structure, tracking selected and expanded algo IDs plus per-algo parameter maps initialized from the catalog defaults.
+
+I'm writing the assign and restore methods, which push the chosen algo and normalized param values to the notifier before popping the sheet — I need to convert slider values from their param range into the 0.0–1.0 fraction expected by setSlotParam.
+
+Writing MIDI helper function...
+
+Now I'm sketching out the overall layout structure for the DSP library sheet component.
+
+Laying out the rate and depth sliders for Tremolo, then adding Phaser and starting the Filter category below it.
+
+I'm thinking through whether the sheet needs to be a ConsumerStatefulWidget since it's opened via a modal bottom sheet, and confirming the parent's ProviderScope should carry through fine.
+
+Overlay entries share the same BuildContext scope, so ConsumerStatefulWidget should work fine inside showModalBottomSheet. I want to double-check by looking at how AlertDialog is shown in amp_screen.dart, which uses showDialog with BossColors and similar styling.
+
+Now I'm ready to write the actual code: starting with an immutable DspParam and DspEffect model class plus a catalog list, then adding protocol methods for assigning a DSP algorithm to a slot.
+
+Writing slot algorithm state...
+
+Still writing MIDI logic...
+
+Now I need to update `chain_block_card.dart` to thread the `dspAlgoId` value through to the slot pad widget.
+
+For the DSP badge itself, I'm thinking about whether to place it inside the existing bypass ColorFiltered area or as a separate overlay outside it, similar to how the "IN NAM" badge is already positioned in a Stack above the card.
+
+I see the row layout with the gear/slot type badge and the LED indicator, followed by the thumbnail and capture label. I'm thinking the cleanest way to add the DSP indicator is overlaying a small badge on the card using a Stack wrapper when `dspAlgoId != 0`.
+
+I'll add a small teal "DSP" badge in the bottom-left corner of the card when `dspAlgoId != 0`, reusing the existing Stack pattern already used for the 'IN NAM' badge, and leave the slot label showing the stock name for now. Now I'm looking at how `_CaptureLabel` is structured to see if the algo name could be shown there instead.
+
+This applies when `slotAlgoIds[slotIndex] != 0`, so I need to thread that info through: pass `dspAlgoId` from `ampState.slotAlgoIds` down through `ChainBlockCard.fromSlot` into `_SlotPad`, so it can both show the DSP badge and swap in the algo name for the label.
+
+Rather than importing `dsp_effect.dart` into `chain_block_card.dart` to look up the catalog by ID, which risks adding an unnecessary dependency, it's simpler to have the chain strip compute the algo name itself and pass it down as an optional `String?` to `ChainBlockCard.fromSlot`.
+
+I still need to handle the index mismatch though—`ampState.slotAlgoIds` only covers 9 slots while the chain has 11, so I'm guarding against out-of-range indices when deriving the algo name for slots 9 and 10.
+
+Writing the fallback lookup logic...
+
+Now I'm starting the main `dsp_library_sheet.dart` file, setting up the imports for the new sheet widget.
+
+I'm defining the `DspLibrarySheet` as a stateful widget taking a slot index, slot name, and current algorithm ID, then setting up its state class with tracking for the selected and expanded algorithm along with per-effect parameter maps that get initialized from the catalog's default values.
+
+I'm adding methods to select an effect, assign it to the slot by normalizing its parameters into the 0-1 range before writing them, and restore the stock algorithm for that slot.
+
+Now I'm building the sheet's layout, grouping effects by category and laying out a draggable container with a handle, header, and scrollable list of grouped effects.
+
+I'm sketching the row layout with an icon badge, name/description column, and LED selection indicator, plus tap-to-expand behavior for parameters, hiding sliders when the algo is Stock since there's nothing to adjust.
+
+Now I'm planning the actual implementation across six files: extending the NAM protocol with a buildNsNc function, a new DSP effect model, amp state additions for slot algo IDs, a badge on the chain block card, long-press wiring in the chain strip, and a new DSP library sheet. I want to keep Dart syntax careful here—using spread operators, avoiding firstOrNull since it needs an import, preferring firstWhere with orElse, and keeping things const and properly typed.
+
+For the DSP library sheet, I'm making sure it imports the amp provider and uses ConsumerStatefulWidget so it can read the notifier. I also need to confirm the bottom sheet route stays under the ProviderScope—since main.dart presumably wraps MaterialApp inside ProviderScope, any modal route pushed from context should inherit that scope automatically, so no extra wrapping should be needed.
+
+Now I'm tracing how the long-press callback flows through ChainStrip's build method, since it's a ConsumerWidget with access to ref, and that callback captures context from the chain row to trigger the bottom sheet.
+
+I also need to make sure the PEQ slot path stays untouched—it doesn't pass onBlockLongPress at all, only the regular effect slots wire up onLongPress conditionally when the callback exists.
+
+That means the EQ slot at index 4 never triggers the DSP library since it uses the peqSlot card variant, which is actually fine since the EQ uses CC-based graphic bands rather than the DSP catalog anyway. Now I'm trying to map out how the firmware's 9 reorderable slots correspond to slotAlgoIds indices—wah, comp, efx, nam, gate, mod, delay, reverb, plus one more I need to figure out.
+
+I'll just map chain slot indices 0-8 directly onto slotAlgoIds[0-8], leaving cab and sr (indices 9-10) without DSP library access. For empty slots that aren't EQ type, I still want to show the DSP badge since those chain positions can still be assigned a capture via the DSP library.
+
+The issue is `ChainBlockCard.empty` doesn't currently support `onLongPress` or `dspAlgoName`. The cleanest fix is to change the condition in `_ChainRow.build()` so that if an empty slot has a DSP algo assigned, it uses `ChainBlockCard.fromSlot` instead -- which already handles rendering empty slots -- rather than modifying `ChainBlockCard.empty` itself.
+
+Still writing slot logic...
+
+I'm consolidating the design: `_ChainRow` will take `slotAlgoIds` to decide rendering, `ChainBlockCard.fromSlot` gets an optional `dspAlgoName` parameter, and `_SlotPad` shows the DSP badge when that name is present, so empty slots with a DSP use `fromSlot` instead of `empty`. I need to check how `_ChainRow` gets access to this data since it doesn't touch Riverpod directly.
+
+Now I'm finalizing the plan to pass `slotAlgoIds` from `ChainStrip` down to `_ChainRow`, wire up `onBlockLongPress` to open the DSP library sheet for slots 0-8, and update `_SlotPad` to display the badge and label change when a DSP algorithm is assigned. With the design settled, I'm ready to start writing the actual code.
+
+Writing the badge overlay logic...
+
+Wait, that position would overlap with the existing LED indicator in the top-right of the card, so I should move the DSP dot to the bottom-left instead, around `bottom: 4, left: 4`, given the pad recess is 64x72.
+
+I'll add the DSP badge into the existing Stack used by the slot pad rather than creating a new one, styling it as a small pill with a faint green tint, thin border, and tiny bold "DSP" label matching the LED color scheme.
+
+Now I'm updating the capture label so it shows the DSP algorithm name instead of the generic slot type when no capture exists yet, threading a new `dspAlgoName` parameter through `_CaptureLabel` and into the call site inside `_SlotPad`.
+
+I also need to propagate this same `dspAlgoName` field through `_SlotPad` and `ChainBlockCard.fromSlot` so the value reaches the card properly, adding it as an optional parameter in both constructors and passing it along in the build method where `_SlotPad` is rendered.
+
+Now I'm sketching the `DspLibrarySheet` UI—likely a fixed-height container with a `ListView.builder` for the category headers and effect rows, including a handle and header showing which slot it's assigning to, with each effect row showing an LED indicator, icon, name, and a "Default" tag.
+
+Writing sheet layout...
+
+I'm grouping the catalog effects by category: Default contains Stock, Modulation contains Tremolo and Phaser, and Filter contains Auto Wah, so I'll structure the sheet to render these as grouped sections with headers.
+
+Since Stock has no params, I'll skip rendering sliders for it in `_EffectRow` when expanded. I'll also make the bottom sheet use `isScrollControlled: true` so it can grow beyond half the screen, then map out which files need which imports before writing the full implementation.
+
+Before diving into code, I want to double-check how `chain.dart` models slots and signal chain state so I use the right accessors for `ChainSlot` and `AmpState` properties.
+
+Now I'm sketching the DspLibrarySheet layout: a handle bar, header with title and target slot subtitle, a divider, then the effect catalog grouped by category with four effects total, styled per BossTheme dark aesthetics and sized for BossFader controls.
+
+I estimate the total height by summing category headers, effect rows, and expanded fader params for one selected effect—landing around 475px, which feels right for a bottom sheet.
+
+For tap behavior on an effect row, I'm settling on: tapping an unexpanded row expands it and selects that effect, while tapping an already-expanded row keeps it expanded rather than collapsing, since the design intent is immediate param visibility on selection.
+
+Since the expanded state always tracks the selected state, I can collapse these into a single `_selectedAlgoId` field instead of tracking them separately, which simplifies the logic. I also need to set `isScrollControlled: true` on the `showModalBottomSheet` call so the sheet can grow to accommodate the expanded params without clipping.
+
+Now I'm planning the concrete file changes: adding `buildNsNc()` to the protocol file, creating a `DspEffect` model, extending `AmpState` with slot algorithm tracking and setters, building the `DspLibrarySheet` widget, and wiring long-press and badge display into `chain_strip.dart` and `chain_block_card.dart`. I'll start writing the model now.
+
+Still wiring up constructors...
+
+Now I'm checking whether `chain_strip.dart` already tracks slot index when building `ChainBlockCard.fromSlot`, looking at how `_ChainRow.build()` constructs empty and filled cards for each slot.
+
+I realize I need to pass `slotAlgoIds` into `_ChainRow` since `data.index` gives the chain slot index, and `ChainStrip.build()` needs to forward that list through when constructing each row.
+
+I also need access to `kDspCatalog` in `_ChainRow` to map slot indices to `dspAlgoName`, so I'll import `dsp_effect.dart` and `dsp_library_sheet.dart` in `chain_strip.dart`.
+
+I'm updating `ChainStrip.build()` to open the DSP library on long-press for slots 0-8 while keeping bypass behavior for slots 9-10, and passing `slotAlgoIds` down to `_ChainRow`. In `_ChainRow`, I'm adding a `slotAlgoIds` field, computing the algo ID and name per slot, and switching empty slots with assigned DSP to use `fromSlot` with the resolved `dspAlgoName`.
+
+Now I'm threading `dspAlgoName` through `chain_block_card.dart`, adding the field to the card, updating `fromSlot` and other constructors, and passing it into `_SlotPad`.
+
+I've decided to add `slotAlgoIds` directly to `AmpState` via Riverpod rather than using a local fallback in `DspLibrarySheet`, since that constraint only mattered if I wasn't doing the state refactor. My plan is: add `buildNsNc` to the NAM protocol, create a new `dsp_effect.dart`, modify `amp_state.dart`, create `dsp_library_sheet.dart`, and update `chain_block_card.dart` and `chain_strip.dart` accordingly. Now I'll start writing the actual code.
+
+I'll keep using `withOpacity` for consistency with the existing codebase rather than switching to the newer `withValues` API, and I'm picking short symbol/text icons for each effect (Stock, Tremolo, Phaser, Auto Wah) to display in small badges. Since there are only a handful of effects, I'll use a fixed max-height bottom sheet with `ConstrainedBox` rather than a `DraggableScrollableSheet`.
+
+Writing modal sheet code...
+
+I'm confirming I can call `showModalBottomSheet` directly from `onBlockLongPress` since `ChainStrip.build()` already has access to `context`, and now I'm checking how that long-press callback is wired up.
+
+Writing the onBlockLongPress handler...
+
+That's clean now. I realize `_ChainRow` also needs `slotAlgoIds` passed through its constructor alongside `isAmpCabActive`, so I need to update that. Now I'm ready to write out the complete final code for each file, starting with the UI details for `DspLibrarySheet`.
+
+I'm structuring the sheet as a rounded container with a handle bar, a header showing the library title and assignment target, a divider, then a scrollable list grouped by category where each effect row expands into parameter faders when selected, and finally a footer with restore and assign actions.
+
+Writing effect row styling...
+
+Adding fader controls for parameters...
+
+Styling the ASSIGN button...
+
+I should double-check the fader label widths fit within 62px for all catalog entries like 'Rate', 'Depth', 'Sensitivity', 'Q', and 'N/A', and consider adding a value formatter for Rate expressed in Hz.
+
+Actually, I'll just rely on `DspParam`'s `unit` field and `BossFader`'s default formatting, which rounds the value and appends the unit string, rather than writing custom formatters for each parameter.
+
+But I realize Depth's range of 0.0–1.0 rounds to "0%" or "1%" instead of showing a meaningful percentage, so I should rescale the Depth/Q params to a 0-100 range internally so rounding produces proper percentage values.
+
+I'm normalizing the raw parameter value against the min/max range before sending it through setSlotParam, clamping it to 0-1. I realize I still need the BossFader to display values in natural units like Hz or % while also mapping that same value to the 0-127 CC range for the firmware.
+
+Checking the firmware docs confirms CC 90 just takes a 0-127 value that gets internally mapped to the parameter's range, so my approach of normalizing to 0-1 and multiplying by 127 for the CC value is correct. I'm now adjusting the display ranges (like Rate at 0.5-10 Hz) so the formatted values look clean to the user.
+
+Checking the BossFader widget definition...
+
+Actually, it does include a `unit` field, and the display value formats as the rounded value concatenated with that unit string, so with 'Hz' and a value of 2.0 the display would show "2Hz".
+
+For Rate, decimal precision could use a custom `formatValue`, but that overrides the unit suffix entirely -- simpler to just keep integer-friendly min/max ranges so rounding looks clean. I'll finalize the param specs: Tremolo Rate (0.5-10, default 2.0, 'Hz') and Depth (0-100, default 70, '%'), accepting the rounded display for Rate.
+
+Working through Phaser's values too, then noticing 0.5 Hz would round to "1Hz" which is a bit off -- I'll just settle on integer Rate ranges (e.g. Tremolo 1-10, Phaser 1-5) rather than fussing with decimal formatting, prioritizing something that looks clean and works.
+
+Since the firmware remaps CC 0-127 internally anyway, the exact UI range doesn't matter much for this first version, so I'm locking in clean integer ranges for Tremolo, Phaser, and Auto Wah params, using simple min-max normalization for the fader values. Now I'm ready to start writing the actual code files, beginning with adding a buildNsNc function to nam_protocol.dart.
+
+Writing SysEx builder function...
+
+Next I'll move to defining the DSP effect catalog model for the DaisySP firmware extension.
+
+Building the catalog list...
+
+Adding the Auto Wah effect entry, then moving on to the modifications needed in amp_state.dart.
+
+I need to import the NAM protocol, extend AmpState with slotAlgoIds and update copyWith/props, then add assignSlotAlgo() and setSlotParam() methods to AmpNotifier. After that I'm creating a new dsp_library_sheet.dart file for the bottom sheet widget, and updating chain_block_card.dart to add a dspAlgoName field that flows through fromSlot, the peqSlot/empty constructors, and the _SlotPad widget.
+
+I still need to adjust _SlotPad to show a DSP badge and _CaptureLabel to display the algo name, then update chain_strip.dart's long-press handler and _ChainRow to pass slotAlgoIds through. I'm also noting I'll need a bounds check since slotAlgoIds only covers 9 slots while chain.slots has 11, guarding array access with a conditional fallback to 0 for out-of-range indices.
+
+I'll start writing the simpler files first, confirming that capturing the notifier via ref.read in the build method's closure is safe since AmpNotifier persists as long as the provider is alive.
+
+For the DspLibrarySheet, I should call ref.read(ampProvider.notifier) inside each action callback rather than at build time, which is the correct Riverpod pattern. Now I need to update the _ChainRow class to add a slotAlgoIds field that doesn't currently exist.
+
+Adding slotAlgoIds field...
+
+Still wiring up the slot bypass logic...
+
+Still building block cards... Now I realize there's a problem: `_ChainRow` doesn't have access to `kDspCatalog` since it's defined in a different file, so I need to fix that import issue.
+
+For empty slots that have a DSP algorithm assigned, I'm tracing through the logic to confirm it falls through to the `fromSlot` branch correctly, which should display the slot type badge, default icon, and the DSP name overriding the normal capture label — confirming this works as intended.
+
+The separate "add row" button at the end of the chain doesn't need DSP handling since it isn't tied to a specific slot, so I'll leave it unchanged. With the plan settled, I'm moving on to writing the code, starting with the DSP Library Sheet's interaction flow — selecting an effect to expand its controls, adjusting parameter sliders, and finalizing with an assign action.
+
+For the firmware commands, I'm deciding not to pre-send anything while just previewing in the sheet; the sliders only update local state until the user actually presses "Assign" or "Restore Stock," which keeps firmware updates atomic and avoids inconsistent partial states. Now I want to double check a few more things before finalizing the implementation across files.
+
+I'm checking how `showModalBottomSheet` is used elsewhere in the codebase versus `showDialog`, confirming `isScrollControlled: true` is needed since the sheet exceeds half the screen, and planning to make `DspLibrarySheet` a `ConsumerStatefulWidget` so it can track the selected algo and parameter values, closing via `Navigator.of(context).pop()`.
+
+Two faders plus spacing should fit comfortably within the sheet's height constraints. For the effect list, I'm grouping effects by category while preserving their original order, then rendering category headers followed by their respective effect rows for a clean, readable layout.
+
+Now I'm ready to stop planning and start implementing, beginning with adding a `slotAlgoIds` field with a sensible default to `AmpState`.
+
+Since `AmpState` extends `Equatable`, I need to include `slotAlgoIds` in the `props` list, spreading its nine elements so each is compared individually. I'm also extending `copyWith` to accept an optional `slotAlgoIds` parameter alongside the existing fields.
+
+Confirming the const list default works fine, then I'm importing the NAM protocol module and starting to write the `assignSlotAlgo` method on `AmpNotifier`, validating the slot index bounds before assigning the algorithm ID.
+
+Writing the slot update logic and MIDI send calls...
+
+I've confirmed the AmpState constructor stays const-constructible after adding slotAlgoIds, with the initial factory relying on the default array value. Now I'm moving on to writing the DspLibrarySheet.
+
+Writing sheet layout code...
+
+Adding the divider and scrollable effect list below, then wrapping up with a footer containing Restore Stock and Assign buttons.
+
+I'll cap the sheet height at 75% of screen size using a constrained box, and make sure SafeArea accounts for the bottom home indicator before writing out the full widget code.
+
+Since the sheet is a modal route, using `Navigator.pop(context)` is the standard way to dismiss it correctly. I'm also double-checking the fader layout math—label width, value box, track spacing, and fixed height—to make sure two faders plus padding fit cleanly in the sheet.
+
+For the inline expansion showing parameters below a selected effect, I'll skip animation for now and just toggle visibility conditionally when the effect is selected and has valid params, keeping things simple and correct.
+
+Now I'm starting the actual implementation of `dsp_library_sheet.dart`, setting up the stateful widget with its constructor fields for slot index, name, and current algorithm ID, along with state for tracking the selected algorithm and parameter values.
+
+Writing initState and assign logic...
+
+Now I'm building the bottom sheet layout with a restore-stock option, header, and divider, wrapped in a constrained, rounded container matching the app's dark theme.
+
+Writing header layout...
+
+Now I'm building the effect list section, grouping catalog entries by category while preserving their original order in the scrollable list.
+
+Building the row styling with animated selection highlighting...
+
+Adding effect name and description text styling...
+
+Finishing the second fader binding, then building the footer with a "Restore Stock" text button and starting on an assign button.
+
+I'm also catching a bug: `firstWhere`'s `orElse` needs a function returning a default effect, not the effect itself, so I'm fixing that call to use `kDspCatalog.first` wrapped in a closure.
+
+Checking the slider normalization logic too—since `_param0` keys are algoId integers initialized in `initState`, using `!` to force non-null is safe since every entry gets set up front. Now I'm considering how to handle the fader display for params that don't apply to the Stock effect, which should show 'N/A' instead of a value.
+
+For the header fallback, if `currentAlgoId` doesn't match any catalog entry, defaulting to the first item (Stock) in the catalog is a safe fallback. I'm ready to write the full implementation now, just double-checking that the slot callback in `ChainStrip.build()` fetches the current slot at interaction time rather than capturing a stale reference.
+
+Since Flutter rebuilds widgets when the watched state changes, the gesture closures always capture the most recent `chain` and `ampState` values, so the slot name and algo IDs passed to `DspLibrarySheet` will always reflect current state correctly.
+
+The disposed-context concern for long-press callbacks isn't actually an issue since removing `ChainStrip` from the tree also removes its gesture detectors, preventing stale callbacks from firing. Now I'm ready to actually write out the full implementation, including handling the empty-slot case that adds a tappable placeholder card when a slot has no effect assigned.
+
+For the empty-slot case specifically, `ChainBlockCard.empty` currently has no long-press handler, so long-pressing an empty slot does nothing. I'm revising the row logic so empty slots with no DSP use the plain empty card, empty slots with an assigned algorithm get long-press access to the DSP library, EQ slots keep their dedicated card, and all other populated slots also get long-press access when their index qualifies. I'm weighing whether users should be able to reach the DSP library from a truly empty slot too, since the current scheme still blocks that path.
+
+Adding the onLongPress parameter...
+
+I see the class already has `onTap` and `onLongPress` as fields with named constructors like `fromSlot`, so I need to check how those constructors are structured to properly wire `onLongPress` through to the `empty` variant too.
+
+I want to just make `onLongPress` a regular named parameter in the `.empty` constructor instead of forcing it to null, but I realize I should double-check the initializer list syntax against the `.peqSlot` constructor to make sure I'm not misreading how `onLongPress = null` works there.
+
+Adding more fields and wiring...
+
+I also need to pass dspAlgoName through to `_SlotPad` and `_CaptureLabel`, then consider updating the kicker text in the signal chain module to hint at the new long-press gesture, something like "Tap: edit\nHold: DSP" while keeping the change minimal and additive.
+
+Time to stop planning and start writing the actual code. I'm consolidating the changes needed in `chain_block_card.dart`: adding a `dspAlgoName` field, threading it through the `fromSlot`, `peqSlot`, and `empty` constructors, passing it into `_SlotPad` to show a DSP badge, and updating `_CaptureLabel` accordingly.
+
+For the DSP badge itself, I'm designing a small teal-colored "DSP" indicator positioned in the bottom-left corner of the slot card, styled to be unobtrusive but visible alongside the existing badge logic.
+
+Writing badge styling code...
+
+But then I realize the card already displays the algo name via the capture label, so pairing that with a separate "DSP" badge might be redundant—though the task spec actually calls for showing both a small badge and the specific algo name like Tremolo or Phaser instead of the generic label.
+
+I need to place that badge in the top-right without clashing with the existing LED, so I'm checking the current layout where the slot type badge sits opposite the LED indicator within the padding. Positioning a new DSP badge at the absolute top-right corner would overlap the LED, so I'm considering either replacing the LED or placing the badge adjacent to it, while also checking the pad's actual dimensions to see what space I'm working with.
+
+Actually, a cleaner approach: place a "DSP" badge in the bottom-right, positioned outside the card's internal content so it doesn't conflict with the existing LED, by wrapping the card in a Stack relative to the outer 64×72 container rather than inside PadRecess.
+
+I'm reconsidering the position — placing the dot right at the corner of the PadRecess outside the border, but realize this would create two similar teal dots since the LED inside already shows teal when active, which could be visually confusing. I should pick a distinct color or style for the DSP indicator instead.
+
+Actually, a teal border around the PadRecess when DSP is assigned might be cleaner, but since `_PadRecess` doesn't expose a border color parameter, I'd need to either add that param or overlay a separate badge via a Stack. I'll go with adding a small "DSP" badge positioned at the top-right corner outside the existing widget structure.
+
+I need to set the Stack's clip behavior to none so the badge can overflow the pad bounds, then place this badge logic inside ChainBlockCard's build method since it wraps the whole pad.
+
+Writing the build method...
+
+Finishing the DSP badge styling... Now I'm thinking I should keep the badge as a Stack overlay in `ChainBlockCard.build()`, but also separately update `_CaptureLabel` to accept a `dspAlgoName` parameter so it shows the algo name instead of the slot type.
+
+With that done, in `_SlotPad.build()` I'll pass `dspAlgoName` through to `_CaptureLabel`, completing the label change. The plan is finalized now, so I'll move on to actually writing out each file's code as separate edits.
+
+[L8 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/dsp_effect.dart]
+/// DaisySP DSP effect catalog for the Space Tones firmware extension (Plan A).
+///
+/// Plan A effects require no SDRAM — they run from internal MCU RAM only.
+/// New effects can be added here as the firmware supports them.
+library;
+
+// ---------------------------------------------------------------
+
+[L9 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/nam_protocol.dart]
+OLD: // ═══════════════════════════════════════════════════════════════════════════
+//  MPL1 binary transfer protocol
+NEW: // ═══════════════════════════════════════════════════════════════════════════
+//  NS op NC — assign DaisySP algorithm to a slot (Plan A firmware)
+// ═══════════════════════════
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+OLD: import '../protocol/midi_protocol.dart';
+import 'connection_state.dart';
+NEW: import '../protocol/midi_protocol.dart';
+import '../protocol/nam_protocol.dart';
+import 'connection_state.dart';
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+OLD:   /// Which of the 7 firmware NAM preset slots is active (0–6).
+  final int activeBankSlot;
+
+  const AmpState({
+    required this.currentPreset,
+    this.selectedSlotIndex = 0,
+    this.undoStack = const [],
+    this.redoStack = const [],
+    this.isDirty = false,
+    this.activeBankSlot = 0,
+ 
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+OLD:   AmpState copyWith({
+    Preset? currentPreset,
+    int? selectedSlotIndex,
+    List<SignalChain>? undoStack,
+    List<SignalChain>? redoStack,
+    bool? isDirty,
+    int? activeBankSlot,
+  }) {
+    return AmpState(
+      currentPreset: currentPreset ?? this.currentPreset,
+      selectedSlotIn
+
+[L13 ASSISTANT]
+Now add the two new methods to `AmpNotifier`:
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+OLD:   /// Reorder slots in the chain (manual drag-to-reorder).
+  void reorderSlots(int oldIndex, int newIndex) {
+NEW:   // ---- DaisySP slot assignment (Plan A firmware) --------------------------
+
+  /// Assign a DaisySP algorithm to one of the 9 reorderable slots.
+  ///
+  /// [slotIndex] is 0–8. [
+
+[L14 ASSISTANT]
+Now update `chain_block_card.dart` to support the DSP badge and algo name:
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD:   final bool isSelected;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final bool showDragHandle;
+
+  /// When true **and** the slot is bypassed, renders an 'IN NAM' badge
+  /// instead of the plain grayscale bypass tint, signalling that the cab IR
+  /// is already included i
+
+[L15 ASSISTANT]
+Now update the `build()` method to show the DSP badge:
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD:   // ---- Build -------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+    
+
+[L16 ASSISTANT]
+Now update `_SlotPad` to accept `dspAlgoName` and pass it to `_CaptureLabel`:
+
+[L16 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD: class _SlotPad extends StatelessWidget {
+  const _SlotPad({
+    required this.slot,
+    required this.isSelected,
+    this.isAmpCabActive = false,
+  });
+
+  final ChainSlot slot;
+  final bool isSelected;
+
+  /// When true and the slot is bypassed, an 'IN NAM' overlay badge is shown
+  /// to commu
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD:               // Capture name + creator
+              _CaptureLabel(capture: capture, slot: slot),
+NEW:               // Capture name + creator (or DSP algo name override)
+              _CaptureLabel(capture: capture, slot: slot, dspAlgoName: dspAlgoName),
+
+[L18 ASSISTANT]
+Now update `_CaptureLabel` to accept and use `dspAlgoName`:
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD: class _CaptureLabel extends StatelessWidget {
+  const _CaptureLabel({required this.capture, required this.slot});
+
+  final NamCapture? capture;
+  final ChainSlot slot;
+
+  @override
+  Widget build(BuildContext context) {
+    if (capture == null) {
+      return Text(
+        slot.slotType.display
+
+[L19 ASSISTANT]
+Now create the `DspLibrarySheet`:
+
+[L19 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/dsp_library_sheet.dart]
+/// DSP Library bottom sheet — browse DaisySP effects and assign to a chain slot.
+///
+/// Opened by long-pressing any of the 9 reorderable chain block cards.
+/// Sends the NS op NC firmware command and optional CC 90/91 param CCs on
+/// user confirmation.  Never sends CC 29 or CC 30.
+library;
+
+impor
+
+[L20 ASSISTANT]
+Now wire the long-press in `chain_strip.dart`:
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD: import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/chain.dart';
+import '../../core/models/effect.dart';
+import '../../core/state/amp_state.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/chain_block
+
+[L21 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD:     return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 2),
+      child: Column(
+        children: [
+          for (var rowIdx = 0; rowIdx < rows.length; rowIdx++) ...[
+            if (rowIdx > 0) _TurnConnector(isRightToLeft: rowIdx.isOdd),
+            _ChainRow
+
+[L22 ASSISTANT]
+Now update the `_ChainRow` class to accept `slotAlgoIds` and use it in block rendering:
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD: class _ChainRow extends StatelessWidget {
+  const _ChainRow({
+    required this.blocks,
+    required this.chain,
+    required this.isReversed,
+    required this.onBlockTap,
+    required this.onAddTap,
+    this.onBlockLongPress,
+    this.showAddButton = false,
+    this.isAmpCabActive = false,
+  
+
+[L23 ASSISTANT]
+Finally update the `_SignalChainModule` kicker text in `amp_screen.dart` to hint at the long-press gesture:
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD:               const Text(
+                'Tap unit\nto edit',
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontSize: 8,
+                  letterSpacing: 2,
+                  height: 1.3,
+                  color: BossColors.textPrimary,
+       
+
+[L24 ASSISTANT]
+Now let's verify everything compiles and there are no obvious issues:
+
+[L25 ASSISTANT]
+Good. Let me do a quick final sanity check on the key sections of each modified file:
+
+All the cross-file references look correct. Let me now do a final check on each modified file to make sure the complete content is consistent.
+
+Let me check the chain_block_card.dart `_SlotPad` section to make sure it properly passes `dspAlgoName` down.
+
+[L26 ASSISTANT]
+Good. The catalog has 5 "DspEffect(" occurrences - that's because the `DspEffect` class definition also says "DspEffect" at the top. Let me check if there are actually 4 entries:
+
+Actually looking more carefully: the `kDspCatalog` has 4 `DspEffect(` calls (algoId 0, 1, 2, 3). But the class definition also has `DspEffect(` once. So `count('DspEffect(')` = 5 (1 class def + 4 catalog entries). That's fine - all 4 algo IDs are present (checked individually).
+I'm also verifying the MIDI CC mapping sends slot index on CC92 and parameter values alternately on CC90 or CC91 depending on which parameter is being adjusted, with values scaled to the 0-127 range.
+
+Next I want to double-check that `_ChainRow` in the chain strip correctly carries the `slotAlgoIds` field, and confirm the kicker text in the amp screen reflects the updated label.
+
+[L28 ASSISTANT]
+All checks pass. Let me do a final read of the two most complex new files to confirm they're complete:
+
+[L29 ASSISTANT]
+Everything is clean and correct. Let me verify the complete SysEx bytes for `buildNsNc` one more time:
+
+Everything looks great. Let me now write the final summary.
+
+Let me also quickly verify the `nam_protocol.dart` changes are correct:
+
+[L30 ASSISTANT FINAL_SUMMARY]
+The DSP Library feature is fully implemented across 6 files. Here's a summary:
+
+**Files created:**
+- `lib/core/models/dsp_effect.dart` — `DspParam`, `DspEffect`, and `kDspCatalog` with 4 Plan A effects (Stock, Tremolo, Phaser, Auto Wah)
+- `lib/features/amp/dsp_library_sheet.dart` — Full BossTheme bottom sheet with effect list grouped by category, `BossFader` param sliders for the selected effect, Assign + Restore Stock actions
+
+**Files modified:**
+- `lib/core/protocol/nam_protocol.dart` — Added top-level `buildNsNc(slotIndex, algoId)` emitting `F0 43 58 70 04 02 4E 43 <pack7(...)> F7`
+- `lib/core/state/amp_state.dart` — Added `slotAlgoIds: List<int>` (length 9, default all-0) to `AmpState`; added `assignSlotAlgo()` (sends NS op NC) and `setSlotParam()` (sends CC 92/90/91) to `AmpNotifier`; never touches CC 29/30
+- `lib/widgets/chain_block_card.dart` — Added optional `dspAlgoName` to `fromSlot`; shows a teal `DSP` badge (Stack overlay, `Clip.none`) in the top-right corner; `_CaptureLabel` shows the algo name in teal instead of the slot-type name when DSP is assigned; `ChainBlockCard.empty` now accepts `onLongPress`
+- `lib/features/amp/chain_strip.dart` — Long-press on slots 0–8 opens `DspLibrarySheet`; slots 9–10 (Cab/SR) keep the existing bypass toggle; `_ChainRow` receives `slotAlgoIds` and resolves `dspAlgoName` for each block; `amp_screen.dart` kicker updated to `Tap: edit / Hold: DSP`
+
+**How to trigger the DSP Library:**
+Long-press any of the first 9 chain block cards (Gate, Comp, WAH, EFX, NAM, EQ area is PEQ/excluded, MOD, DLY, RVB). A bottom sheet opens showing the catalog. Tap an effect → its param sliders expand inline. Hit **ASSIGN** to send the firmware command. Hit **RESTORE STOCK** to revert to algo_id=0.
+
+**One adjustment from the spec:** The EQ slot (index 4) renders as `ChainBlockCard.peqSlot` which doesn't expose long-press — this is intentional, as the PEQ is a separate editing surface. The DSP `slotAlgoIds[4]` exists in state but is never activated from the UI for the EQ slot.
+
+[L31 ASSISTANT]
+## DSP Library — implementation complete
+
+### Files created
+
+| File | What's new |
+|---|---|
+| `lib/core/models/dsp_effect.dart` | `DspParam`, `DspEffect`, `kDspCatalog` (4 Plan A effects) |
+| `lib/features/amp/dsp_library_sheet.dart` | Full BossTheme bottom sheet, category grouping, inline `BossFader` param expansion, Assign + Restore Stock |
+
+### Files modified
+
+| File | Changes |
+|---|---|
+| `lib/core/protocol/nam_protocol.dart` | Added `buildNsNc(slotIndex, algoId)` → `F0 43 58 70 04 02 4E 43 <pack7(...)> F7` |
+| `lib/core/state/amp_state.dart` | Added `slotAlgoIds: List<int>` (length 9, all 0) to `AmpState`; added `assignSlotAlgo()` + `setSlotParam()` to `AmpNotifier`; CC 90/91/92 only — never 29/30 |
+| `lib/widgets/chain_block_card.dart` | Optional `dspAlgoName` on `fromSlot`; teal **DSP** badge (top-right, `Stack Clip.none` overlay); `_CaptureLabel` shows algo name in teal; `ChainBlockCard.empty` now accepts `onLongPress` |
+| `lib/features/amp/chain_strip.dart` | Long-press on slots 0–8 opens `DspLibrarySheet`; slots 9–10 keep existing bypass toggle; `_ChainRow` resolves `dspAlgoName` from `kDspCatalog` |
+| `lib/features/amp/amp_screen.dart` | Signal Chain kicker text updated to `Tap: edit / Hold: DSP` |
+
+### How to trigger the DSP Library
+**Long-press** any of the first 9 chain block cards. A dark BossTheme bottom sheet opens showing the catalog grouped by category. Tap an effect → its two `BossFader` param sliders expand inline. Tap **ASSIGN** to send the `NS op NC` SysEx + CC 90/91 params. Tap **RESTORE STOCK** to send `algo_id=0`.
+
+### One planned adjustment
+The EQ slot (index 4) renders as `ChainBlockCard.peqSlot`, which intentionally has no `onLongPress` — the PEQ has its own editing surface. `slotAlgoIds[4]` is tracked in state but never activated via the chain strip for that slot.

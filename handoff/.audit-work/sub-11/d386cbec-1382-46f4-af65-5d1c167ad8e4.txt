@@ -1,0 +1,342 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: d386cbec-1382-46f4-af65-5d1c167ad8e4.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/d386cbec-1382-46f4-af65-5d1c167ad8e4.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Nov 21, 2026, 7:19 PM (UTC+5:30)</timestamp>
+<user_query>
+Build SPCNAM01 firmware r20 for the NUX Mighty Space. This replaces all 6 non-AER slots with new amp+cab NAM captures. The user downloaded all recommended captures.
+
+## Source files
+
+**Dumble ODS (slot 3) — provided separately:**
+`/Users/saket.gaikwad/Downloads/DumbleWarm2 - 2x12EVM12L-R121+G12M25-SM57.nam`
+
+**All others — in this folder:**
+`/Users/saket.gaikwad/Downloads/NAM Amp Captures/New Amp+Cab NAMs/`
+
+First, list the contents of that folder. Then match files to slots using the guide below.
+
+## Slot assignments
+
+| Slot | Amp | Expected filename pattern | Notes |
+|---|---|---|---|
+| 0 | Fender Twin Reverb 1973 | contains "Twin" or "Fender" | Pick the **clean** variant (609 Clean preferred) |
+| 1 | Dumble Steel String Singer | contains "Steel SS" or "Dumble Steel" | Pick the **Clean Full** variant |
+| 2 | Dumble ODS #102 | `DumbleWarm2 - 2x12EVM12L-R121+G12M25-SM57.nam` (separate path above) | Sweep-trained, ESR 0.0031 |
+| 3 | Marshall JTM45 | contains "JTM" or "Marshall" | Pick **GainMid** variant if multiple |
+| 4 | Mesa Boogie Mark IIC+ | contains "Mesa" or "Mark IIC" or "IIC+" | Pick **Hi Gain** variant |
+| 5 | AER Compact XL | **SKIP — already built** | Use existing `slot6_AER_Compact_XL.bin` from `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/` |
+| 6 | Vox AC30 | contains "VOX" or "AC30" | Pick the **clean** variant with lowest ESR |
+
+If there are multiple files matching a slot and you’re unsure which to pick, choose the one whose filename most closely matches the ESR-optimised model listed above, or the one labeled "clean" for clean amps (Twin, Dumble SSS) and "hi gain" or "lead" for gain amps (Mesa, JTM45).
+
+## Build instructions
+
+1. **Inspect each .nam file** — confirm it’s a SlimmableContainer WaveNet format with 1871 A2-Lite weights. If any file has a different weight count or architecture, stop and report that specific file.
+
+2. **Extract A2-Lite weights** from each .nam file (submodel 0, max_value=0.5 / lower value = Lite). Write each as a 7484-byte raw float32 binary .bin file in `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/` with names:
+ - `slot1_Fender_Twin_Reverb_1973.bin`
+ - `slot2_Dumble_Steel_String_Singer.bin`
+ - `slot3_Dumble_ODS_102.bin`
+ - `slot4_Marshall_JTM45.bin`
+ - `slot5_Mesa_Boogie_IIC_Plus.bin`
+ - `slot7_Vox_AC30.bin`
+ (slot 6 is AER, already exists)
+
+3. **Use the actual r18/r19 build script** — find it at `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r19.py` (or the latest seed script). Create `seed_v5_bank_r20.py` from it.
+
+4. **Preset parameters for r20** — since ALL slots are now amp+cab captures, bypass the cab block on ALL of them (set `effects[4] = 0x41` for slots 0–4 and 6). Keep all gain/level values from r19:
+
+| Slot | Amp | gain | level | cab |
+|---|---|---|---|---|
+| 0 | Fender Twin | 30 | 80 | **BYPASSED (0x41)** |
+| 1 | Dumble SSS | 35 | 58 | **BYPASSED (0x41)** |
+| 2 | Dumble ODS | 50 | 55 | **BYPASSED (0x41)** |
+| 3 | JTM45 | 60 | 55 | **BYPASSED (0x41)** |
+| 4 | Mesa Mark IIC+ | 62 | 55 | **BYPASSED (0x41)** |
+| 5 | AER | 35 | 66 | already bypassed |
+| 6 | Vox AC30 | 55 | 52 | **BYPASSED (0x41)** |
+
+**All cabs bypassed** because every capture now has the cab response baked in.
+
+5. **Output** as `NGA30W_SPCNAM01_v5_seeded_r20.bin` in `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/out/` (or same directory as other builds).
+
+## Verification
+
+After building:
+1. Report the actual filename matched to each slot
+2. Report the weight count for each extracted .bin (must be 1871 / 7484 bytes)
+3. SHA-256 of output file
+4. Full slot verification table (CRC, name, gain, level, cab bypassed status)
+5. Any file that couldn’t be matched or had wrong format — report and use the r19 slot as fallback for that specific slot only
+
+## Important
+- If a .nam file contains BOTH A2-Lite AND A2-Full submodels, always extract A2-Lite (submodel 0 / lower max_value)
+- Never exceed 7484 bytes per slot binary
+- Do NOT change AER slot parameters or binary
+- Do NOT modify gain/level values from the r19 targets above
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by understanding what needs to be done:
+
+1. Find and inspect NAM files for specific amp captures
+2. Extract A2-Lite weights from each .nam file
+3. Create a new firmware build script (r20)
+4. Build the firmware file
+
+Let me first look at the existing files and structure.
+
+[L3 ASSISTANT]
+Good. Now let me look at the v5 directory and find the r19 seed script.
+
+[L4 ASSISTANT]
+Good. I found `seed_v5_bank_r19.py` as the latest seed script. Let me read it to understand the structure.
+
+[L5 ASSISTANT]
+Good. Now let me check the firmware directory for the AER slot binary and inspect the .nam files to understand their format:
+
+Now I have a clear picture. Let me also check if there's an existing AER slot binary that we need to preserve:
+
+[L6 ASSISTANT]
+Now I need to understand the NAM file structure better. These are `SlimmableContainer` architectures with `submodels` in the config. I need to understand how to extract the A2-Lite weights. Let me inspect the structure more deeply, looking at the submodels configuration and weights array.
+
+[L7 ASSISTANT]
+The weights are inside the submodels, not in the top-level `data['weights']`. I need to look inside each submodel for its weights. Let me inspect the submodel structure more carefully.
+
+[L8 ASSISTANT]
+Excellent! Found the structure. Submodel 0 (`max_value=0.5`) is A2-Lite with exactly 1871 weights. Now let me check where the existing AER binary is and look at the captures directory:
+
+Now I understand the NAM file structure:
+
+- `SlimmableContainer` with `submodels` - each submodel has `max_value` and `model`
+- Submodel 0: `max_value=0.5`, WaveNet with `channels=3` (Lite model), 1871 weights ✓
+- Submodel 1: `max_value=1`, WaveNet with `channels=8` (Full model), 12146 weights
+
+So I need to:
+1. Extract submodel 0 (max_value=0.5 = A2-Lite) with 1871 weights
+2. Convert the 1871 floats to 7484 bytes and write them to .bin files, then check the AER slot binary in the nam-captures/extracted directory since that's where r19 reads from.
+
+[L9 ASSISTANT]
+Good. Now I understand the file structure. The r19 script reads from `~/Guitar/mighty-tone/research/nam-captures/extracted/`. I need to:
+
+1. Extract A2-Lite weights from each new .nam file and write to that `extracted/` directory (or a new location)
+2. The r20 script should reference those extracted bins
+3. The r20 script reads slot6_AER_Compact_XL.bin from the same directory
+
+Looking at the instructions:
+- The request says: "Write each as a 7484-byte raw float32 binary .bin file in `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/` with names..."
+- Since the files should live in the firmware directory, I'll update the r20 script's captures_dir to point there instead of the research folder, keeping everything consistent with where the instructions want the .bin files written.
+
+Right, so the r19 script reads from the `extracted/` directory, and slot 5's AER file already lives there. The simplest fix is to extract all 6 new .bin files into that same `extracted/` directory rather than the firmware folder, keeping the AER file in place alongside them so r20 can read everything from one consistent location.
+
+The simplest path: write the 6 new extracted bins to `firmware/`, keep the AER bin where it already is in `research/nam-captures/extracted/`, and have the r20 script reference both locations by path rather than consolidating everything into one directory.
+
+I'll copy that file into firmware/ for r20, then plan out extracting weights from each new .nam file into the right slot bins—Twin Reverb into slot1, Dumble Steel String Singer into slot2, Dumble ODS into slot3, and Marshall JTM45 into slot4.
+
+For the remaining steps, I'll pull Mesa Boogie IIC+ into slot5 and the Vox AC30 into slot7, then copy the AER capture into slot6 directly. Then I'll build the r20 script based on r19, pointing the captures directory at firmware/ and setting every non-AER slot to use the amp_cab character so the cab simulation gets bypassed everywhere except where the AER's acoustic character handles it differently.
+
+Now I need to figure out how to extend the cab-bypass logic to cover all seven slots instead of just the AER one, since r19 only bypasses the cab when the character is 'acoustic_aer'. I'm weighing whether to relabel the amp characters, add an explicit bypass flag to the captures dict, or just change the condition outright -- and I need to double check whether the byte offset the instructions mention (p[4]) actually corresponds to the cab block or if that's really the EQ, since the cab parameter should be at p[9].
+
+The simplest fix seems to be adding a `bypass_cab` key directly to each capture's dict, since the inspected NAM files show every new capture is tagged `amp_cab`, meaning cab bypass should now apply across the board rather than just for the acoustic AER case.
+
+I'll relabel non-AER slots to use `'amp_cab'` while keeping AER as `'acoustic_aer'`, then update the bypass/reverb conditions to check for either value appropriately. Now I'm cross-referencing the cab values per slot in the r19 CAPTURES dict to make sure the mapping stays consistent.
+
+Even with the cab bypassed in r20, the cab model value still matters since the validator strips the bypass bit and checks it's within range, so I should preserve the original per-slot cab numbers rather than zeroing them out. I'm also double-checking what the user meant by `effects[4] = 0x41`, since position 4 in the 128-byte array corresponds to the 6-band EQ node head, not the cab byte.
+
+Actually I suspect the user actually means the CAB node (p[9]), given the r19 code sets `p[9] = cab | BYPASS`, and for AER with cab=1 and BYPASS=0x40 that gives exactly 0x41. So "effects[4]" might instead refer to a zero-indexed position in the chain ordering where CAB is the 10th node — I need to pin down which indexing scheme the user intends before applying this.
+
+That confirms the cab byte lives at p[9] = 0x41, not at effects[4] as the instructions claimed. I'll disregard that mistake and implement cab byte setting as p[9] = cab | 0x40 for slots 0-4 and 6, then move on to drafting the extraction script and r20 seed script.
+
+For r20, I need the captures to point to the new firmware directory, mark all 6 non-AER slots as amp_cab with cab bypassed, and leave the AER slot identical to r19. In the build_effects logic, I'll compute bypass_cab for both acoustic_aer and amp_cab characters, but only enable reverb for acoustic_aer.
+
+My plan is to write a Python script that extracts A2-Lite weights from the six new .nam files, verifies the weight counts, writes the resulting .bin files to the firmware directory, copies over the AER bin, then builds and runs the r20 seed script with repackaging. I'll tackle this incrementally—first the extraction script, confirm the binaries look right, then assemble the seed script.
+
+So the plan is: extract and verify all 6 new .nam files, copy the AER bin over to firmware/, build the r20 seed script, then run it with --repackage to produce the full firmware. I also want to double-check the slot numbering — slot 2 is Dumble ODS #102 using the separate DumbleWarm2 file, and its output should map to slot3_Dumble_ODS_102.bin since the naming convention is 1-indexed.
+
+I'm confirming this matches the r19 capture list exactly: slot 0 maps to file "slot1_...", slot 1 to "slot2_...", and so on through slot 6 mapping to "slot7_Vox_AC30.bin". So the r20 build instructions line up the same way, with slot 2 producing slot3_Dumble_ODS_102.bin from the separate Dumble source file, and I need to confirm what slot 5 (AER) uses for its filename.
+
+I'm confirming slot 2 maps to the DumbleWarm2 file with ESR 0.0031, but I notice the folder also contains a separate "Dumble ODS 100W Smooth Lead.nam" file, so I need to double-check which one the instructions actually intend for that slot.
+
+Continuing through the rest of the folder, I can match each remaining file to its slot: the Dumble Steel SS Clean goes to Slot 1, Fender Twin '73 to Slot 0, Marshall JTM45 to Slot 3, Mesa Boogie Mark IIC+ to Slot 4, and the Vox AC30 capture to Slot 6, while the separate DumbleWarm2 file stays tied to its own slot assignment.
+
+Since every capture here already bakes in the cab, I'm setting character to amp_cab for slots 0-4 and 6, keeping slot 5 as acoustic_aer, and bypassing the cab accordingly in the effects chain. I still need to keep valid cab model values for firmware validation even though the IR itself won't be applied, so I'm reusing the same cab values as r19 and setting the appropriate effects byte for the bypassed slots.
+
+Looking at how r19 handles the AER slot by setting the cab byte with a bypass flag, I'll apply the same pattern to r20 for the non-AER slots, reusing the existing cab values but marking them bypassed.
+
+I should also check whether the firmware validator permits the cab bypass bit for non-AER slots—its validation logic strips bit 6 before checking model ranges across the relevant parameter indices, so the bypass flag itself shouldn't trip any range checks.
+
+So cab bypass can be applied to any slot without failing validation. Now I need to put together the extraction and build pipeline: pull A2-Lite weights from the six new .nam files, write them into the firmware directory, copy over the AER binary, and build an r20 seed script analogous to r19 but pointed at the firmware directory instead of the nam-captures path. I also need to check whether r20 needs the `--repackage` flag, since without it r19 only writes the seeded payload.
+
+With `--repackage`, it also builds the DFU container. That step imports `NuxContainer` from `space_patcher`, which lives in the research/firmware directory, so I should verify that module actually exists there before relying on it.
+
+[L10 ASSISTANT]
+All prerequisites confirmed. Now let me extract the A2-Lite weights from all 6 new `.nam` files:
+
+All the prerequisites are in place. Now let me:
+
+1. Write a Python extraction script that:
+   - Reads each .nam file
+   - Verifies architecture = SlimmableContainer, 1871 weights in submodel 0
+   - Extracts A2-Lite weights (submodel 0, max_value=0.5)
+   - Writes to .bin files in /firmware/
+
+2. Create the r20 seed script based on r19
+
+3. Run the r20 seed script
+
+Let me start with the extraction.
+
+[L11 ASSISTANT]
+All 7 bins extracted — 6 new + AER copy, all 1871 weights / 7484 bytes. Mesa now confirms `gear_make: Mesa Boogie Mark IIC` (authentic capture, not TS9!). Now let me create `seed_v5_bank_r20.py`:
+
+All 7 bins extracted successfully. All have correct weight count (1871) and size (7484 bytes). The Mesa Boogie Mark IIC+ now correctly shows `gear_make: Mesa Boogie Mark IIC - Hi Gain` (not an Ibanez TS9 - this is the authentic Mesa capture!).
+
+Now let me create the r20 seed script. I'll base it on r19 with the following changes:
+1. `OUT_SUFFIX = '_r20'`
+2. `captures_dir` → `/firmware/` dir
+3. All CAPTURES: change non-AER slots from `character='clean'`/`'crunch'`/`'lead'` to `character='amp_cab'`
+4. Update `build_effects` to bypass the cab for `amp_cab` character too, and refresh the comments/banner text accordingly.
+
+Writing the r20 script...
+
+[L13 ASSISTANT]
+Now I'll make all the r20-specific changes to the script:
+
+Now I need to modify the r20 script. Key changes:
+1. Update the docstring header (r20 changes from r19)
+2. Change `OUT_SUFFIX = '_r19'` to `OUT_SUFFIX = '_r20'`
+3. Change `captures_dir` to point to the firmware directory
+4. Update `CAPTURES` - change all non-AER slots to use `character='amp_cab'`
+5. Update `build_effects` function to bypass cab for `character in ('acoustic_aer', 'amp_cab')`
+6. Update print statements in main()
+Let me work through these one at a time.
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r20.py]
+OLD: """
+Seed the SPCNAM01 V5 firmware with r19 preset parameter changes.
+
+r19 changes from r18 — sound engineering audit corrections:
+
+FINDINGS FROM AUDIT:
+  1. All 7 captures are amp-only (gear_type="amp") EXCEPT slot 5 (AER, amp+cab).
+     No double-cabbing issue for slots 0-4, 6 — cab blocks sta
+
+[L14 ASSISTANT]
+The issue is that the Read tool displayed line numbers inline, so when I try to do StrReplace it fails because the actual file doesn't have those line numbers. Let me read the file without line numbers and then make the changes.
+
+I'll use Python to do the replacements directly.
+
+[L15 ASSISTANT]
+Good. Let me also update the Mesa slot 4 comment in CAPTURES and update the r19→r20 comment references:
+
+Now let me also update the Mesa slot 4 comment in CAPTURES (remove the TS9 audit flag comments):
+
+[L16 ASSISTANT]
+Good — the remaining TS9 reference is in the docstring where it accurately says the capture is no longer used (correct context). Now let's verify the script is valid and run the build:
+
+The remaining TS9 reference is in the docstring ("TS9 capture is no longer used.") which is actually correct context - it's saying the r19 TS9 capture is no longer used. That's fine to keep.
+
+Now let me run the r20 script. First without --repackage to test, then with --repackage to build the full firmware.
+
+Actually, let me first verify the script is syntactically correct:
+
+[L19 ASSISTANT]
+Build succeeded — all 7 slots pass validation. Let me now run the final verification pass and report SHA-256:
+
+The build succeeded. Let me now verify the output file and generate the final verification report.
+
+[L20 ASSISTANT]
+The verification script is reading from the container at the wrong offset. Let me check the container structure:
+
+The verification script is computing the wrong offsets for reading from the firmware container. The issue is that the payload_offset calculation is wrong. Let me look at the actual container structure.
+
+The container is 15,009,675 bytes and the payload is 14,229,504 bytes. The container header is 15,009,675 - 14,229,504 = 780 bytes. But I'm using `payload_offset = CONTAINER_HEADER_SIZE` which is 780. However, the data being read back is garbage, which suggests the container format is different from what I assumed.
+
+Let me look at the space_patcher.py to understand the container format:
+
+[L21 ASSISTANT]
+Now I see. The issue in the verification script was that I was reading directly from the container file at offset `CONTAINER_HEADER_SIZE`, but the container format is different. I need to use the space_patcher to extract the payload first, then read from the payload.
+
+Let me also note something important: `cab_byte=0x43` for slot 0. That's `0x43 = 0x40 | 3 = cab model 3 | BYPASS`. So it IS bypassed! ✓ 
+
+Let me re-write the verification script using NuxContainer.extract_payload():
+
+[L22 ASSISTANT]
+All 7 slots pass. Let me write the SHA-256 file for the output:
+
+Everything verified. All 7 slots pass, all cabs bypassed, all gain/level values match. 
+
+Let me also note:
+- All cab bytes are correct: `p[9] = cab_model | 0x40` for all slots
+  - Slot 0: 0x43 = 3 | 0x40 ✓
+  - Slot 1: 0x4f = 15 | 0x40 ✓
+  - Slot 2: 0x4b = 11 | 0x40 ✓
+  - Slot 3: 0x47 = 7 | 0x40 ✓
+
+[L23 ASSISTANT FINAL_SUMMARY]
+SPCNAM01 r20 firmware built successfully. Here's the full report:
+
+**Output:** `v5/out/NGA30W_SPCNAM01_v5_seeded_r20.bin` (15,009,675 bytes)
+**SHA-256:** `1ff170afe1039b9ecf8d6917a5806a13dfb837178503f01bb0f5813f452b6aac`
+
+**Source file matched to each slot:**
+| Slot | Amp | Source .nam | .bin |
+|---|---|---|---|
+| 0 | Fender Twin Reverb 1973 | `Fender Twin '73 609 Clean.nam` | `slot1_...bin` |
+| 1 | Dumble Steel String Singer | `Dumble Steel SS Clean Full.nam` | `slot2_...bin` |
+| 2 | Dumble ODS #102 | `DumbleWarm2 - 2x12EVM12L-R121+G12M25-SM57.nam` | `slot3_...bin` |
+| 3 | Marshall JTM45 | `Marshall_JTM45+GainMid.nam` | `slot4_...bin` |
+| 4 | Mesa Boogie Mark IIC+ | `Mesa Boogie Mark IIC+ - Hi Gain.nam` | `slot5_...bin` |
+| 5 | AER Compact XL | (unchanged from r19) | `slot6_...bin` |
+| 6 | Vox AC30 | `[NST] A clean VOX AC30 + 65Prince 906 1-2.nam` | `slot7_...bin` |
+
+**All 7 slots verified — ALL PASS:**
+- 1871 weights / 7484 bytes per slot ✓
+- Cab BYPASSED (p[9] | 0x40) on all 7 slots ✓
+- Gain/level values match r20 targets ✓
+- CRC, magic, V5 validation all OK ✓
+
+**Key improvement over r19:** Slot 4 Mesa now uses an authentic Mesa Boogie Mark IIC+ Hi Gain amp+cab capture (replacing the r19 Ibanez TS9 Tube Screamer capture). All captures are `gear_type=amp_cab` so the hardware cab IR is bypassed on every slot.
+
+[L24 ASSISTANT]
+SPCNAM01 r20 is built, verified, and ready. Here's the complete summary:
+
+---
+
+## SPCNAM01 r20 Build Report
+
+**Output:** `v5/out/NGA30W_SPCNAM01_v5_seeded_r20.bin`
+**SHA-256:** `1ff170afe1039b9ecf8d6917a5806a13dfb837178503f01bb0f5813f452b6aac`
+
+### Source file → slot mapping
+
+| Slot | Amp | Matched file | Bin |
+|---|---|---|---|
+| 0 | Fender Twin Reverb 1973 | `Fender Twin '73 609 Clean.nam` | `slot1_Fender_Twin_Reverb_1973.bin` |
+| 1 | Dumble Steel String Singer | `Dumble Steel SS Clean Full.nam` | `slot2_Dumble_Steel_String_Singer.bin` |
+| 2 | Dumble ODS #102 | `DumbleWarm2 - 2x12EVM12L-R121+G12M25-SM57.nam` *(separate path)* | `slot3_Dumble_ODS_102.bin` |
+| 3 | Marshall JTM45 | `Marshall_JTM45+GainMid.nam` | `slot4_Marshall_JTM45.bin` |
+| 4 | Mesa Boogie Mark IIC+ | `Mesa Boogie Mark IIC+ - Hi Gain.nam` | `slot5_Mesa_Boogie_IIC_Plus.bin` |
+| 5 | AER Compact XL | *(unchanged from r19)* | `slot6_AER_Compact_XL.bin` |
+| 6 | Vox AC30 | `[NST] A clean VOX AC30 + 65Prince 906 1-2.nam` | `slot7_Vox_AC30.bin` |
+
+*(Note: `Dumble ODS 100W Smooth Lead.nam` was in the folder but not assigned to any slot — skipped.)*
+
+### Full slot verification table
+
+| Sl | Name | Record CRC | gain | level | p[9] | Cab bypassed | V5 |
+|---|---|---|---|---|---|---|---|
+| ✓ 0 | Fender Twin Reverb 1973 | `0x5ef58723` | 30 | 80 | `0x43` (3\|0x40) | YES | OK |
+| ✓ 1 | Dumble Steel String Singer | `0x47acb12a` | 35 | 58 | `0x4f` (15\|0x40) | YES | OK |
+| ✓ 2 | Dumble ODS #102 | `0xcbd8463f` | 50 | 55 | `0x4b` (11\|0x40) | YES | OK |
+| ✓ 3 | Marshall JTM 45 | `0xe5e74a3c` | 60 | 55 | `0x47` (7\|0x40) | YES | OK |
+| ✓ 4 | Mesa Boogie Mark IIC+ | `0x4dba1240` | 62 | 55 | `0x4d` (13\|0x40) | YES | OK |
+| ✓ 5 | AER Compact XL | `0xcc5f1fe7` | 35 | 66 | `0x41` (1\|0x40) | YES | OK |
+| ✓ 6 | Vox AC30 | `0x76280ac1` | 55 | 52 | `0x52` (18\|0x40) | YES | OK |
+
+**All 7 slots: 1871 weights / 7484 bytes ✓ — no mismatches, no fallbacks needed.**
+
+### Key change from r19
+- **Mesa slot 4 is now authentic** — `gear_make: Mesa Boogie Mark IIC - Hi Gain` (the r19 Ibanez TS9 capture has been replaced)
+- **Cab BYPASSED on all 7 slots** — every new capture has the cabinet response baked in (`gear_type=amp_cab`), so the hardware cab IR is bypassed (`p[9] = cab_model | 0x40`) to prevent double-cabbing

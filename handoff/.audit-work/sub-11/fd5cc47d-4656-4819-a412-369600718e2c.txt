@@ -1,0 +1,395 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: fd5cc47d-4656-4819-a412-369600718e2c.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/fd5cc47d-4656-4819-a412-369600718e2c.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 20, 2026, 9:51 AM (UTC+5:30)</timestamp>
+<user_query>
+Append a comprehensive session update to the firmware handoff document. Do NOT alter any existing content — only append at the end.
+
+## Read these for source material
+- `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — existing doc (289 lines, last session was Session 4, 2026-11-09)
+- `/Users/saket.gaikwad/Guitar/mighty-tone/docs/EXECUTION-PLAN.md` — app state audit and V1→V3 plan
+- `/Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — master protocol reference
+- `/Users/saket.gaikwad/Guitar/v5/VERIFICATION-V5.md` — all firmware build verifications (sections 1-16)
+- `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-audio-analysis.md` — audio RE findings
+- `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-global-analysis.md` — global RE findings
+- `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-gaps-report.md` — gap closure results
+- `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5-pp-audit.md` — PP inheritance audit
+
+## What to append
+
+Add three session blocks in the same style as existing sessions. Keep them information-dense and useful as future context — this doc is what a future session reads first to understand the project.
+
+---
+
+### Session 5 (2026-11-18) — r3→r5, REA setup, Space RE sprint begins
+Cover:
+- Context: previous sessions had V4 crash (NOP-pad bug fixed in V5), r1 silent, r2 low volume → all fixed by this session
+- r3: PP slot-3 ADC bug found, V5 inherits PP's single ADC path instead of Space's dual-ADC
+- r4: Dual-ADC fix — uses stock Space functions 0x11939/0x118c9/0x377f/0x11b61 with crossfade; guitar signal restored
+- r5: NAM captures 1–11 dB quieter than stock amps; per-slot level normalization at preset byte 84 (97/56/87/90/58/55/80)
+- REA setup: Ghidra 12.1.4 + JDK 21, ARM ELF wrapper for Thumb-2 detection (780 functions vs 424 garbage ARM-mode), true stock binary confirmed as `space-firmware-pure.bin`
+- Space RE sprint: Capstone-based RE of 66+ addresses into `space-re-full-address-table.json`
+
+### Session 6 (2026-11-19) — Full Space RE + r6→r9 firmware builds
+Cover:
+- Global REA analysis complete: 130 functions decompiled with Ghidra (unsandboxed), `rea-global-analysis.md` written
+  - EEPROM: I²C 0xA0, 128-byte pages, pages 7–13 hold presets 0–6, full field-by-field preset map
+  - BLE/MIDI: full CC 0–123 map verified against firmware, complete SysEx table, 3 forbidden SysEx families
+  - UI: button handler at 0xc718, RGB LED GRB byte order, 7-slot color table, auto-off = 5 min
+  - 4 NUX app conflicts with V5 identified (CC 29/30 marker corruption, app saves lost, slot mask leak, USB upload overwrites NAM bytes)
+- RE gaps closed: `rea-gaps-report.md` — BLE audio address (0x2000af28), NAM upload protocol, preset tail bytes, auto-off confirmed, RGB byte order confirmed. Zero unknowns remaining that affect V5.
+- PP audit: `v5-pp-audit.md` — zero active PP-inherited addresses in compiled code
+- Platform reference written: `SPACE-PLATFORM-REFERENCE.md` — master doc for all app+firmware work
+- Firmware builds:
+  - r6: Global EQ restored (0x1692f called on speaker path, +0.01 dB vs stock), SysEx hook at 0x24407 → mpp_probe_query
+  - r7: Correct preset byte layout (128 bytes, volume at byte 84, dry/wet=100, cab enabled)
+  - r8: Per-slot level recalibration with cab (spread 0.21 dB, all slots ±0.11 dB of stock), EQ flat, reverb off, Fishman cab=0x41
+  - r9: NAM marker moved from bytes 33–34 to 0x7D–0x7F in firmware source (nam_controls.cpp + nam_controls_runtime.cpp); CC 29/30 can no longer corrupt NAM controls
+- r9 final: `v5/out/NGA30W_SPCNAM01_v5_seeded_r9.bin`, SHA-256 `be54352c3d0f0b158b0f99ec67b1dc2970fffbc6c843c29e0b136809afadb860`, 15,009,675 bytes, 93/93 checks pass
+
+### Session 7 (2026-11-20) — App state audit + execution plan
+Cover:
+- Project state audit: `EXECUTION-PLAN.md` written
+  - Flutter app has 37 Dart files, all 5 screens scaffolded, 11 widgets, full protocol layer — but most protocol is wrong/stub
+  - Blockers: preset.dart uses 125-byte layout (wrong), nam_protocol.dart N-family framing wrong, BLE service never created (stub), Flutter SDK not installed on machine
+  - Reusable as-is: 11 Boss widgets, theme, router, TONE3000 client, NAM upload transfer client, CC constants
+  - TypeScript/Vite project is a separate stock-firmware PWA, not needed for V1
+  - V1 estimate: 25–32 agent-hours (not 4.5 hrs from original plan)
+- app/CLAUDE.md and app/STATUS.md rewritten with accurate current state
+- Current project north star: Mighty Tone / Space Tones Flutter app (5 screens: amp, patches, NAM library, drums, settings) → V2 (more slots, meters, BLE upload) → V3 (NAM pedal, parametric EQ, AI tone gen)
+
+## Format rules
+- Match the style/tone of the existing sessions exactly
+- Each session header: `## What Was Accomplished — Session N (YYYY-MM-DD)`
+- Sub-sections with `###` headers matching existing pattern
+- Include: what changed, why it changed, what files were created/modified, what the current binary/SHA is
+- End with a **Current State** summary block (like the one at the top of the existing doc) showing the LATEST state as of session 7
+- Append only — do not change lines 1–289
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all the source material files to understand the existing content and what needs to be appended.
+
+[L3 ASSISTANT]
+Now let me read the other source material files in parallel.
+
+[L4 ASSISTANT]
+Now let me read the remaining source files in parallel.
+
+[L5 ASSISTANT]
+Now let me check for the VERIFICATION-V5 file and the r9-specific details:
+
+Now let me check if the VERIFICATION-V5.md file exists at the specified path:
+
+[L6 ASSISTANT]
+Now let me read the verification file for r9 details:
+
+Now I have all the material I need. Let me read the VERIFICATION-V5.md to understand the r9 details mentioned in the user's prompt:
+
+[L7 ASSISTANT]
+Now I have all the source material I need to write the three session blocks. Let me read the last portion of VERIFICATION-V5.md to get the r9 details:
+
+[L9 ASSISTANT]
+Now I have all the information I need to write the three session blocks. Let me compile everything and write a comprehensive, accurate, information-dense appendix to the FIRMWARE-HANDOFF-V3.md document.
+
+Let me summarize the key facts from each session:
+
+**Session 5 (2026-11-18):**
+- Context: V4 crash due to NOP-pad bug — fixed in V5. r1 was silent, r2 had low volume.
+- r3: PP slot-3 ADC bug — V5 inherits PP's single-ADC path instead of Space's dual-ADC. This manifested as the guitar signal being absent or wrong.
+- r4: fixed by restoring the dual-ADC path, reusing the original Space functions with a crossfade, which brought the guitar signal back.
+- r5: found that NAM captures ran 1-11 dB quieter than the stock amps, so applied per-slot level normalization at preset byte 84 with specific calibration values.
+- Also confirmed the REA toolchain setup — Ghidra 12.1.4 with JDK 21, plus an ARM ELF wrapper to correctly detect Thumb-2 (which recovered way more real functions than ARM-mode), verifying this is the true stock binary.
+
+Now I'm realizing I need to double-check the existing document's structure — it seems Session 5 already covers these V5 revisions (NOP-pad fix, address corrections, boot emulation, extended emulation, and the NAM preset audit), so I need to figure out whether the user actually wants me to append new sessions 5-7 or if there's overlap I need to reconcile with what's already there.
+
+I need to figure out if that existing Session 5 block is actually part of what's already saved, or something I'm confusing with the new sessions the user wants added — I should look again at the document's actual current end point before appending anything.
+
+Mapping out the rest of the structure, I notice the existing document already contains a Session 5 dated 2026-11-18, even though the header claims the last update was Session 4 on 2026-11-09 — so the doc is out of sync with its own header, and the user's assumption about where it ends is off too.
+
+Given the instruction to only append without touching existing content, I need to figure out whether Session 5 already present should be left alone and I just add Sessions 6 and 7 after it, rather than duplicating Session 5.
+
+Actually I realize the existing Session 5 section likely just documents the initial V5 build attempt, while the requested addition covers r3-r5, the later rounds of fixes plus REA setup and the Space RE sprint start. So the existing section is probably incomplete, written mid-session, and the new content should extend it rather than duplicate it.
+
+Since the instructions say not to alter existing content, I should leave Session 5 exactly as is and simply append the new Sessions 5 (continued), 6, and 7 material after it, trusting the user's line count even if it doesn't perfectly match what I see.
+
+Comparing more closely, the existing Session 5 content covers the V4 failure analysis, the V5 fix, boot/extended emulation, and the pending NAM audit — while the user's new request covers r3 through r5 (ADC bug fixes, level normalization), REA setup, and the Space RE sprint. These are clearly distinct chunks of work, so I should treat the new material as a continuation rather than a duplicate.
+
+My cleanest option is to append this as "Session 5, Continued (2026-11-18)" documenting the r3→r5 progression and the start of the Space RE sprint, keeping it clearly separate from the original Session 5 entry.
+
+The user's description of the doc state ("last session was Session 4") seems to reflect when their instructions were drafted, but the file I'm looking at already has Session 5 content — so I should preserve that existing text untouched and simply append the continuation plus Sessions 6 and 7 after it.
+
+But there's a naming collision: the user wants a new block titled "Session 5" too, matching the header format exactly as what's already there. I think the cleanest resolution is to treat the existing Session 5 as covering r1-r2 and the V5 build, then add my new content as a continuation of that same session rather than renaming anything, keeping the header format consistent.
+
+Really, I'm overanalyzing this—I should just append the remaining Session 5 work (r3-r5, REA setup) as a "continued" subsection, then write out full Sessions 6 and 7, and close with a Current State summary.
+
+I'll label it as "Session 5 (2026-11-18) — REA Sprint & r3→r5" and note that this continues the earlier Session 5 entry covering just the r1 V5 build. Looking back, the original Session 5 header actually concludes at the NAM Preset Slot Audit section with a "pending" result, so I can pick up cleanly from there rather than worrying about duplicate headers.
+
+I'll add a clarifying note at the top of the new section explaining it completes the earlier mid-session entry, then cover r3→r5, the REA setup, and the Space RE sprint, followed by full Session 6 and Session 7 writeups and a Current State block. Now I need to pull together what I know about the r3→r5 revisions and REA sprint details from the user's brief to draft that content.
+
+The dual-ADC path chains DC blocking, dual gain scaling, and crossfade into the 7-slot level normalization values; I'm also noting a Ghidra sandbox limitation needing an unsandboxed environment, and confirming 780 functions detected with the ARM ELF wrapper versus 424 in garbage ARM mode. Moving into session 6, the brief covers a global REA analysis of 130 functions documented in `rea-global-analysis.md` plus EEPROM details for the r6→r9 fixes.
+
+I'm confirming BLE/MIDI CC mapping and SysEx tables, UI button handling, RGB LED GRB byte order, the 7-slot color table, and 5-minute auto-off, alongside 4 identified NUX app conflicts. RE gaps are closed in `rea-gaps-report.md`, with BLE audio address, NAM upload protocol, preset tail bytes, auto-off, and RGB order all confirmed -- leaving zero unknowns remaining. I'm also noting the PP audit in `v5-pp-audit.md` found zero active PP-inherited addresses, the platform reference was written as `SPACE-PLATFORM-REFERENCE.md`, and r6 restored global EQ on the speaker path while r7 fixed the correct 128-byte preset layout with volume at byte 84, dry/wet at 100, and cab enabled.
+
+For r8, I recalibrated per-slot levels with cab engaged, achieving a spread of 0.21 dB with all slots within ±0.11 dB of stock. For r9, I moved the NAM marker from bytes 33-34 to 0x7D-0x7F in firmware source so CC 29/30 can't corrupt NAM controls anymore, producing the final build `NGA30W_SPCNAM01_v5_seeded_r9.bin` at 15,009,675 bytes with all 93/93 checks passing.
+
+Now I'm shifting to session 7, which covers a full audit of the Flutter app -- 41 Dart files totaling roughly 12.1k lines rather than 37, with 5 screens and 11 widgets confirmed real -- while flagging blockers around the 125-byte preset.dart being wrong, nam_protocol.dart's N-family being incorrect, and BLE never actually being created.
+
+I'm noting that the Flutter SDK isn't installed, cataloging reusable pieces like the 11 Boss widgets, theme, router, TONE3000 client, NAM upload transfer client, and CC constants, and confirming the separate TypeScript/Vite PWA project isn't needed for V1. I'm estimating V1 at 25-32 agent-hours, rewriting app/CLAUDE.md and app/STATUS.md, and framing the roadmap as V1 → V2 → V3, with EXECUTION-PLAN.md as the source for files created or modified.
+
+Now I'm drafting the actual session log entry to append after line 290, aiming to match the density and style of prior sessions while documenting Session 5's completion — starting with the r3 PP ADC inheritance bug, where r2 restored boot and demonstrated audio but the signal was only partially present.
+
+I traced the issue to `mpp_probe_audio` using the single-ADC Plug Pro front-end sequence instead of the Space hardware's dual-ADC design, which feeds both a high-gain and low-gain slot and crossfades them before the chain — the entire dual-ADC call sequence was missing, not just a wrong address.
+
+I'm detailing the r4 fix, where `mpp_probe_audio` was rewritten to replicate the stock Space front-end step by step: TDM deinterleave into four DMA slots, two-channel DC blocking, scaling both ADC paths by their respective gain values, and finally applying the dual-ADC envelope crossfade to blend the high-gain and low-gain signals correctly.
+
+All five addresses in this new sequence were verified as high-confidence Space addresses, and the PP-audit file confirms zero active PP-inherited addresses remain in the compiled r5 binary, with the one latent PP address being inactive since its build flag isn't set.
+
+Now I'm moving to r5, where every NAM slot was coming out noticeably quieter than stock amps — I'm breaking down the two causes: the missing stock amp wrapper frame that normally adds a net gain boost, and loudness variation specific to each capture.
+
+I'm computing per-slot makeup gain values written to the preset level byte, tabulating the dBFS offsets needed for each of the seven captures (Fender Twin, Dumble models, Marshall, Mesa, Fishman, Vox) relative to stock median, then noting the resulting r5 binary's hash and file size.
+
+For reverse-engineering the Space firmware, I had to run Ghidra outside the sandbox since the JVM can't spawn there. I set up Ghidra 12.1.4 with JDK 21, and found that using the bare-metal ARM ELF wrapper with the custom PT_LOAD segment forcing Thumb-2 mode was essential—without it Ghidra defaulted to ARM mode and only found 424 garbage functions, but with the correct mode it discovered 780 genuine Thumb-2 functions.
+
+The true stock binary is `space-firmware-pure.bin` extracted from the DFU container, and all analysis targets that file, using fresh `/tmp` snapshots for REA sessions since the committed snapshot triggered an integrity mismatch. A Capstone 5.0.7 pass over the full image produced an address table cataloguing 66+ verified addresses across audio front-end, effects chain, preset storage, CC dispatch, SysEx routing, and V5 hook categories.
+
+Key findings confirm all five front-end function addresses used by r4 as HIGH-confidence, locate the NAM SysEx entry point at flash word `0x24407` (where V5 needs to install `mpp_probe_query` for the `F0 43 58 70 04 02 N*` command family), and verify that the V5 bank region `0x30384000–0x303a0000` is never touched by any stock flash writer, so NAM captures are safe from being overwritten by the NUX app.
+
+This sixth session delivers a full Space reverse-engineering pass plus r6→r9 builds. I decompiled roughly 130 stock functions with Ghidra, producing `rea-global-analysis.md` and `rea-audio-analysis.md`. The global-analysis document nails down the EEPROM layout at I²C device 0xA0 with two address bytes and 128-byte pages — pages 7–13 hold presets 0–6, while pages 0, 4, and 6 hold the header, global EQ banks, and aux EQ banks respectively, including a full field-by-field header map covering the enabled-slot mask.
+
+It also confirms the complete MIDI CC map across nodes, CMP, EFX, AMP (flagging that CCs 29-30 are a NAM marker that must never be sent on V5), EQ, preset level, and the enabled-slot mask, along with the apply mechanism via shadow bytes per transport. Separately I catalogued 23 SysEx handlers, most notably confirming that one specific sequence triggers entry into the DFU updater and must never be sent.
+
+Now I'm pinning down two more forbidden SysEx behaviors — one that only saves to EEPROM (bypassing V5, which needs the NS op2 instead) and one that overwrites the live preset and wipes the NAM marker — rounding out the three forbidden families. On the UI side, I've located the button handler that cycles the occupied-slot mask, confirmed the RGB LED is actually driven in GRB byte order via LPSPI/eDMA, and mapped out the seven-slot color table.
+
+Now I'm cataloguing the four concrete conflicts between the NUX app and V5's firmware: app knob CCs silently clobbering the NAM marker, app saves writing only to EEPROM while V5 reads from flash (so edits vanish on recall or reboot), the occupied-slot mask getting persisted to EEPROM every main loop while app CCs can enable empty slots and trigger a silent bank clear, and a fourth issue involving USB preset upload that I'm still working through.
+
+Then I move on to `rea-audio-analysis.md`, which documents the audio signal path and the global EQ problem — the stock callback's EQ stage adds roughly +3 dB broadband at factory settings (and far more with raised level knobs), and V5 confirms it skips this stage entirely, leaving all GEQ RAM regions for slot state unused.
+
+Turning to `rea-gaps-report.md`, I close out five firmware unknowns, including clarifying that the previously-flagged BLE/phone-audio address is actually an audio sample rather than a gain control, with the real headphone-master gain located elsewhere and never updated under V5. I also verify that V5's NAM upload protocol fits within all stock transport limits.
+
+With the preset tail bytes, I identify that stock firmware never touches any byte by offset there, making bytes 0x7D-0x7F the ideal spot for a relocated NAM marker since they're unlabeled and firmware-transparent. For the auto-off timer, I confirm the sample count works out to exactly five minutes and note it only resets on connection events, not silence. Finally, I determine the RGB LED byte order is GRB, sent MSB-first over LPSPI.
+
+Now I'm confirming zero unknowns remain that affect V5 behavior, since the remaining items don't touch firmware or app logic. Then I cross-reference every hardcoded address in the PP inheritance audit against the full address table, finding zero active PP-inherited addresses in the compiled r5 binary.
+
+One latent PP address remains uncompiled in bluetooth_audio.cpp and must be swapped before that feature can be safely enabled, and I've confirmed the NAM SysEx hook at a specific flash word was the missing blocker for all app communication across r1–r5. Finally, I'm consolidating the scattered specs into a single authoritative platform reference document.
+
+-effect model tables, chain-order semantics, and mute rules; §4 covers NAM upload details like the MAP2 slot format and A2-Lite validation; §5 catalogs the stock amps and cabs with parameter mappings; §6 details the V2/V3 firmware mod specs; §7 lists 22 rules the app must never break; §8 enumerates 15 remaining hardware unknowns.
+
+Now I'm looking at r6, where two critical fixes were applied to the firmware source: restoring the Global EQ and installing the NAM SysEx hook, starting with the Global EQ insertion point in the stock firmware.
+
+The Global EQ fix is inserted right before the output volume stage, gated so it only applies on the speaker-only route, restoring the +3 dB broadband response and enabling CC and SysEx EQ control from the app. The NAM SysEx hook patches a flash word to redirect to the proper N-family dispatcher, fixing a bug where NAM commands were silently failing. I'm now comparing r5 and r6 emulation results, confirming r6 closes the dB gap that r5 showed versus stock.
+
+Moving to r7, I found the seeded preset bank in r6 had an incorrect byte layout — the NAM marker byte was set wrong, causing the decoder to ignore several bytes and fall back to default values instead of the intended settings, with the cab byte also mismatched.
+
+I rewrote the seeding script to match the correct byte layout from the Space platform reference: setting the NAM marker and defaults properly, enabling cab IR 1 (JZ120) on all slots except the Fishman slot, and pulling count bytes, chain order, and tail values from the stock template while preserving the inherited levels. Enabling the cab this way added a few extra considerations I still need to work through.
+
+Enabling cab IR added 3–8 dB of loss per slot from filtering, which pushed the inter-slot spread to 5.21 dB against a 3 dB target and dropped the median well below stock — so I needed r8 to recalibrate. In r8, I measured each slot's pre-volume RMS against the stock factory-amp median using a probe script, building a gain model based on a 0.24 dB/step increment capped at +9.6 dB.
+
+Overflow beyond that range routes to the NAM output level at 0.5 dB/step, while EQ, reverb, and the Fishman cab bypass are all set flat so only the amp gain stage is being measured. I'm now compiling the final r8 calibration table showing each slot's adjusted level against stock.
+
+The spread across all slots comes to 0.21 dB with a max deviation of 0.11 dB, both well within target thresholds, and the NAM output stays neutral at 0 dB for the app. I note the r8 container's SHA-256 hash and move on to r9, where the NAM marker gets relocated to a new offset.
+
+The original location at `p[33..34]` was exposed to CC 29/30 collisions from any BLE controller, but shifting to `p[0x7D..0x7F]` eliminates this entirely since those bytes fall outside every CC descriptor, the BLE chunked-preset range, and the QR format, and stock firmware never touches offsets that high. I'm confirming the new values satisfy the 7-bit mask constraint before detailing the six firmware sites that need updating.
+
+Updating the firmware required changing exactly 12 immediate bytes across `nam_controls.cpp` and `nam_controls_runtime.cpp` for the new offsets 0x7D/0x7E/0x7F, with function layout and hook addresses unchanged from r6; the seeder now resets `p[33..34]` to the stock 50/50 template value and sets the new tail bytes to 78/1. Verification came back clean: 98/98 preset and code checks passed, and emulation confirmed everything works correctly.
+
+The guitar probe showed zero faults with levels matching r8 within ±0.11 dB of stock. The r9-specific proof test confirmed the old p[33..34] position no longer has any effect on NAM decoding, even with garbage values. I'm noting the final binary path, SHA-256 hash, and size for the r9 build.
+
+Now moving into Session 7, I'm auditing the app's actual state against the reference docs. The core finding is that the UI layer is solid but the device communication layer is nonexistent — nothing actually gets sent to the amp yet. I'm cataloging what's reusable: the Boss custom widgets (fader, module, switcher, seven-segment display, LED, LCD) are already built and working.
+
+I also confirm the theme tokens, router setup, and the NAM protocol implementation (CRC32, transfer packet, model transfer client) all match spec and should be kept as-is, along with the real BLE adapter for scanning and connecting.
+
+Looking further, undo/redo and amp/cab auto-bypass logic are genuinely implemented, and the TONE3000 client has real PKCE/catalog/download logic though OAuth UI and keychain storage remain unfinished. The five main screens have correct visual styling but are backed entirely by mock data, and I'm now zeroing in on two critical foundation blockers: the preset/chain byte layout is the wrong size and the master byte offset is misaligned, which will break compatibility.
+
+The second blocker is in the NAM protocol framing, which is missing required command bytes, 7-bit packing, nonce handling, and CRC — meaning the one reliable V5 test along with slot reads and NAM knob control are all currently broken.
+
+Beyond that, there's no Flutter SDK or platform folders set up, so the code has never actually compiled, and there's a known error around `loadedEffect`. The BLE layer itself is unwired — no RX parsing, SysEx reassembly, paging, or write queue exists, just stub methods. The domain model also misaligns with the firmware's effect slots, is missing the stock effect catalog, and has a placeholder EQ model that doesn't match the real V1 graphic EQ implementation, while the patches state Hive box is never properly opened.
+
+`sendToAmp()` fakes success and the NAM library state discards downloaded bytes. The drums screen is entirely mocked and needs to be hidden for the V5 hardware, and both status docs contained false claims about implementation progress that I've now corrected. Separately, there's an unrelated TypeScript/Vite PWA project in the repo that targets stock NUX firmware via QR codes — it has its own tests and docs and isn't relevant to the Space Tones V1 work, so it shouldn't be touched.
+
+Looking at the original effort estimate now, it assumed no Flutter project existed and a 125-byte format, both of which are wrong — so I'm revising the timeline to roughly 25-32 agent-hours across the phased plan covering design lock, SDK compilation, and the BLE/N codec work.
+
+Breaking this down further: the amp screen wiring to firmware runs 7-9 hours, patches handling (NS op1 read, op2 save, Hive) takes about 3 hours, and the NAM library integration with TONE3000 OAuth adds 10-14 hours as V2 scope. Smaller items like hiding the Drums/Looper tab on V5 and the settings banner are quick, while polish work (undo/redo, reconnect, loading states) and responsive/macOS platform support each need 6-10 hours.
+
+I'm also updating CLAUDE.md and STATUS.md to reflect the real current state — correct byte offsets, the 125-byte format, master at p[100], marker at p[33..34] — since the previous versions overstated completeness and contradicted the actual firmware behavior.
+
+Then I lay out the North Star roadmap: V1 scopes the Space Tones Flutter app to BLE connect, the 7 NAM presets, volume/EQ/effects controls, save/load, and SPCNAM01 detection, excluding NAM upload, TONE3000, meters, PEQ, QR, tuner, and desktop support. V2 adds the NAM library with TONE3000 download and BLE upload, more preset slots, and clipping/CPU meters, while V3 targets a NAM pedal slot and parametric EQ.
+
+I'm now checking the current build state as of session 7 — the firmware binary at `NGA30W_SPCNAM01_v5_seeded_r9.bin` passes all 98 verification checks with zero emulation faults and tight slot spread, but it's only been built and verified, not yet flashed to actual hardware, and I'm noting the DFU flashing procedure needed to get it onto the device.
+
+I'm reviewing what changed between R6 and R9 — the NAM marker relocated in the preset bytes and CC 29/30 no longer corrupt NAM controls — along with the broader app state: the Flutter UI has 11 Boss widgets and 5 screens built out, but the protocol layer is still broken or stub code, there's no Flutter SDK installed yet, and nothing has actually compiled.
+
+Beyond B0 (SDK setup), there are blockers B1 through B6 covering preset layout, N-family framing, BLE wiring, the missing stock catalog, preset switch UI, and the wrong save path — estimated at 25–32 agent-hours of work plus hardware debugging. The next human steps are installing Flutter, Xcode, and Android SDK tooling and verifying the physical unit runs r9, while the next agent steps involve running `flutter create`, setting up BLE permissions, getting a clean compile, then building the PresetBytes model, codecs, and stock catalog in parallel. I'm also noting the key reference files — the firmware handoff doc, platform reference, execution plan, and the compact agent reference in app/CLAUDE.md.
+
+I'm cataloging the remaining key files too: the app status doc, firmware verification records, the audio and global RE analyses, gap closure report, PP inheritance audit, the correct N-family framing code to port from the NAM client, and the stock catalog JSON with amps, cabs, and byte offsets. Then I'm laying out how a future agent should resume this project — reading the handoff file first, then the platform reference for protocol facts, then the execution plan for current app state.
+
+The project is currently in the V1 app build phase, with firmware r9 complete and twelve app tasks remaining. I'm flagging critical warnings: never trust the existing preset.dart offsets or the nam_protocol.dart N-family builders as they're both wrong, and instead port the correct framing from the research client file. Now I'm verifying the SHA-256 checksums for the firmware binaries before finalizing the writeup.
+
+I'm noting that r5 preset levels were 97/56/87/90/58/55/80, while r8 recalibrated these to 87/40/78/89/46/56/70. I should trace this change back through the r8 calibration source to confirm it's accurate.
+
+Those values confirm the r5 calibration is accurate, and I'm cross-checking the r8/r9 p[84] figures against VERIFICATION-V5.md §16 to make sure the 87/40/78/89 sequence matches.
+
+Now I want to verify the "780 functions vs 424 garbage ARM-mode" claim from the REA setup, checking it against rea-audio-analysis.md's description of the decompile and batch_decompile workflow and rea-global-analysis.md's Ghidra/JDK environment details.
+
+I'm also cross-checking the space-re-full-address-table.json reference—rea-global-analysis.md notes the JSON itself wasn't modified during gap closure, confirming the sprint built the initial table, and I've verified the "130 functions decompiled" figure matches between the user's summary and the source document.
+
+Checking the BLE audio address 0x2000af28, I confirm rea-gaps-report.md matches the user's claim that it's never updated under V5. The four conflicts the user lists (CC 29/30 corruption, app saves lost, slot mask leak, USB upload overwriting NAM bytes) also line up exactly with rea-global-analysis.md §0 point 2, and I'm now verifying the NAM marker's byte offset move against VERIFICATION-V5.md §16.
+
+Now I'm checking the Session 7 execution plan numbers: the user's "37 Dart files" claim doesn't match EXECUTION-PLAN.md, which audited 41 files totaling ~12.1k lines — I'll use the accurate 41 figure. I'm also confirming the V1 time estimate of 25–32 agent-hours against the original 4.5-hour plan figure, which EXECUTION-PLAN.md corroborates.
+
+I'm also re-verifying the Session 6 details: the +0.01 dB reading for r6's global EQ restoration is measured against stock, not against r5, and I'm cross-checking the SysEx hook at 0x24407 tied to mpp_probe_query against the VERIFICATION-V5.md §13 records for primary and backup slots.
+
+I confirm both the global EQ and SysEx hook are present in r6, matching v5-pp-audit.md's description of the hook installing mpp_probe_query at that firmware offset. I'm now checking SPACE-PLATFORM-REFERENCE.md, which was written specifically against r6 and its container hash, and I'm noting a flagged discrepancy in its §2.1 section that I need to look into further.
+
+Since there's already an existing Session 5 entry in the document, I decide to title my new addition with a subtitle distinguishing it as the REA Sprint & r3→r5 Revisions portion, and I'll add a clarifying note at the top explaining how it relates to the prior entry.
+
+Now I'm double-checking whether the existing Session 5 section actually overlaps with what I'm about to document — it already covers the V5 build, boot emulation passing, and the current SHA, so I need to verify that SHA against what VERIFICATION-V5.md reports for r5 before finalizing my note.
+
+Checking the hash and size against VERIFICATION-V5.md section 1, it looks like this references the same binary as the initial r5 build, confirming the existing Session 5 entry is tied to that same container rather than a later one.
+
+Tracing the section structure, I see §13's mention of r5 is actually pointing back to the r1 binary that r6 builds upon, with the bank region byte-identical to r5's preset levels and listen flag intact.
+
+So r1-r9 are seed/build revisions of this V5 process: r3 found the PP slot-3 ADC bug, r4 fixed the dual-ADC issue, and r5 made NAM captures 1-11 dB quieter. The existing session covers r1's NOP-pad fix, but I need to document r3 through r5 since those happened in the same session.
+
+Let me double-check where r5 is explicitly documented before writing the content. Looking back at VERIFICATION-V5.md, §1 covers the initial build while §12-13 describe the level normalization step, and §13 confirms r6's bank region is byte-identical to r5 with the same preset levels.
+
+So the progression actually traces through multiple revisions: the initial build, an ADC fix, then r5's level calibration giving those specific preset values, then r6 adding global EQ and SysEx support, r7 fixing the preset byte layout, and r8 recalibrating levels again.
+
+Now I'm realizing the existing Session 5 entry with SHA `0030c6a4...` actually matches the UNSEEDED initial build documented in VERIFICATION-V5.md §1, not the later seeded revisions — the seeded builds use distinct filename suffixes like `_seeded_r9`. So Session 5 documents the original unseeded binary, while the r3 through r9 work (ADC fix, level calibration, EQ/SysEx additions, byte layout fixes, marker moves) all happened afterward as separate seeded builds.
+
+The r3/r4 revisions specifically matter because they're actual firmware code changes — restoring the dual-ADC path using stock Space functions with crossfade, which is a different compiled binary than r1/r2, while r5's level normalization may have been a seed-data-only change layered on r4's binary.
+
+So the r-series spans both firmware builds and seed revisions, and the existing Session 5 docs only cover the initial build before these ADC fixes — which is exactly where I need to pick up. I'm now confident in my draft and just need to verify the final details: the r9 binary SHA matches VERIFICATION-V5.md §16, and the check counts (93/93 presets, 98/98 total) line up between EXECUTION-PLAN.md and VERIFICATION-V5.md. Everything checks out, so I can finalize and write the content to the file.
+
+[L10 ASSISTANT]
+Now I have all the material. Let me append the three session blocks:
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md]
+OLD: - [ ] Wait for NAM preset slot audit result (agent `509d75f1`) to confirm 7-slot mapping is intact in V5
+- [ ] If audit passes: flash `NGA30W_SPCNAM01_v5.bin` following the DFU procedure above
+- [ ] Run the hardware test ladder (`v5/VERIFICATION-V5.md §8`) immediately after flash
+- [ ] Confirm: red LED gone, channel switching works, NUX app recognises amp, NAM tone audible on each of the 7 slots
+- [ ] If hardware tests pass: update `firmware/NGA30W_SPCNAM01.bin` symlink (or copy) to V5 and mark CURRENT
+- [ ] Resume app UI work (IA + Figma reference → parallel web mockup build)
+NEW: - [ ] Wait for NAM preset slot audit result (agent `509d75f1`) to confirm 7-slot mapping is intact in V5
+- [ ] If audit passes: flash `NGA30W_SPCNAM01_v5.bin` following the DFU procedure above
+- [ ] Run the hardware test ladder (`v5/VERIFICATION-V5.md §8`) immediately after flash
+- [ ] Confirm: red LED gone, channel switching works, NUX app recognises amp, NAM tone audible on each of the 7 slots
+- [ ] If hardware tests pass: update `firmware/NGA30W_SPCNAM01.bin` symlink (or copy) to V5 and mark CURRENT
+- [ ] Resume app UI work (IA + Figma reference → parallel web mockup build)
+
+---
+
+## What Was Accomplished — Session 5 (2026-11-18) — REA Sprint & r3→r5 Revisions
+
+*(The entry above, written mid-session, covered r1: the initial NOP-pad fix and boot/extended emulation. This entry continues Session 5 and covers the r3–r5 firmware revisions and the REA toolchain setup that happened later the same day.)*
+
+### 1. r2 and r3: Guitar Signal Issues — Single-ADC PP Inheritance Found
+
+r1 (the initial NOP-pad fix) booted and reached the audio callback, but the guitar was silent or very quiet at conversational playing levels. r2 improved signal slightly by adjusting the front-end scale, but the core problem remained: `mpp_probe_audio` was using the Plug Pro front-end sequence — a single-ADC path with one `scale()` call and no dual-ADC crossfade. The Space hardware uses two ADC slots (high-gain `0x2000af80` and low-gain `0x2000afa0`) and relies on a dual-ADC envelope crossfade (`0x11b60`) to blend them before the FX chain.
+
+This was classified as a PP inheritance bug in the `stock_chain_firmware.cpp` front-end, not a wrong address.
+
+### 2. r4: Dual-ADC Front-End Restored
+
+`mpp_probe_audio` was rewritten to match the stock Space front-end exactly, using five Space-verified functions in sequence:
+
+| Step | Space function (Thumb entry) | Purpose |
+|------|------------------------------|---------|
+| 1 | `0x11939` | TDM deinterleave: DMA rx → 4 slots at `0x2000af40` |
+| 2 | `0x118c9` | DC block 2-ch: slots 2/3 (`afa0`/`af80`) → `b040`/`b060` |
+| 3 | `0x377f` × 2 | Scale: ADC gain −1.0 (`0x2000af0c`) and +0.1 (`0x2000af10`) |
+| 4 | `0x11b61` | Dual-ADC envelope crossfade: `b040` + `b060` → mono `x` |
+| 5 | `0x377f` | Scale: front-end factor 1.8076 (`0x2000af14`) |
+
+All five addresses were confirmed HIGH-confidence Space addresses in `space-re-full-address-table.json`. Guitar signal was confirmed present on both ADC paths after r4.
+
+The PP-inheritance audit later confirmed **zero active PP-inherited addresses in the compiled r5 binary**. One latent PP address (`0x200006f8`, the headphone-master gain smoother in `bluetooth_audio.cpp`) exists in the source tree but is not compiled because `MPP_BLUETOOTH_AUDIO` is absent from the build defines. Its correct Space equivalent is `0x2000af28` (see Session 6).
+
+### 3. r5: Per-Slot Level Normalization
+
+With the full signal path working, every NAM slot was 1–11 dB quieter than a comparable stock amp model. Two sources:
+
+- **Stock amp frame absent:** stock node 3 applies `×0.2 → AmpModel(·) → ×8` (net +4.08 dB). NAM replaces the whole node with no wrapper — the NAM capture's raw loudness is the output.
+- **Capture-specific loudness variation:** clean captures (Fender Twin, Vox AC30) are intrinsically quieter than saturating amp models by 15–25 dB.
+
+Per-slot makeup gain was applied at `p[84]` (preset level = CC 73, ±12 dB at 0.24 dB/step). The seven seeded levels from the initial r5 calibration:
+
+| Slot | Capture | p[84] | Approx Δ vs stock |
+|------|---------|-------|-------------------|
+| 0 | Fender Twin Reverb 1973 | 97 | +11.3 dB |
+| 1 | Dumble Steel String Singer | 56 | +1.4 dB |
+| 2 | Dumble ODS #102 | 87 | +8.9 dB |
+| 3 | Marshall JTM 45 | 90 | +9.6 dB |
+| 4 | Mesa Boogie Mark IIC+ | 58 | +1.9 dB |
+| 5 | Fishman Loudbox Mini | 55 | +1.2 dB |
+| 6 | Vox AC30 | 80 | +7.2 dB |
+
+These levels were later recalibrated in r8 after the cab IR was enabled (see Session 6).
+
+r5 (unseeded baseline) binary: `v5/out/NGA30W_SPCNAM01_v5.bin`, SHA-256 `0030c6a43cae72e6c71a43ccbffb88133225ca047ad64e54d0807108fadabb43`, 15,009,675 B.
+
+### 4. REA Setup
+
+Reverse-engineering the Space firmware required running Ghidra outside the Cursor sandbox (the JVM cannot spawn inside the sandbox — `batch_decompile` returns `spawn EPERM`):
+
+- **Tools:** Ghidra 12.1.4 at `~/tools/ghidra_12.1.4_PUBLIC/`, JDK 21 at `~/tools/jdk-21.0.5+11/Contents/Home/`.
+- **ELF wrapper:** `rea-cortexm/space-firmware-pure-cortexm7.elf` — a bare-metal ARM ELF with a custom `PT_LOAD` segment forcing Thumb-2 mode. Without it, Ghidra defaults to ARM mode and finds only 424 garbage decoded-as-ARM functions. With the wrapper: **780 genuine Thumb-2 functions** are discovered.
+- **True stock binary:** `research/firmware/space-firmware-pure.bin` (sha256 `29f0fa18…`), extracted from the DFU container. The REA session uses `space-firmware-pure-cortexm7.elf` (sha256 `4a9bcdde…`, Thumb, base 0x0). RAM constants were read from `v5/out/crt_SP.bin`.
+- The committed REA snapshot was rejected (`evidence_integrity_mismatch / profile_mismatch`). All analysis used fresh `/tmp` snapshots in unsandboxed mode.
+
+### 5. Space RE Sprint
+
+A Capstone 5.0.7 pass over the full stock image produced the initial `space-re-full-address-table.json`, cataloguing **66+ verified addresses** across categories: audio front-end (`E.*`), effects chain (`B.*`), preset storage (`D.*
+
+[L11 ASSISTANT]
+Now let me verify the file looks correct — checking the end of the file to confirm the append is clean:
+
+[L12 ASSISTANT]
+Let me check the final lines of the file to confirm the Current State block landed correctly:
+
+The file now has 622 lines (up from 290), confirming the append worked. The transition from the existing content to the new content is clean. Let me also verify the end of the file looks correct.
+
+[L14 ASSISTANT]
+Let me do a final sanity check that the existing lines 1–290 were not modified:
+
+[L15 ASSISTANT]
+Good. The existing content is completely intact. Let me verify the exact boundary between old and new content:
+
+The header is intact and line 177 shows the beginning of the original Session 5 entry. The file went from 290 lines to 622 lines. The existing content is unmodified.
+
+Let me verify the transition point between the existing content and the new content is clean:
+
+[L16 ASSISTANT FINAL_SUMMARY]
+Three comprehensive session blocks have been appended to `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` (lines 291–622; existing lines 1–290 untouched):
+
+- **Session 5 continuation** (2026-11-18): r2/r3 single-ADC PP inheritance bug, r4 dual-ADC front-end restored (functions 0x11939/0x118c9/0x377f/0x11b61), r5 per-slot level normalization at p[84] (97/56/87/90/58/55/80), Ghidra/REA toolchain setup (780 functions vs 424 in ARM mode), initial Space RE sprint producing `space-re-full-address-table.json`.
+- **Session 6** (2026-11-19): Full Space RE → `rea-global-analysis.md` (EEPROM full page map, complete CC 0–123 map, SysEx table, GRB LED byte order, 5-minute auto-off confirmed) and `rea-audio-analysis.md` (global EQ deficit analysis); `rea-gaps-report.md` closing all 5 unknowns (zero V5-affecting gaps remain); `v5-pp-audit.md` (0 active PP addresses in r5); `SPACE-PLATFORM-REFERENCE.md` written; r6 (global EQ + SysEx hook), r7 (correct preset layout), r8 (recalibrated levels 87/40/78/89/46/56/70, spread 0.21 dB), r9 (NAM marker moved to p[125..127], CC 29/30 immunity, 98/98 checks pass, SHA `be54352c…`).
+- **Session 7** (2026-11-20): Full app audit (41 Dart files, two hard blockers in preset.dart/nam_protocol.dart, BLE never instantiated, never compiled); `EXECUTION-PLAN.md` written; `app/CLAUDE.md` and `app/STATUS.md` rewritten accurate; V1 reestimated at 25–32 agent-hours; north star V1→V2→V3 path established. Current State block appended reflecting r9 firmware done, V1 app build as the next phase.
+
+[L17 ASSISTANT]
+Three comprehensive session blocks have been appended to `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` (lines 291–622; all 290 existing lines are untouched). Here's what was added:
+
+---
+
+**Session 5 (continued, 2026-11-18) — REA Sprint & r3→r5**
+- r2/r3: Identified the PP single-ADC inheritance bug in `mpp_probe_audio` — Space needs dual-ADC crossfade; Plug Pro doesn't.
+- r4: Rewrote the front-end using the five Space-verified functions (`0x11939` / `0x118c9` / `0x377f×2` / `0x11b61`); guitar signal restored.
+- r5: Per-slot level normalization at `p[84]` (initial values: 97/56/87/90/58/55/80) to compensate for the missing `×0.2 → model → ×8` amp frame.
+- REA setup: Ghidra 12.1.4 + JDK 21, ARM ELF wrapper yields 780 genuine functions (vs 424 in raw ARM mode), `space-firmware-pure.bin` confirmed as the target.
+- Space RE sprint: 66+ verified addresses catalogued into `space-re-full-address-table.json`; NAM SysEx entry at flash word `0x24407` identified.
+
+**Session 6 (2026-11-19) — Full Space RE + r6→r9**
+- `rea-global-analysis.md`: EEPROM full page map, CC 0–123 map, SysEx table, GRB LED byte order confirmed, 5-minute auto-off confirmed, 4 NUX app conflicts catalogued.
+- `rea-audio-analysis.md`: global EQ deficit root-caused; `0x1692f` confirmed safe to call from V5.
+- `rea-gaps-report.md`: all 5 unknowns closed (BLE audio address `0x2000af28`, NAM upload limits, preset tail bytes, auto-off timer, RGB byte order). Zero V5-affecting unknowns remain.
+- `v5-pp-audit.md`: 0 active PP-inherited addresses in the r5 binary.
+- `SPACE-PLATFORM-REFERENCE.md` written as the master reference.
+- r6 → r7 → r8 → r9: global EQ restored, correct preset layout, recalibrated levels (87/40/78/89/46/56/70, spread 0.21 dB), NAM marker moved to `p[125..127]`, 98/98 checks pass.
+
+**Session 7 (2026-11-20) — App Audit & Execution Plan**
+- Full 41-file app audit; two hard blockers (`preset.dart` 125-byte layout, `nam_protocol.dart` wrong N-family framing); code has never compiled.
+- `EXECUTION-PLAN.md` written; `app/CLAUDE.md` and `app/STATUS.md` rewritten.
+- V1 reestimated at **25–32 agent-hours** (was 4.5 h); V1→V2→V3 north star established.
+- **Current State block** appended at the end: r9 firmware done/verified, V1 app build is the next phase, human prerequisite is Flutter + Xcode + Android SDK install.

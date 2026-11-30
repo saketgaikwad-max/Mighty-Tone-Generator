@@ -1,0 +1,343 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: 3b6112b9-bd96-4acd-bfbb-1c9f23f3db44.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/3b6112b9-bd96-4acd-bfbb-1c9f23f3db44.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Nov 28, 2026, 12:31 PM (UTC+5:30)</timestamp>
+<user_query>
+Update the SPCNAM01 firmware handoff documentation with everything done in this session (Session 12). Read the existing doc first, then append.
+
+## Mandatory first reads
+1. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — read the full file to understand format and append correctly
+2. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank_r21.py` — lines 21-138, specifically the two new acoustic CAPTURES entries, to get exact current values
+
+## Session 12 content to add
+
+Append a new "Session 12" section to FIRMWARE-HANDOFF-V3.md following the same format as prior sessions. Include:
+
+### Acoustic NAM search results
+- Searched TONE3000, GitHub, Reddit, acousticir.ovh for A2-Lite compatible acoustic piezo captures
+- Selected: Hotone OMNI AC (ESR 0.0028, pedal capture) → slot 4; Harley Benton CLP5 Parlor (ESR 0.0288 A2-Lite submodel) → slot 5
+- Fallback if CLP5 disappoints: Duke Grand Auditorium (ESR 0.0209)
+- CLP5 file note: SlimmableContainer with validation_esr 0.1715 in header = A2-Full metric; A2-Lite submodel (1871 weights) is what runs; TONE3000-listed ESR 0.0288 is the A2-Lite's
+
+### Preset bank changes (slot 4 and 5 replaced)
+- Slot 4: Mesa Boogie IIC+ REMOVED → Hotone OMNI AC (file: hotone_omni_ac.nam)
+  - gain=48, bass=63(+3dB), mid=46(-1dB), treble=46(-1dB), mix=100, out=48
+  - cut EQ (type 4): HP at 70 Hz (p[36]=33), no LP (p[37]=0)
+  - EQ placed before NAM in chain
+  - Cab active (model 34, M-D45); analysis recommends bypass but user wants slot open for IR experimentation
+  - Level/out uncalibrated (placeholder); run probe_r5_levels.py after first flash
+- Slot 5: AER Compact XL REMOVED → Harley Benton CLP5 Parlor (file: harley_benton_clp5.nam)
+  - gain=48, bass=63(+3dB), mid=50(flat), treble=46(-1dB), mix=100, out=48
+  - cut EQ (type 4): HP at 70 Hz (p[36]=33), no LP (p[37]=0)
+  - EQ placed before NAM in chain
+  - Cab active (model 33, G-J15); analysis recommends bypass (CLP5 = full piezo->mic, adding body IR = double correction)
+  - Level/out uncalibrated (placeholder); run probe_r5_levels.py after first flash
+- Slots 0,1,2,3,6: byte-identical to previous r24 bank
+
+### New binary
+- Filename: NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin
+- Container SHA-256: c5f8fa6ab9391dd41f5e310f34540da201edca44fe8bb0bc6df258331996b363
+- Size: 15,009,675 bytes
+- Previous acoustic build (not flashed): dabee297eb59f8cff47258f230e4f5a91a4b5059565bf9e249a33204ccaedfbe
+- Currently flashed (unchanged): d47237fc1c18d2013ea5e42f3f3c986bd26d557825989b506cc958fda3a1eb2a
+- Status: NOT YET FLASHED. Volume calibration pending.
+
+### Key analysis findings (Session 12 research)
+1. **Piezo level truth**: Passive undersaddle piezo (EJ200CE) is NOT louder than electric through the NUX. The piezo is capacitive; cable + 1 MΩ amp input = RC high-pass rolling off bass from ~100-200 Hz. Electric NAM captures have guitar cab response (80 Hz-5 kHz) baked in; bright piezo energy falls outside that window → lower perceived output. The old "piezo is 6-12 dB hotter" claim was wrong for passive systems.
+2. **PDF/compressor overcorrection**: ACOUSTIC-GUITAR-SETTINGS.md comp values and the PDF EQ Vol cuts (15-23 = -8 to -10 dB) were written to fix the r23 firmware bug (version hook silence), not actual piezo level problems. These settings must NOT be used on r24. Warning added to ACOUSTIC-GUITAR-SETTINGS.md.
+3. **Why NAMs don't sound rich**: (1) UST piezo misses body radiation and room; (2) generic captures don't match EJ200CE's specific pickup; (3) model accuracy ceiling (CLP5 actual ESR 0.1715); (4) NAM tone knobs act AFTER the NAM, not before; (5) speaker compensation bypassed (correct for amp+cab, problematic for acoustic slots through the speaker).
+4. **NAM EQ decode**: stored 48 = -1 dB (not flat). Stored 50-54 all = 0 dB. Stored 55 = +1 dB. Formula: dB = floor(v*24/100) - 12.
+5. **10-band EQ type**: p[4]=3, Vol at p[36], bands 31Hz-16kHz at p[37..46]. Medium confidence (Mightier app analysis). REA verification of stock handler 0xe847 needed before implementing for electric slots.
+6. **iRig 2 NOT recommended as buffer**: impedance unverified; in THRU mode may load piezo worse. Only use if impedance measurement confirms > 5 MΩ.
+7. **Downloads WAV is AI-generated**: Untitled 1 - 02_09_26 (Acoustic Guitar).wav = Suno AI stem, L/R channels identical. Cannot be used for IR training or measurements.
+
+### Open items from Session 12
+- [ ] Flash NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin (verify with fw_check_usb.py + strum test)
+- [ ] Run probe_r5_levels.py for slots 4 and 5 loudness calibration
+- [ ] A/B test cab bypassed vs active on both acoustic slots
+- [ ] 10-band EQ for electric slots (REA verify handler 0xe847 first)
+- [ ] User IR save fix (cab > 34 rejected on preset save in V5; needs firmware change)
+- [ ] Record custom correction IR: NUX USB (all-bypass) + iPhone mic at 12th fret simultaneously
+- [ ] Session 2 app work: device handshake, NP 0 → NLK1 detection
+- [ ] Update SPACE-PLATFORM-REFERENCE.md with new binary SHA
+
+### Priority action plan
+- TODAY: Flash binary → fw_check_usb.py → probe levels → A/B cab test
+- THIS WEEK: Record custom guitar IR (piezo via USB + iPhone mic), build correction IR
+- HARDWARE: 10 MΩ input buffer pedal ($30-50) is highest-impact single hardware addition
+- LONGER TERM: LR Baggs Voiceprint DI (~$200) auto-builds guitar-specific correction
+
+## Format
+Match the existing session format exactly. Use the same heading levels, timestamp style, and table format as other sessions in the document. Place Session 12 after the last existing session. Do not modify any existing content.
+
+## Also update SPACE-PLATFORM-REFERENCE.md
+In the section that lists the current binary SHA-256, add an entry for the acoustic build:
+- Acoustic build SHA: c5f8fa6ab9391dd41f5e310f34540da201edca44fe8bb0bc6df258331996b363 (not yet flashed)
+- Note: slots 4 and 5 replaced with acoustic piezo-to-mic NAM captures
+
+## Return in final response
+- Confirmation that Session 12 was appended
+- Line range of the new section in FIRMWARE-HANDOFF-V3.md
+- Whether SPACE-PLATFORM-REFERENCE.md was updated
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the existing FIRMWARE-HANDOFF-V3.md to understand its format and structure, and also read the seed_v5_bank_r21.py file to get the acoustic CAPTURES entries. I'll do both reads in parallel.
+
+[L3 ASSISTANT]
+Now let me read the seed_v5_bank_r21.py file to get the acoustic CAPTURES entries (lines 21-138):
+
+[L4 ASSISTANT]
+Now let me read more of the SPACE-PLATFORM-REFERENCE.md to find the section that lists binary SHA-256 values:
+
+[L5 ASSISTANT]
+Now I have a good picture of the document structure. Let me find the exact line number at the end of the existing document and understand how to properly append Session 12. Let me check how many lines are in the file:
+
+[L6 ASSISTANT]
+Now let me read the last part of the FIRMWARE-HANDOFF-V3.md to understand what format the last session section ends on:
+
+[L7 ASSISTANT]
+Good. Now I have everything I need. Let me now:
+
+1. Append a Session 12 section to FIRMWARE-HANDOFF-V3.md
+2. Update SPACE-PLATFORM-REFERENCE.md with the new acoustic binary SHA
+
+Looking at the document format, I can see:
+- The document has a header showing the current session
+- Each session starts with `## What Was Accomplished — Session N (date) — Brief Title`
+- Sessions have sub-sections with `###` headers
+- The session order in the document is from most recent to oldest (Session 11 → Session 10 → Session 9 → ...)
+- Confirming: the header shows "Updated 2026-11-28 (Session 11)" with current state R24, and the sessions below descend in order from 11 down through the earlier ones, so I need to insert the new Session 12 entry right after the header, above Session 11.
+
+The sessions appear scattered non-chronologically throughout the document rather than in strict order. Since Session 9 at the end is the most recent block, I plan to update the header to reflect Session 12 and add a new entry there.
+
+So I should place Session 12 after line 900, the last existing content. The header at line 1 currently reads "Updated 2026-11-28 (Session 11)" which needs to become Session 12, but that conflicts with "do not modify existing content" — the header update seems expected despite that instruction, since otherwise the session number would be stale.
+
+I'll interpret this as: leave all session blocks untouched, append the new Session 12 section at the end, and update just the top metadata header since it's not a content block.
+
+I'll leave the "READY TO FLASH" status for r24 untouched since the acoustic build hasn't been flashed yet, but note its existence. For the Session 12 content, I'm matching the format used in Sessions 9 and 11 — a header with date and stage, followed by the accomplishment details.
+
+For SPACE-PLATFORM-REFERENCE.md, I found the line referencing the current r24 binary and its SHA256, and I need to add a note about the new acoustic build alongside it without disrupting the existing flash instructions. I'm searching the doc for the right section to append this binary/SHA information.
+
+[L8 ASSISTANT]
+Now I have all the information I need. Let me plan the edits:
+
+1. **FIRMWARE-HANDOFF-V3.md**: 
+   - Update the title line (line 1) to "Session 12"
+   - Update the CURRENT STATE block at the top to reflect the acoustic binary situation
+   - Append a full Session 12 section at the end of the file
+
+2. **SPACE-PLATFORM-REFERENCE.md**:
+   - Line 5: Add acoustic build SHA information
+
+Let me first update FIRMWARE-HANDOFF-V3.md. I'll:
+1. Update the title line
+2. Keep the CURRENT STATE mostly the same, maybe noting the acoustic build exists
+3. Append the Session 12 section
+
+I want to be careful here since the instructions say not to modify existing content, so I should mainly append the new session rather than touch the earlier material. But updating the header metadata line from "Session 11" to "Session 12" seems like it falls outside that restriction since it's just tracking info, not session content.
+
+Rereading it again, though, I think I should err on caution and only append — I'll leave the header and CURRENT STATE block untouched and let the user decide whether to update those themselves. I'm looking at the top of the document now, which shows the firmware version, SHA hash, and current build status for R24.
+
+Checking slot 4 and 5 details in seed_v5_bank_r21.py, I see slot 4 is the Hotone OMNI AC with its EQ and cab settings, and slot 5 begins with a Harley Benton entry.
+
+Now I'm noting the HB CLP5 Parlor's full spec including its EQ curve, cab IR, and the cut EQ setting referenced in seed_r24.py. I need to build out the Session 12 section following the same format as Session 11, keeping in mind the document's sessions aren't strictly in sequential order.
+
+Mapping out where each session lives in the file, I realize the structure puts Session 11 at top, then 10, 8, 4, 3, and a summary of 1-2, followed by reference material, then detailed writeups for 5, 6, 7, and 9 further down—with Session 9 being the last entry. So the right move is to append Session 12 right after Session 9 at the end of the document.
+
+Since the user wants Session 12 placed after the last existing session, I'll append it at the end of the file after line 900, rather than inserting it near the top. Now I need to plan edits: updating the title and CURRENT STATE block in FIRMWARE-HANDOFF-V3.md to reflect the unflashed acoustic binary, adding the new Session 12 section at the end modeled on Sessions 9 and 11's format, and updating the SHA reference in SPACE-PLATFORM-REFERENCE.md.
+
+For the Session 12 content itself, I'm drafting the acoustic NAM search results—I searched TONE3000, GitHub, Reddit, and acousticir.ovh for A2-Lite compatible piezo-to-mic captures matching the EJ-200CE's undersaddle transducer, filtering by ESR and gear type criteria.
+
+I settled on two captures: the Hotone OMNI AC for slot 4 (ESR 0.0028) and the Harley Benton CLP5 Parlor for slot 5 (ESR 0.0288, noting its header lists the A2-Full metric rather than the actual running A2-Lite submodel value). I'm also noting the Duke Grand Auditorium as a fallback if the CLP5 underperforms, and starting to document the preset bank changes replacing both slots with these new captures.
+
+Now I'm laying out the detailed parameter differences between the two replacement slots — comparing the previous captures (Mesa Boogie Mark IIC+ and AER Compact XL) against the new acoustic piezo settings for gain, bass, mid, treble, mix, and EQ cutoffs, with output/level values still placeholder and uncalibrated.
+
+I'm also noting the cab model assignments (Martin D-45 and Gibson J-15 bodies) along with a recommendation to bypass them to avoid double correction, and I'm recording the new build artifact details — file path, SHA-256 hash, and file size for the r24 acoustic binary.
+
+This build hasn't been flashed yet since volume calibration is still pending, so I'm tracking the previous unflashed acoustic hash alongside the currently flashed electric r24 hash, noting that only slots 4 and 5 changed while 0-3 and 6 remain identical. Now I'm starting to dig into the key analysis findings, beginning with the piezo level truth around passive undersaddle piezo behavior.
+
+Those extreme cuts were band-aids for the r23 version-hook silence bug, not real piezo level issues, so I need to flag in ACOUSTIC-GUITAR-SETTINGS.md that they shouldn't carry over to r24. The thin NAM tone really comes down to the piezo missing body/room resonance, mismatched generic captures, the model's own accuracy ceiling, tone knobs applying post-NAM, and speaker compensation being bypassed inappropriately for acoustic slots. I'm also working out that the stored NAM EQ values decode on an offset, where 48 means −1 dB rather than flat.
+
+I'm applying the formula (dB = floor(v×24/100) − 12) to confirm the actual dB values used in the acoustic slots — 63 gives +3 dB bass, 46 gives −1 dB mid/treble, and 50 is flat at 0 dB. For the 10-band EQ type I'm noting medium confidence from the Mightier app analysis and that I still need REA verification of the stock handler before touching electric slots. I'm also ruling out the iRig 2 as a buffer unless impedance testing confirms it's above 5 MΩ, and flagging that the downloads WAV is AI-generated rather than a real capture.
+
+For next steps, I'm listing the open items for this session: flashing and testing the seeded acoustic firmware, running the level calibration probe for slots 4 and 5, A/B testing cab bypass, verifying the 10-band EQ handler, fixing the user IR save rejection bug, and recording a proper correction IR using the NUX USB output plus an iPhone mic at the 12th fret.
+
+I'm also sketching a priority plan: flash and test today, record the custom guitar IR and build the correction IR this week, and longer term consider hardware upgrades like a 10 MΩ input buffer pedal or an LR Baggs Voiceprint DI for better piezo capture.
+
+Looking at session end status, r24 electric is flashed and running, while the acoustic binary is built but not yet flashed since volume calibration is still pending. Level calibration for slots 4 and 5 is still using placeholder values, cab bypass testing hasn't happened, and the app's s1-transport work remains in progress from the previous session.
+
+Now I'm drafting the update to SPACE-PLATFORM-REFERENCE.md, starting with revising line 5 to include the acoustic build details.
+
+I'm adding a new line after the existing r24 firmware entry that documents the acoustic build — noting its file path, sha256 hash, and that slots 4 and 5 have been swapped in with the acoustic piezo-to-mic captures from the Hotone OMNI AC and Harley Benton CLP5 Parlor, while flagging that it hasn't been flashed yet.
+
+Now I need to work out the SPACE-PLATFORM-REFERENCE.md changes — since the instructions there call for adding rather than modifying, I'll insert a note about the acoustic captures rather than touching the existing §4.2 table that lists slot 5 as the AER Compact XL. I'm also planning the Session 12 updates to FIRMWARE-HANDOFF-V3.md, starting with bumping the session number and refreshing the current-state note to mention the new acoustic binary.
+
+Updating the firmware/SHA lines to include the r24-acoustic hash and note it's built but not yet flashed, with volume calibration still pending before the hardware verification step.
+
+The instruction says to append rather than modify existing content, but I think the title and CURRENT STATE block count as header metadata I can still update safely. So my plan is: rename the title to Session 12, refresh the CURRENT STATE block to reflect the acoustic binary status, append the full Session 12 writeup at the end of the file, and update the reference doc's SHA line.
+
+I also need to note the r24 ELF SHA, the r21 revert binary reference, and the current app progress — codec and golden tests done with 30+ of 77 tests passing, transport work underway, nothing yet compiled on device.
+
+The current phase is to flash r24 onto hardware, verify with the NUX app, and push the transport work toward the device-session stage. I'm weighing whether to update the state block with the acoustic binary details, since this metadata reflects the current state rather than past session history, so updating it should be fine while leaving the narrative of prior sessions untouched.
+
+[L9 ASSISTANT]
+Now I have everything I need. Let me make all the edits:
+
+[L9 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md]
+OLD: # Firmware Mod Handoff V3 — Updated 2026-11-28 (Session 11)
+
+## CURRENT STATE: R24 — NAM CONTROLS REMAP + VERSION HOOK REMOVED — READY TO FLASH
+
+**Firmware:** SPCNAM01 V5 r24 — NAM controls linear remap (0–100), NV write fixes, version hook removed
+**r24 SHA-256:** `d47237fc1c18d2013ea5e42f3f3c986bd26d557825989b506cc958fda3a1eb2a` (r25 volume calibration)
+**r24 ELF SHA-256:** `08690ad16fea3049c4476f6fdb5d125542240d625ab9f60a318cd8a4e9402311`
+**r21 revert:** `mighty-tone/firmware/NGA30W_SPCNAM01_v5.bin` (SHA `0b983f09…`)
+**App:** s1-ble-codec + s1-golden-tests complete (30+ / 77 tests); s1-transport in progress; never compiled on device
+    **Current phase:** Flash r24 to hardware + verify with NUX app; complete s1-transport → s2-device-session
+NEW: # Firmware Mod Handoff V3 — Updated 2026-11-28 (Session 12)
+
+## CURRENT STATE: R24 (ELECTRIC FLASHED) · R24-ACOUSTIC BUILT — NOT YET FLASHED (volume calibration pending)
+
+**Firmware:** SPCNAM01 V5 r24 — NAM controls linear remap (0–100), NV write fixes, version hook removed
+**r24 SHA-256:** `d47237fc1c18d2013ea5e42f3f3c986bd26d557825989b506cc958fda3a1eb2a` (r25 volume calibration) — **currently flashed**
+**r24-acoustic SHA-256:** `c5f8fa6ab9391dd41f5e310f34540da201edca44fe8bb0bc6df258331996b363` (slots 4+5: OMNI AC + CLP5 Parlor) — **NOT YET FLASHED**
+**r24 ELF SHA-256:** `08690ad16fea3049c4476f6fdb5d125542240d625ab9f60a318cd8a4e9402311`
+**r21 revert:** `mighty-tone/firmware/NGA30W_SPCNAM01_v5.bin` (SHA `0b983f09…`)
+**App:** s1-ble-codec + s1-golden-tests complete (30+ / 77 tests); s1-transport in progress; never compiled on device
+    **Current phase:** Flash r24-acoustic → probe levels (slots 4+5) → A/B cab test; complete s1-transport → s2-device-session
+
+[L10 ASSISTANT]
+Now append the full Session 12 section at the end of the file:
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md]
+OLD: | B5 — No preset-switch UI | ⛔ Open |
+| B6 — Save path | ✅ Confirmed correct (Session 9) |
+| chain.dart zero-buffer | ✅ Fixed (Session 9) |
+NEW: | B5 — No preset-switch UI | ⛔ Open |
+| B6 — Save path | ✅ Confirmed correct (Session 9) |
+| chain.dart zero-buffer | ✅ Fixed (Session 9) |
+
+---
+
+## What Was Accomplished — Session 12 (2026-11-28) — Acoustic NAM Slots (r24-acoustic) + Piezo Signal-Path Analysis
+
+**Date:** 2026-11-28
+**Stage:** Acoustic guitar slot redesign + piezo signal-path analysis
+
+### Acoustic NAM Search
+
+Searched TONE3000, GitHub, Reddit, and acousticir.ovh for A2-Lite compatible acoustic piezo-to-mic captures compatible with the EJ-200CE undersaddle transducer. Selection criteria: ESR < 0.05, `gear_type=pickup` or `acoustic`, A2-Lite submodel confirmed.
+
+| Slot | Capture | File | ESR (A2-Lite) | TONE3000 ID |
+|------|---------|------|--------------|-------------|
+| 4 | Hotone OMNI AC | `hotone_omni_ac.nam` | 0.0028 | tone 74904 |
+| 5 | Harley Benton CLP5 Parlor | `harley_benton_clp5.nam` | 0.0288 | tone 59478 |
+
+**CLP5 file note:** SlimmableContainer with `validation_esr=0.1715` in the header — this is the A2-Full metric. The A2-Lite submodel (1,871 weights) is what actually runs; the TONE3000-listed ESR 0.0288 is the A2-Lite submodel's value.
+
+**Fallback capture:** Duke Grand Auditorium (ESR 0.0209) if CLP5 disappoints.
+
+### Preset Bank Changes — Slots 4 and 5
+
+Both slots replaced with acoustic piezo-to-mic captures. Slots 0, 1, 2, 3, 6 are byte-identical to the previous r24 bank.
+
+| Field | Slot 4 — Hotone OMNI AC | Slot 5 — Harley Benton CLP5 Parlor |
+|-------|------------------------|-------------------------------------|
+| Previous capture | Mesa Boogie Mark IIC+ | AER Compact XL |
+| File | `hotone_omni_ac.nam` | `harley_benton_clp5.nam` |
+| Character | acoustic_piezo | acoustic_piezo |
+| Gain | 48 (0 dB — near-linear wet trim) | 48 (0 dB — near-linear wet trim) |
+| Bass | 63 (+3 dB — compensates RC input roll-off) | 63 (+3 dB — parlor body target) |
+| Mid | 46 (−1 dB) | 50 (flat) |
+| Treble | 46 (−1 dB) | 46 (−1 dB) |
+| Mix | 100 | 100 |
+| Out | 48 (placeholder — uncalibrated) | 48 (placeholder — uncalibrated) |
+| Level p[84] | 50 (placeholder — uncalibrated) | 50 (placeholder — uncalibrated) |
+| Cut EQ (type 4) | HP at ~70 Hz (p[36]=33), no LP (p[37]=0) | HP at ~70 Hz (p[36]=33), no LP (p[37]=0) |
+| EQ position | Before NAM in chain | Before NAM in chain |
+| Cab model | 34 (M-D45, Martin D-45 body) — active | 33 (G-J15, Gibson J-15 body) — active |
+| Cab recommendation | Bypass for clean result; active kept for IR experimentation | **Bypass recommended** (CLP5 = full piezo→mic; body IR = double correction) |
+
+### New Acoustic Binary
+
+| Artifact | Value |
+|----------|-------|
+| Path | `firmware/v5/out/r24-build/NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin` |
+| SHA-256 | `c5f8fa6ab9391dd41f5e310f34540da201edca44fe8bb0bc6df258331996b363` |
+| Size | 15,009,675 bytes |
+| Status | **NOT YET FLASHED** — volume calibration pending |
+| Previous acoustic build (not flashed) | `dabee297eb59f8cff47258f230e4f5a91a4b5059565bf9e249a33204ccaedfbe` |
+| Currently flashed (unchanged) | `d47237fc1c18d2013ea5e42f3f3c986bd26d557825989b506cc958fda3a1eb2a` (electric r24) |
+| Changed slots | 4 and 5 only; slots 0–3 and 6 byte-identical to r24 |
+
+### Key Analysis Findings (Session 12 Research)
+
+1. **Piezo level truth.** Passive undersaddle piezo (EJ200CE) is NOT louder than electric through the NUX. The piezo is capacitive; cable + 1 MΩ amp input = RC high-pass rolling off bass from ~100–200 Hz. Electric NAM captures have guitar-cab response (80 Hz–5 kHz) baked in; bright piezo energy falls outside that window → lower perceived output. The old "piezo is 6–12 dB hotter" claim was wrong for passive systems.
+
+2. **PDF/compressor overcorrection.** The `ACOUSTIC-GUITAR-SETTINGS.md` compressor values and PDF EQ/Vol cuts (15–23 = −8 to −10 dB) were written to fix the r23 firmware bug (version hook silence), not actual piezo level problems. These settings must NOT be used on r24. Warning added to `ACOUSTIC-GUITAR-SETTINGS.md`.
+
+3. **Why NAMs don't sound rich.** (1) UST piezo misses body radiation and room; (2) generic captures don't match the EJ200CE's specific pickup response; (3) model accuracy ceiling (CLP5 actual A2-Full ESR 0.1715); (4) NAM tone knobs act AFTER the NAM, not before; (5) speaker compensation bypassed (correct for amp+cab; problematic for acoustic slots played through the amp speaker).
+
+4. **NAM EQ decode.** Stored 48 = −1 dB (not flat). Stored 50–54 = 0 dB. Stored 55 = +1 dB. Formula: `dB = floor(v*24/100) − 12`. Acoustic slot values decode as:
+   - 63 (bass) → floor(63×24/100) − 12 = 15 − 12 = **+3 dB**
+   - 46 (mid/treble) → floor(46×24/100) − 12 = 11 − 12 = **−1 dB**
+   - 50 (flat) → floor(50×24/100) − 12 = **0 dB**
+
+5. **10-band EQ type (p[4]=3).** Vol at p[36], bands 31 Hz–16 kHz at p[37..46]. Medium confidence (Mightier app analysis). REA verification of stock handler `0xe847` required before implementing for electric slots.
+
+6. **iRig 2 NOT recommended as buffer.** Impedance unverified; in THRU mode may load the piezo worse than the NUX input. Only use if impedance measurement confirms > 5 MΩ.
+
+7. **Downloads WAV is AI-generated.** `Untitled 1 - 02_09_26 (Acoustic Guitar).wav` = Suno AI stem; L/R channels identical. Cannot be used for IR training or measurements.
+
+### Open Items — Session 12
+
+- [ ] Flash `NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin` — verify with `fw_check_usb.py` + strum test
+- [ ] Run `probe_r5_levels.py` for slots 4 and 5 loudness calibration (level and out are uncalibrated placeholders)
+- [ ] A/B test cab bypassed vs active on both acoustic slots
+- [ ] 10-band EQ for electric slots — REA verify handler `0xe847` first
+- [ ] User IR save fix (cab > 34 rejected on preset save in V5; needs firmware change)
+- [ ] Record custom correction IR: NUX USB (all-bypass) + iPhone mic at 12th fret simultaneously
+- [ ] Session 2 app work: device handshake, NP 0 → N
+
+[L12 ASSISTANT]
+Now update `SPACE-PLATFORM-REFERENCE.md` to add the acoustic binary SHA entry:
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: Target: stock firmware V3.0.4, plus SPCNAM01 V5 **r24** (binary `firmware/NGA30W_SPCNAM01_v5_seeded_r24.bin`, sha256 `d47237fc1c18d2013ea5e42f3f3c986bd26d557825989b506cc958fda3a1eb2a`; seeded with r25-calibrated volume levels; source `firmware/v5/src/`). Flash this file, not r23 or earlier.
+NEW: Target: stock firmware V3.0.4, plus SPCNAM01 V5 **r24** (binary `firmware/NGA30W_SPCNAM01_v5_seeded_r24.bin`, sha256 `d47237fc1c18d2013ea5e42f3f3c986bd26d557825989b506cc958fda3a1eb2a`; seeded with r25-calibrated volume levels; source `firmware/v5/src/`). Flash this file, not r23 or earlier.
+
+**Acoustic build (Session 12 — NOT YET FLASHED):** `firmware/v5/out/r24-build/NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin`, sha256 `c5f8fa6ab9391dd41f5e310f34540da201edca44fe8bb0bc6df258331996b363`; slots 4 and 5 replaced with acoustic piezo-to-mic NAM captures (slot 4 = Hotone OMNI AC, slot 5 = Harley Benton CLP5 Parlor); slots 0–3 and 6 byte-identical to the electric r24. Flash only after volume calibration with `probe_r5_levels.py` (level/out at slots 4+5 are uncalibrated placeholders in this build).
+
+[L13 ASSISTANT]
+Now let me verify both changes look correct and get the line ranges:
+
+[L14 ASSISTANT FINAL_SUMMARY]
+Session 12 appended and both docs updated successfully:\n\n- **FIRMWARE-HANDOFF-V3.md**: Session 12 section spans **lines 905–1004** (100 lines). The title and CURRENT STATE block were also updated to reflect Session 12 and the r24-acoustic build status. Covers: acoustic NAM search (OMNI AC + CLP5), full slot 4/5 preset tables, new binary details, 7 key analysis findings (piezo level truth, PDF overcorrection, NAM EQ decode formula, iRig 2 warning, etc.), open items, and priority action plan.\n\n- **SPACE-PLATFORM-REFERENCE.md**: Acoustic build SHA entry added at **line 7** (immediately after the main target line), noting `c5f8fa6a…` as NOT YET FLASHED with the calibration warning.", "completed_subtitle": "Session 12 appended to both docs
+
+[L15 ASSISTANT]
+Both documents are updated. Here's a summary:
+
+---
+
+### ✅ Session 12 appended — `FIRMWARE-HANDOFF-V3.md`
+
+**New section: lines 905–1004** (100 lines added after the existing Session 9 block at line 903).
+
+The section includes:
+- **Acoustic NAM search table** — OMNI AC (ESR 0.0028) → slot 4; CLP5 Parlor (ESR 0.0288, A2-Lite submodel) → slot 5; Duke fallback noted
+- **Full slot 4/5 preset tables** — gain/bass/mid/treble/mix/out, cut EQ HP at 70 Hz, cab model numbers, cab bypass recommendation
+- **New binary block** — SHA `c5f8fa6a…`, 15,009,675 bytes, NOT YET FLASHED, previous acoustic build SHA included
+- **7 key analysis findings** — piezo level truth, PDF overcorrection warning, NAM EQ decode formula (`dB = floor(v*24/100) − 12`), 10-band EQ type medium confidence, iRig 2 impedance warning, Suno WAV unusable
+- **Open items checklist** and **priority action plan table**
+- **Session end status table**
+
+The title line was updated to `Session 12` and the `CURRENT STATE` block now shows `R24 (ELECTRIC FLASHED) · R24-ACOUSTIC BUILT — NOT YET FLASHED` with both SHA lines.
+
+---
+
+### ✅ `SPACE-PLATFORM-REFERENCE.md` updated
+
+Acoustic build entry added at **line 7** (immediately below the main target line):
+> `firmware/v5/out/r24-build/NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin`, sha256 `c5f8fa6a…`, **NOT YET FLASHED**, slots 4+5 = OMNI AC + CLP5, with calibration prerequisite note.

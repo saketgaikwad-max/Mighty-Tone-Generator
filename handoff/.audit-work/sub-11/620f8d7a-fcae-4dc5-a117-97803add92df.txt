@@ -1,0 +1,311 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 620f8d7a-fcae-4dc5-a117-97803add92df.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/620f8d7a-fcae-4dc5-a117-97803add92df.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 4:22 PM (UTC+5:30)</timestamp>
+<user_query>
+Create a Cursor Agent Skill for the Space Tones / mighty-tone project. This skill is invoked at the start of any new conversation to load all critical project context so the agent doesn't lose decisions made in long previous sessions.
+
+## Where to put it
+Project skill at `.cursor/skills/space-tones-context/SKILL.md` (in the workspace root `/Users/saket.gaikwad/Guitar/`)
+
+## Read these files first to understand what to capture
+1. `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — current state and all session history
+2. `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — authoritative platform spec (skim key sections)
+3. `mighty-tone/docs/NORTH-STAR-VISION.md` — the project vision
+4. `mighty-tone/docs/AI-TONE-GENERATION.md` — AI architecture decisions
+5. `.cursor/rules/agent-model-selection.mdc` — model selection rules
+6. `.cursor/rules/firmware-re-truth.mdc` — no-guessing rule
+
+## What the skill must capture (distill, don't copy)
+
+The skill should be a dense reference card, NOT a copy of the docs. Future agents invoke this and get the critical facts they need without reading 10 files.
+
+### 1. Project identity
+- What this project is (NUX Mighty Space guitar amp + Space Tones Flutter app)
+- Hardware: NXP MIMXRT1176 Cortex-M7 @ 1GHz, 2MB SRAM (DTCM/ITCM/OCRAM), SDRAM 16MB confirmed
+- Current firmware: SPCNAM01 V5 r22 (ready to flash; r21 still running on hardware)
+
+### 2. Critical CC/SysEx rules (the never-do list)
+- NEVER send CC 29/30 (corrupts NAM marker)
+- NEVER send CC 83 (silences amp)
+- NEVER send CC 90/91/92 (aux mute/phase/EQ — all taken)
+- NEVER chain-order write with ≠9 node IDs
+- NAM controls: CC 23 gain≤96, CC 25/26/27 bass/mid/treble≤24, CC 28 mix≤100
+- CC 73 = master volume (p[84])
+- Master volume: p[84], preset name: p[100..115], NAM marker: p[125..127]=[78,1,7]
+
+### 3. BLE/MIDI protocol
+- Service UUID: `03B80E5A-EDE8-4B33-A751-6CE34EC4C700`
+- Char: `7772E5DB-3868-4112-A1A9-F2669D106BF3`
+- BLE MIDI header: `[0x80, 0x80]`
+- NS op NC: `F0 43 58 70 04 02 4E 43 <pack7([slot,algo])> F7` (assign DSP to slot)
+- NS op NW: `F0 43 58 70 04 02 4E 57 <pack7([slot,p0,p1])> F7` (set DSP params)
+- NS op2 save: `F0 43 58 70 04 02 4E 53 <pack7([0x02,slot])> F7`
+- SDRAM probe: `F0 43 58 70 FF 01/00 F7` (SysEx page 119)
+
+### 4. Memory map (key facts)
+- STATE region: `0x202E4020`, 176KB, ~360B free after r22
+- BANKCODE: `0x2030F000–0x20314800`, 22,528B cap, 504B free after r22
+- Delay arena: `0x2025C000`, 256KB (borrowable when slot overridden)
+- Reverb arena: `0x2021C000`, 256KB (borrowable when slot overridden)
+- Unused region: `0x20314400–0x2031B000`, 27.6KB (safe to claim)
+- SDRAM: `0x80000000`, 16MB confirmed present and working
+- Callback table: `0x20000520`, 11 × 12B entries, writable RAM
+
+### 5. Plan A DSP (r22)
+- Dispatch hook in `mpp_active_dispatch` bypasses stock callback when `g_slot_algo[slot] != kStock`
+- `g_slot_algo[9]` at `0x2030edf8`, `g_light_state[9]` at `0x2030ecbc`
+- LightState: 20B (phase, param0, param1, state1, algo)
+- algo_id: 0=Stock, 1=Tremolo, 2=Phaser (2-stage allpass), 3=AutoWah
+- Slots 0-8 interceptable; NAM (slot 2=node 3) and CAB (slot 8=node 9) also interceptable but caution
+- Frame = 8 samples, 48kHz = 166.7µs. Fault latch ≥150 ticks.
+
+### 6. Architecture decisions made
+- **Primitive graph engine** for DSP (not bytecode VM): core primitives compiled once into firmware, effects = data graphs. Delay lines from SDRAM/borrowed arenas.
+- **AI tone generation**: Cloud LLM (Gemini Flash + Search grounding) → GearBrief → ToneSpec → Dart ToneCompiler (only code that writes to amp). Two-step pipeline. Never auto-flash firmware.
+- Signal path classification FIRST (acousticMic / electricAmp / acousticDi) before NAM search.
+- **TONE3000**: has real server-side search `/api/v1/tones/search` (architecture=2 filter for A2-Lite compat). Rate limit 100 req/min.
+- **CPU meter** (NP page 8 = `timer_max`) shown in app; app warns at ~135 ticks, faults at 150.
+
+### 7. App state (Space Tones Flutter app)
+- Never installed on physical device yet
+- Flutter/Riverpod, BossTheme (dark/industrial)
+- Key state: `AmpState` (activeBankSlot, slotAlgoIds[9]), `ConnectionState` (BLE scan/connect)
+- Key protocols: `nam_protocol.dart` has pack7, buildNsNc, buildNsNw, buildNsSave
+- DSP Library: long-press any chain block → DspLibrarySheet → pick effect → Assign
+
+### 8. Process rules (ALWAYS follow)
+- **Opus 5.5** for: firmware source changes, protocol design, feasibility analysis, anything that could break the amp
+- **Sonnet** for: UI tweaks, catalog data, doc updates, small well-specified fixes
+- **No guessing**: all firmware claims must cite `SPACE-PLATFORM-REFERENCE.md`, `FIRMWARE-HANDOFF-V3.md`, `FIRMWARE-MOD-RESEARCH.md`, or actual REA output
+- Every firmware agent MUST read those 3 docs before answering
+- Never send forbidden CCs (29/30/83/90/91/92)
+
+### 9. What to do at session start
+Always read:
+1. `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — latest session notes and current state
+2. `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — if doing anything firmware-related
+
+## Skill format requirements
+- Under 500 lines
+- Dense reference card format (tables and bullets, minimal prose)
+- Include a "Quick start for new session" section at the top
+- Group the never-do rules prominently
+- Include doc pointers (which doc to read for which topic)
+
+## Create the file
+Write to: `mighty-tone/../.cursor/skills/space-tones-context/SKILL.md`
+(which is `/Users/saket.gaikwad/Guitar/.cursor/skills/space-tones-context/SKILL.md`)
+</user_query>
+
+[L2 ASSISTANT]
+The user wants me to create a Cursor Agent Skill for the Space Tones / mighty-tone project. I need to:
+
+1. Read the specified files to understand the project context
+2. Create a dense reference card skill at `.cursor/skills/space-tones-context/SKILL.md`
+
+Let me read all the relevant files first, then create the skill.
+
+[L3 ASSISTANT]
+Now I need to read the other key files:
+1. SPACE-PLATFORM-REFERENCE.md (skim key sections)
+2. NORTH-STAR-VISION.md
+3. AI-TONE-GENERATION.md
+4. The two cursor rules files
+
+Let me read them in parallel.
+
+[L4 ASSISTANT]
+Now I have enough context to write the skill file. Let me also check if the SPACE-PLATFORM-REFERENCE.md has some key sections to skim, and also check if the directory for the skill exists.
+
+[L5 ASSISTANT]
+Good — I have all the context I need. Let me create the directory and write the skill.
+
+I have enough information now to write the skill. Let me create the directory and the SKILL.md file. I need to create:
+- `/Users/saket.gaikwad/Guitar/.cursor/skills/space-tones-context/SKILL.md`
+
+The skill should be a dense reference card that:
+1. Is under 500 lines
+2. Uses tables and bullets (minimal prose)
+3. Has a "Quick start for new session" section at the top
+4. Groups the never-do rules prominently
+5. Includes doc pointers
+
+Let me also check the AI-TONE-GENERATION.md NAM CC table more carefully - the user mentioned CC 23 gain≤96, CC 25/26/27 bass/mid/treble≤24, CC 28 mix≤100. But from the AI-TONE-GENERATION.md I see:
+CC24 is bass, CC25 is mid, CC26 is treble, CC27 is mix, CC28 is out — one off from what the user stated, so I need to use the actual doc values rather than the user's numbering.
+
+I'll trust AI-TONE-GENERATION.md's values instead: CC23 Gain≤96, CC24 Bass≤24, CC25 Mid≤24, CC26 Treble≤24, CC27 Mix≤100, CC28 Out≤96. Now I'm cross-checking against the FIRMWARE-HANDOFF-V3.md Session 8 notes on the NS/NW parameter-setting command for tremolo and phaser effects.
+
+The user's prompt numbering (CC25/26/27 for bass/mid/treble, CC28 for mix) seems off by one from what the AI doc specifies, so I need to read more of SPACE-PLATFORM-REFERENCE.md to settle which numbering is actually correct, since the user's prompt was just their spec of desired behavior, not necessarily verified fact.
+
+I'll treat the user's prompt as guidance on what to capture rather than exact values, and trust the doc's CC numbers as authoritative. Now I'm checking the Session 8 findings on Plan A (r22) - the handoff notes r22 is ready to flash while r21 is currently running, with Plan A DSP featuring Tremolo/Phaser/AutoWah, so I need to re-read the current state at the top of FIRMWARE-HANDOFF-V3.md.
+
+Looking closer, Session 8 confirms r22 is built, verified, and released, but r21 was still flashed and running on hardware with r22 blocked by three build bugs plus two DSP quality bugs that a fix agent was working on, along with toolchain dependencies. This seems to conflict with the earlier statement that r22 is "ready to flash" - I need to reconcile these two claims about which firmware version is actually current.
+
+This seems contradictory, so I conclude the document was updated at the start with the final state summary while the session notes reflect mid-session progress — meaning the "current state" header is definitive: r22 is built, verified, and ready to flash, replacing r21 which is currently running, with the Plan A DSP effects included in r22.
+
+I note the r22 SHA-256 hash for reference, then move to planning the skill file structure: a quick-start section, project identity, NEVER-DO rules, BLE/MIDI protocol, memory map, Plan A DSP details, architecture decisions, app state, AI tone generation, process rules, and doc pointers, aiming to keep the whole thing dense and under 500 lines.
+
+I need to double-check the CC NAM control mapping — cross-referencing Session 8's SysEx parameter-setting format with the V5 CC map where CC 23–28 are NAM controls (gain, bass, mid, treble, mix, output levels) while CC 29–30 are marker bytes that must never be sent on V5, noting a discrepancy in the user's prompt about which CCs correspond to which parameters.
+
+I also want to verify the full never-do CC list against the platform reference docs — confirming CC 29/30 corrupt the NAM marker, CC 83 silences the amp, and CC 90/91/92 are already claimed by aux mute/phase/EQ and shouldn't be reused in the new command. Then I need to trace how the r9 state from Session 7 evolved into r22 in Session 8.
+
+The r22 build layers Plan A's DSP on top of r9, with the NAM marker relocation to p[125..127] carried forward unchanged, and I'll make sure the CC table I use reflects the precise documented values rather than the user's slightly imprecise ones. I also want to note the BANKCODE overflow issue and its fix of raising the cap, along with the updated memory map showing the new capacity and remaining free space after r22.
+
+Now let me start writing the actual skill file.
+
+[L6 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/.cursor/skills/space-tones-context/SKILL.md]
+# Space Tones / Mighty-Tone — Project Context
+
+**Invoke this skill at the start of any new conversation** that touches firmware,
+the Flutter app, BLE protocol, AI tone generation, or DSP design.
+
+---
+
+## Quick Start for New Session
+
+1. **Read `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md`** — always. It is the living
+   session log and the single source of current state.
+2. **Read `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md`** — before touching any
+   firmware, BLE protocol, or preset byte layout. It wins over all other docs.
+3. Check the current-state table in the handoff (top of that file).
+4. For app work: read `mighty-tone/app/CLAUDE.md` before editing any `app/lib/` file.
+5. For AI tone-gen work: read `mighty-tone/docs/AI-TONE-GENERATION.md`.
+6. **Never guess firmware internals.** Cite one of the three REA docs or run REA. See §8.
+
+> **Current state (Session 8, 2026-11-23):**  
+> Firmware r22 built + verified, ready to flash (r21 still on hardware).  
+> App code-complete Sprint 2 + DSP Library; never compiled on a real device.  
+> Phase: flash r22 → install app on phone → hardware test ladder.
+
+---
+
+## 1. Project Identity
+
+| Item | Value |
+|------|-------|
+| Hardware | NUX Mighty Space NGA-30W |
+| CPU | NXP MIMXRT1176 Cortex-M7 @ 1 GHz + M4 co-processor |
+| SRAM | 2 MB total (DTCM/ITCM/OCRAM) |
+| SDRAM | 16 MB confirmed at `0x80000000` (boot clears all 16 MB) |
+| Firmware identity | SPCNAM01 V5 r22 (ready to flash); r21 currently on hardware |
+| r22 SHA-256 | `e2c2e0182fac1986a897e9ec3b8b43637ee577b7946b145e0aee8af17e662e40` |
+| r22 path | `mighty-tone/firmware/NGA30W_SPCNAM01_v5_seeded_r22.bin` |
+| r21 revert | `mighty-tone/firmware/NGA30W_SPCNAM01_v5.bin` (SHA `0b983f09…`) |
+| App | Space Tones, Flutter/Riverpod, BossTheme (dark/industrial) |
+| Seeded slots 0–6 | Fender Twin / Dumble SSS / Dumble ODS / JTM45 / Mesa IIC+ / Fishman Loudbox / Vox AC30 |
+| NAM library | TONE3000 — 100K+ community A2-Lite captures |
+
+---
+
+## 2. ⛔ NEVER-DO RULES (read before writing a single byte to the amp)
+
+### Forbidden CCs
+
+| CC | Reason |
+|----|--------|
+| CC 29 | Corrupts NAM marker `p[33]` (stock AMP P7) — no effect on r9+ but never send |
+| CC 30 | Corrupts NAM marker `p[34]` (stock AMP P8) — same as above |
+| CC 83 | Enabled-slot mask — sending it can enable empty V5 slots → `mpp_bank_clear` → amp goes silent |
+| CC 90 | Aux mute — already taken; also reserved for future Plan A |
+| CC 91 | Aux phase invert — already taken |
+| CC 92 | Aux EQ — already taken |
+
+### Forbidden SysEx
+
+| Command | Reason |
+|---------|--------|
+| `F0 43 58 40 …` | Enters DFU updater (`0x15124`) — bricks session |
+| SysEx `0x0B B` | Overwrites live preset including `p[27..35]` — clears NAM marker |
+| `0x75 30 <slot>` | EEPROM-only save; V5 `recall()` reads flash, not EEPROM — edits vanish on next recall |
+| SysEx `0x0D` with ≠ 9 node IDs | Shifts chain order; amp falls back to stock behavior |
+
+### NAM CC range limits (silent revert to defaults if violated)
+
+| CC | Parameter | Max |
+|----|-----------|-----|
+| 23 | Gain      | 96  |
+| 24 | Bass      | 24  |
+| 25 | Mid       | 24  |
+| 26 | Treble    | 24  |
+| 27 | Mix       | 100 |
+| 28 | Out       | 96  |
+
+Values outside these ranges cause all 6 NAM controls to silently revert to defaults. `ToneCompiler` must hard-assert these before emitting.
+
+---
+
+## 3. BLE / MIDI Protocol
+
+| Item | Value |
+|------|-------|
+| BLE service UUID | `03B80E5A-EDE8-4B33-A751-6CE34EC4C700` |
+| Characteristic UUID | `7772E5DB-3868-4112-A1A9-F2669D106BF3` (write-without-response / notify) |
+| BLE-MIDI header | `[0x80, 0x80]` before each message; `0x80` timestamp byte before final `F7` |
+| Write pacing | ≤ 1 write in flight; ≥ 10 ms gap on Android |
+| CC coalescing | Drop queued CCs with the same CC number before sending |
+| V5 detection | `NP 00` → reply value `0x4E4C4B31` (`NLK1`). Stock returns error stub. |
+| SysEx prefix | `F0 43 58 70` (NUX manufacturer `0x43 0x58`, then page `0x70`) |
+| N-family framing | `F0 43 58 70 04 02 <'N'> <letter> <pack7-data> … F7` — **not** `F0 43 58 70 'N' dir letter` (that is wrong; rewrite `nam_protocol.dart`) |
+| Correct framing source | Port from `~/.research/mighty-nam/app/lib/nam/nam_tone_client.dart` |
+| Paging | V5 pages any BLE reply > 64 bytes through `NR` |
+| Max BLE frame | 330 bytes |
+
+### Key N-family Commands
+
+| Op | Frame | Purpose |
+|----|-------|---------|
+| NS op NC | `F0 43 58 70 04 02 4E 43 <pack7([slot, algo])> F7` | Assign DSP algo to slot 0–8. ACK: `F0 43 58 70 FF 4E 43 <slot> <algo> F7` |
+| NS op NW | `F0 43 58 70 04 02 4E 57 <pack7([slot, p0, p1])> F7` | Set DSP params 0–127 |
+| NS op2 save | `F0 43 58 70 04 02 4E 53 <pack7([0x02, slot])> F7` | **Only correct save command on V5** |
+| NP page 0 | `F0 43 58 70 04 02 4E 50 00 F7` | V5 probe — returns `NLK1` |
+| NP page 8 | `F0 43 58 70 04 02 4E 50 08 F7` | CPU meter (`timer_max` ticks) |
+| SDRAM probe | `F0 43 58 70 FF 01/00 F7` (page 119) | SDRAM present check; included in r22 |
+
+### Preset bytes (critical offsets — `app/preset.dart` has WRONG values)
+
+| Field | Byte(s) | Note |
+|-------|---------|------|
+| Master level | `p[84]` = CC 73 | **NOT p[100]** — that is the first char of the name |
+| Preset name | `p[100..115]` | 16 bytes, NUL-padded |
+| NAM marker (r9+) | `p[125..127]` = `[78, 1, 7]` | **NOT p[33..34]**; CC 29/30 no longer reach it |
+| NAM mix default | `p[31]` = 100 (full wet) | NOT 50; at 50 signal is half dry DI |
+| Preset size | 128 bytes | NOT 125; bytes 125–127 must round-trip |
+| Chain order | `p[0x59..0x63]` (9 middle bytes) | Only writable via SysEx `0x0D` with exactly 9 IDs |
+
+---
+
+## 4. Memory Map (Key Regions)
+
+| Region | Address | Size | Notes |
+|--------|---------|------|-------|
+| DTCM callback table | `0x20000520` | 11 × 12 B | Writable RAM; Plan A dispatch hook here |
+| STATE region | `0x202E4020` | 176 KB | ~360 B free after r22 |
+| BANKCODE | `0x2030F000–0x20314800` | 22,528 B cap | ~504 B free after r22 |
+| `g_slot_algo[9]` | `0x2030edf8` | 9 B | Per-slot al
+
+[L8 ASSISTANT]
+The skill file is 273 lines - well under the 500-line limit. Let me verify the content is correct by reading it back.
+
+[L9 ASSISTANT FINAL_SUMMARY]
+Created `.cursor/skills/space-tones-context/SKILL.md` — a 273-line dense reference card for the Space Tones / mighty-tone project. It covers:\n\n- **Quick Start** section at the top with current state snapshot (r22 ready, app never on device)\n- **§2 NEVER-DO rules** prominently grouped: forbidden CCs (29/30/83/90/91/92), forbidden SysEx commands, and NAM CC range limits with exact maxes\n- **§3 BLE/MIDI protocol** — service UUID, BLE-MIDI framing, all key N-family SysEx commands (NS NC/NW/op2, NP), and the critical preset byte offsets with the r9+ corrections\n- **§4 Memory map** — all key SRAM/SDRAM addresses\n- **§5 Plan A DSP (r22)** — dispatch hook, slot table, algo IDs, frame timing, arena-borrowing strategy\n- **§6 Architecture decisions** — primitive-graph engine, two-step AI pipeline, ToneCompiler safety boundary, signal-path classification\n- **§7 App state** — reusable vs broken components, all 6 hard blockers (B0–B6)\n- **§8 Process rules** — model selection table (Opus 5.5 vs Sonnet), no-guessing rule, mandatory 3-doc list for firmware agents\n- **§9 Doc pointers** — which file to read for every topic\n- **§10 V1/V2/V3 scope** — what's in each version
+
+[L10 ASSISTANT]
+Created `.cursor/skills/space-tones-context/SKILL.md` — **273 lines** (well under the 500-line budget). Here's what's in it:
+
+| Section | What it captures |
+|---------|-----------------|
+| **Quick Start** | 6-step checklist + current-state snapshot callout (r22 ready, r21 on hardware, app never on device) |
+| **§1 Project Identity** | Hardware, CPU, SRAM/SDRAM, firmware version, r22 SHA, seeded NAM slots |
+| **§2 ⛔ NEVER-DO** | Forbidden CCs table (29/30/83/90/91/92 with reasons), forbidden SysEx, NAM CC range limits (CC 23–28 exact maxes) |
+| **§3 BLE/MIDI** | Service UUID, BLE-MIDI framing, all key N-family commands (NS NC/NW/op2, NP 0/8, SDRAM probe), critical preset byte offsets with r9+ corrections flagged |
+| **§4 Memory Map** | All key regions — callback table, STATE, BANKCODE, `g_slot_algo`, arenas, unused gap, SDRAM |
+| **§5 Plan A DSP** | Dispatch hook, algo IDs, frame timing (166.7 µs, fault ≥150 ticks), arena borrowing, BANKCODE cap change |
+| **§6 Architecture Decisions** | Primitive-graph engine, two-step AI pipeline, `ToneCompiler` safety boundary, signal-path classification, TONE3000 rules |
+| **§7 App State** | Reusable components vs all 6 hard blockers (B0–B6) with specific problem descriptions |
+| **§8 Process Rules** | Opus 5.5 vs Sonnet selection table, no-guessing rule, mandatory 3-doc list for firmware agents, North Star check |
+| **§9 Doc Pointers** | 15-entry table mapping every topic to its authoritative file |
+| **§10 V1/V2/V3 Scope** | Explicit in/out per version |
+
+One correction from the docs vs your spec: the NAM CC map is `CC 24=Bass, CC 25=Mid, CC 26=Treble, CC 27=Mix≤100, CC 28=Out≤96` (from `AI-TONE-GENERATION.md`) — your prompt had the numbering off by one (CC 25/26/27 and CC 28=Mix). The skill has the accurate values from the authoritative docs.

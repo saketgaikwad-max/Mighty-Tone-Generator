@@ -1,0 +1,606 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: f9fa3edc-3802-49fc-8ed9-411a66c694f1.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/f9fa3edc-3802-49fc-8ed9-411a66c694f1.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 10, 2026, 3:50 PM (UTC+5:30)</timestamp>
+<user_query>
+You are doing READ-ONLY research on two topics for the Space Tones project. Do NOT modify any files.
+
+---
+
+## TOPIC 1: How does mighty-nam display per-capture controls/settings?
+
+The Space Tones app needs to show knobs/faders for any NAM capture loaded into any signal chain slot. The parameters vary per capture (an amp capture might have Gain/Bass/Mid/Treble, a compressor might have Threshold/Ratio/Attack/Release, etc.).
+
+Mighty-nam has already solved this problem. Investigate how.
+
+### Files to read in ~/Guitar/.research/mighty-nam/:
+
+```
+ls ~/Guitar/.research/mighty-nam/
+ls ~/Guitar/.research/mighty-nam/app/lib/
+ls ~/Guitar/.research/mighty-nam/app/packages/
+```
+
+Then read these specific files (adjust paths if structure differs):
+- `app/lib/rig.dart` — chain/slot model, how capture metadata drives the UI
+- `app/lib/models/` (or similar) — look for capture/tone/effect model classes
+- `app/packages/nam_link/lib/` — the NAM link protocol package, especially anything about model metadata, parameter definitions
+- Any file with 'control', 'param', 'knob', 'setting', 'effect_param' in the name
+- The tone detail screen or effect editor screen if one exists
+
+### What to extract:
+1. How is a capture's available parameters/controls defined? Is it in TONE3000 API metadata (e.g. a JSON field `controls: [{name, min, max, default}]`)? Is it hardcoded per gear_type? Is it inferred from the NAM model file header?
+2. What data structure holds the parameter definitions for a loaded capture?
+3. How does the UI know what faders/knobs to render for a given capture?
+4. Are there any standard parameter sets (e.g. all amp captures always have Gain/Tone/Level)?
+5. What is the SysEx protocol for setting a parameter value on a loaded capture?
+
+---
+
+## TOPIC 2: Find existing Dart/Flutter parametric EQ implementations to pull in
+
+The firmware supports a 4-band AND 10-band parametric EQ. We need:
+- A Dart model: `PeqBand { double centerFreqHz, double gainDb, double q, bool enabled }` and `ParametricEQ { List<PeqBand> bands, bool enabled, int numBands }` (4-band and 10-band variants)
+- A Flutter widget: a visual EQ curve display + band editor (tap a band point to select it, drag up/down for gain, left/right for frequency, pinch for Q — or alternatively 3 faders per band)
+
+### Search these locations:
+1. `~/Guitar/.research/mighty-nam/` — does it have a PEQ implementation? Search for 'parametric', 'peq', 'equalizer', 'eq_band'
+2. `~/Guitar/.research/mightier_amp/` — does it have an EQ widget or model?
+3. Check if there's any `eq` or `equalizer` dart file anywhere in the research repos:
+   ```
+   find ~/Guitar/.research -name '*.dart' | xargs grep -l -i 'parametric\|peq\|eq_band\|equalizer' 2>/dev/null
+   ```
+
+### Also document the standard biquad parametric EQ math that would be needed for the firmware DSP:
+- The transfer function H(z) for a peaking EQ filter
+- The 5 biquad coefficients (b0, b1, b2, a1, a2) formula in terms of freq, gain, Q, and sample_rate
+- This is standard DSP math (Audio EQ Cookbook by Robert Bristow-Johnson) — summarize the relevant section
+
+---
+
+## OUTPUT FORMAT
+
+Return a structured report with:
+
+### Section 1: NAM Block Controls Mechanism
+- How mighty-nam defines parameters per capture (exact code snippets with file paths and line numbers)
+- The data model for capture parameters
+- The UI rendering approach
+- The SysEx/protocol for setting parameter values
+- Recommendation for how Space Tones app should implement this (what to port vs invent)
+
+### Section 2: PEQ Implementation
+- What exists in the research repos (exact files + line counts)
+- The Dart model design for 4-band and 10-band PEQ (concrete code, not pseudocode)
+- The biquad coefficient formulas for the firmware DSP implementation
+- Widget approach: recommend canvas-based EQ curve or 3-faders-per-band based on what exists
+- Whether a pub.dev package exists that could be used (mention 'equalizer_flutter', 'flutter_audio_query', or similar if you know them — but don't fetch external URLs)
+
+This research will feed directly into a follow-up implementation agent, so be precise and include exact file paths, class names, and code snippets.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by exploring the research directories to understand the structure of the mighty-nam codebase.
+
+[L4 ASSISTANT]
+Let me read the key files now. I'll start with the most relevant ones:
+1. `rig.dart` - chain/slot model
+2. `control_plan.dart` - seems very relevant for per-capture controls
+3. `chain.dart` - in nam_link
+4. `model.dart` - in nam_link
+5. `protocol.dart` - SysEx protocol
+6. `tone3000.dart` - API
+7. `extra_fx.dart` - extra effects
+8. `cut_eq.dart` - EQ implementation
+
+[L5 ASSISTANT]
+The key files here are:
+1. `control_plan.dart` - shows stock control plan with CC values
+2. `rig.dart` - shows `HybridRig` and `RigBlock` with `Processor` type and `parameters`
+
+I need to look at the catalog.dart to understand the `Processor` class and `stockEffects` function, plus the extra_fx.dart.
+
+[L6 ASSISTANT]
+Now let me look at the vendor Processor.dart (the base class for all effects) and the rig editor UI:
+
+Now I need to look at the vendor `Processor.dart` file to understand the `Parameter` class, and also check the `nam_tone_client.dart`, `rig_editor.dart`, and `tone3000.dart` for SysEx/MIDI protocol.
+
+[L7 ASSISTANT]
+Now let me read the `Processor.dart` vendor file and look at the `tone3000.dart` for the TONE3000 API and SysEx protocol.
+
+[L8 ASSISTANT]
+Now let me read the key vendor files for EQ and compressor parameter definitions, and the MIDI client:
+
+Now let me read the EQ vendor file (EQ.dart) and the nam_tone_client.dart to understand how parameters are set via MIDI CC:
+
+[L9 ASSISTANT]
+Now let me read the `nam_tone.dart` to understand NAM tone configuration parameters, and the `NuxConstants.dart` for the MIDI CC values, plus check the mightier_amp research directory.
+
+[L11 ASSISTANT]
+Now I have enough data to understand the mighty-nam approach. Let me also check if there's any EQ curve widget in the mightier_amp research directory and get more info on the NuxConstants for the PresetDataIndexPlugPro class and MidiCCValuesPro.
+
+[L13 ASSISTANT]
+Now I found the `EqualizerEditor` widget in mightier_amp. Let me read that widget:
+
+[L15 ASSISTANT]
+Now let me also check the `cut_eq.dart` to understand if there's a parametric EQ in the mighty-nam code:
+
+[L17 ASSISTANT]
+Now I have all the information I need to write a comprehensive research report. Let me compile what I've found:
+
+## TOPIC 1: How mighty-nam displays per-capture controls
+
+The mighty-nam / mightier_amp system uses a **fully hardcoded, class-hierarchy-based** approach to defining parameters per effect type:
+
+1. **Parameter definition**: Each effect type (Compressor, EQ, Drive, etc.) is a Dart class that extends `Processor` (defined in `vendor/Processor.dart`). The class has a `parameters` getter that returns a `List<Parameter>`.
+
+2. **`Parameter` class** (from `vendor/Processor.dart`):
+Each Parameter carries a formatter for value ranges and MIDI mapping, a display name, a unique handle key, a MIDI CC number, an index into the 128-byte preset snapshot, and its current value. The stock effect catalog hardcodes specific Processor instances per slot, like the compressor slot containing concrete classes such as RoseCompPro.
+
+Interestingly, the NAM slot doesn't use this parameter system at all -- it bypasses Processor entirely and renders a separate dedicated widget for tone controls instead, with six fixed values (gain, bass, mid, treble, level, presence) defined directly in nam_tone.dart rather than through the generic parameter/formatter pipeline. Now I'm looking at how the rig editor UI actually renders sliders and dropdowns for the non-NAM blocks.
+
+Each parameter maps to a MIDI CC number, and setting a value sends a CC message scaled to 0-100 rather than the full 0-127 MIDI range. I'm now examining how NamToneClient wraps this in a NUX-specific SysEx message format with device IDs and operation/slot/token bytes.
+
+For NAM tone controls specifically, the config is a 6-value array where index 0 is master volume (0-96), indices 1-3 are bass/mid/treble (0-24), index 4 is level (0-100), and index 5 is presence/reverb (0-96), all sent through a similar SysEx wrapper. I'm also looking at the portable chain protocol's data model with ChainPreset, ChainBlock, EffectSpec, and ParameterSpec structures.
+
+The effect catalog hardcodes specs per block type, storing parameters as up to three double values compiled into a binary NPC1 program. Searching for parametric EQ, I find none exists in either research repo — only graphic EQs (6-band and 10-band, fixed frequencies, gain-only) and high/low cut filters, with the editor UI just a row of vertical sliders with no frequency response curve, Q control, or frequency adjustment.
+
+Mightier_amp has reusable pieces: a vertical slider row component for the graphic EQ bands and a custom vertical slider widget, but nothing resembling a canvas-based EQ curve or true parametric model. So I'm working out the standard biquad peaking filter coefficient formulas from the Audio EQ Cookbook — computing the transfer function with gain, Q, and center frequency parameters to derive the A, omega, and alpha terms needed for the filter coefficients.
+
+Now I'm ready to put together the full report.
+
+[L19 ASSISTANT]
+Here is the full structured research report:
+
+---
+
+# Space Tones Research Report
+
+## Section 1: NAM Block Controls Mechanism
+
+### How Parameters Are Defined Per Capture
+
+**Short answer: Parameters are 100% hardcoded per effect *class*, not per NAM model file or TONE3000 API metadata.** The NAM model slot (8 KB binary blob) has no parameter metadata — it carries only 1,871 WaveNet weights plus a CRC header. The TONE3000 API returns `format: 'nam'`, `gear`, and provenance fields — no control definitions.
+
+#### The Class Hierarchy
+
+Every effect type is a Dart class extending the abstract `Processor`:
+
+```1:148:.research/mighty-nam/app/lib/nam/stock/vendor/Processor.dart
+class Parameter {
+  ValueFormatter formatter;
+  String name;
+  String handle;
+  int midiCC;
+  int devicePresetIndex;
+  double value;
+  ...
+  int get midiValue => formatter.valueToMidi7Bit(value);
+  set midiValue(mv) => value = formatter.midi7BitToValue(mv);
+}
+
+abstract class Processor {
+  String get name;
+  List<Parameter> get parameters;
+  int get nuxIndex;         // which effect type (NUX device uses this)
+  int? get nuxEffectTypeIndex;
+  int? get nuxEnableIndex;
+  EffectEditorUI get editorUI; // Sliders or EQ
+  int get midiCCEnableValue;
+  int get midiCCSelectionValue;
+}
+```
+
+#### Concrete Example — `StudioComp`
+
+```41:147:.research/mighty-nam/app/lib/nam/stock/vendor/Compressor.dart
+class StudioComp extends Compressor {
+  @override final name = "Studio Comp";
+  @override int get nuxIndex => 3;
+
+  @override
+  List<Parameter> parameters = [
+    Parameter(
+        name: "Gain",        handle: "gain",        value: 50,
+        formatter: ValueFormatters.percentageMPPro,
+        devicePresetIndex: PresetDataIndexPlugPro.CMP_Para3,  // = 17
+        midiCC: MidiCCValuesPro.CMP_Para3),                   // = 15
+    Parameter(
+        name: "Threshold",   handle: "threshold",   value: 50,
+        formatter: ValueFormatters.percentageMPPro,
+        devicePresetIndex: PresetDataIndexPlugPro.CMP_Para1,  // = 15
+        midiCC: MidiCCValuesPro.CMP_Para1),                   // = 13
+    Parameter(
+        name: "Ratio",       handle: "ratio",       value: 50,
+        formatter: ValueFormatters.percentageMPPro,
+        devicePresetIndex: PresetDataIndexPlugPro.CMP_Para2,  // = 16
+        midiCC: MidiCCValuesPro.CMP_Para2),                   // = 14
+    Parameter(
+        name: "Release",     handle: "release",     value: 50,
+        formatter: ValueFormatters.percentageMPPro,
+        devicePresetIndex: PresetDataIndexPlugPro.CMP_Para4,  // = 18
+        midiCC: MidiCCValuesPro.CMP_Para4),                   // = 16
+  ];
+}
+```
+
+The stock effects for each signal-chain slot are registered in `catalog.dart`:
+
+```15:103:.research/mighty-nam/app/lib/nam/stock/catalog.dart
+List<Processor> stockEffects(String slot) => switch (slot) {
+  'comp' => [RoseCompPro(), KComp(), StudioComp()],
+  'drive' => [DistortionPlus(), RCBoost(), ... STSinger(), TouchWahPro()],
+  'eq'   => [EQSixBand(), EQTenBand(), HighLowCut()],
+  ...
+};
+```
+
+### The Data Model: `HybridRig` and `RigBlock`
+
+```21:44:.research/mighty-nam/app/lib/nam/stock/rig.dart
+class RigBlock {
+  final String slot;          // 'gate','comp','fxa','fxb','drive','nam','cab','eq','mod','delay','reverb'
+  final List<Processor> choices;  // all effect options for this slot
+  int choice = 0;
+  bool enabled = true;
+
+  Processor? get effect => choices.isEmpty ? null : choices[choice];
+}
+```
+
+The `HybridRig` serialises to JSON with every effect's current parameter values:
+
+```36:44:.research/mighty-nam/app/lib/nam/stock/rig.dart
+Map<String, dynamic> toJson() => {
+  'slot': slot,
+  'enabled': enabled,
+  'choice': effect?.nuxIndex,
+  'settings': {
+    for (final e in choices)
+      '${e.nuxIndex}': e.parameters.map((p) => p.value).toList()
+  },
+};
+```
+
+### NAM Slot Is Special — No `Processor` Parameters
+
+The `'nam'` slot has **no** `Processor` and **no parameters** in the stock effect system. Instead, it has a fixed 6-value "NAM tone" vector:
+
+```1:15:.research/mighty-nam/app/lib/nam/stock/nam_tone.dart
+List<int> neutralNamTone() => [48, 12, 12, 12, 100, 48];
+// Index:                       0   1   2   3   4    5
+// Meaning:                   vol  bass mid tre  lev  pres
+// Ranges:                   0-96 0-24 0-24 0-24 0-100 0-96
+```
+
+This corresponds to the NAM amp's built-in 4-knob tone stack (not from the .nam model itself). The 6 values are set via a custom SysEx protocol.
+
+### UI Rendering
+
+The `RigEditor` iterates `b.effect!.parameters` and renders each as either a Slider or a Dropdown:
+
+```356:428:.research/mighty-nam/app/lib/nam/rig_editor.dart
+// In the selected-block detail panel:
+for (final p in b.effect!.parameters)
+  SizedBox(
+    width: ...,
+    child: parameter(b, p, color))
+
+Widget parameter(RigBlock b, Parameter p, Color color) {
+  final f = p.formatter;
+  if (f is SwitchFormatter) {
+    return DropdownButtonFormField<int>(...);  // enum/switch params
+  }
+  return Column(children: [
+    Row(children: [Text(p.name), Spacer(), Text(f.toLabel(p.value))]),
+    Slider(
+        value: p.value,
+        min: f.min.toDouble(),
+        max: f.max.toDouble(),
+        activeColor: color,
+        onChanged: b.enabled ? (v) => change(() => p.value = v) : null),
+  ]);
+}
+```
+
+For the NAM slot, `widget.namControls` is injected as a widget — the caller supplies it externally.
+
+### SysEx / Protocol for Setting Parameter Values
+
+There are **two separate channels**:
+
+#### 1. Stock effects → MIDI CC
+Each `Parameter` has a `midiCC` int (0–127). The app sends NUX SysEx CC commands from `StockControlPlan.fromRig()`:
+
+```160:190:.research/mighty-nam/app/lib/nam/stock/control_plan.dart
+controls.add([stages[block.slot]!, effect.nuxIndex | (block.enabled ? 0 : 64)]);
+for (final parameter in effect.parameters) {
+  controls.add([parameter.midiCC, parameter.midiValue]);  // midiCC → CC#, midiValue → 0-100
+}
+```
+
+Values are 0–100 (not 0–127). Sent as a 128-byte preset snapshot over MIDI CC.
+
+#### 2. NAM tone controls → Custom SysEx
+
+```1:63:.research/mighty-nam/app/lib/nam/nam_tone_client.dart
+// SysEx structure for NAM tone write (op=1):
+// F0 43 58 70 04 02 4E 47 01
+//    [op=1] [slot] [token_lo] [token_hi]
+//    [0x00] [model_crc_7bits x5]
+//    [vol] [bass] [mid] [treble] [level] [presence]
+// F7
+```
+
+The firmware echoes back all 22 bytes confirming the write.
+
+#### 3. NAM model upload → Binary chunked protocol
+
+Model weights transfer uses `TransferClient` in `protocol.dart` — not SysEx but a custom `MPL1`-framed binary protocol with Begin/Data/Commit/Abort packets (256-byte chunks over BLE/USB).
+
+### Recommendation for Space Tones
+
+| Concern | What to port | What to invent |
+|---|---|---|
+| **Parameter model** | Port `Parameter` class (name, handle, formatter, min/max, value) verbatim — it's perfect | Add `sysexCC` / `firmwareIndex` fields appropriate to your firmware protocol |
+| **Effect definitions** | Port the `Processor` abstract + concrete subclasses for each effect type your firmware supports | Write new subclasses only for your NAM-specific effects (tone capture, peq, etc.) |
+| **UI rendering** | Port the `parameter()` method from `rig_editor.dart` lines 393–428 — a Slider or Dropdown per parameter | Add knob widgets if you want rotary look |
+| **NAM block controls** | Use the same 6-value NAM tone model as a starting point | If your captures have richer metadata (e.g., gear_type from TONE3000 `gear` field), add a lookup table of parameter sets per gear type |
+| **SysEx writes** | Follow the same CC# → value 0–100 pattern; your firmware protocol will differ in framing | — |
+
+**Key insight**: TONE3000 API's `gear` field (`'amp'`, `'pedal'`, `'outboard'`, `'cab'`, etc.) is the right hook for per-capture parameter sets. You can hardcode: amp gear → `[Gain, Bass, Mid, Treble, Level]`; pedal → `[Drive, Tone, Level]`; compressor → `[Threshold, Ratio, Attack, Release]`; etc.
+
+---
+
+## Section 2: PEQ Implementation
+
+### What Exists in the Research Repos
+
+**No true parametric EQ** (variable center frequency + Q + gain) exists anywhere in the research directories.
+
+What **does** exist:
+
+| File | Type | Line count | Description |
+|---|---|---|---|
+| `.research/mighty-nam/app/lib/nam/stock/vendor/EQ.dart` | Graphic EQ models | 395 | 6-band and 10-band **graphic** EQ (fixed frequencies, gain-only per band) |
+| `.research/mighty-nam/app/lib/nam/stock/cut_eq.dart` | High/Low cut | 50 | Two cut filters with exponential frequency mapping |
+| `.research/mightier_amp/lib/UI/widgets/presets/effectEditors/EqualizerEditor.dart` | UI widget | 102 | Vertical slider row for graphic EQ bands |
+| `.research/mightier_amp/lib/UI/widgets/verticalThickSlider.dart` | Slider widget | 260 | Custom vertical drag slider with label |
+
+**No canvas-based EQ curve** exists in either repo. No `CustomPainter` for a frequency-response visualization.
+
+### The 10-Band Graphic EQ from mighty-nam (bands and MIDI CCs)
+
+```104:182:.research/mighty-nam/app/lib/nam/stock/vendor/EQ.dart
+// EQTenBand bands: Vol, 31Hz, 62Hz, 125Hz, 250Hz, 500Hz, 1kHz, 2kHz, 4kHz, 8kHz, 16kHz
+// devicePresetIndex: EQ_Para1(36)..EQ_Para11(46)
+// midiCC:           EQ_Para1(31)..EQ_Para11(41)
+// All use ValueFormatters.decibelEQ (range: -15 dB to +15 dB)
+```
+
+The NUX firmware's EQ is **graphic only** — center frequencies are fixed by the hardware DSP, no Q adjustment.
+
+### Dart Model Design for Space Tones Parametric EQ
+
+Since nothing exists to port, here is the concrete model the implementation agent should write:
+
+```dart
+/// A single band in a parametric EQ.
+/// Firmware uses biquad peaking filter: 5 coefficients derived from these values.
+class PeqBand {
+  /// Center frequency in Hz. Valid range: 20–20000 Hz.
+  double centerFreqHz;
+
+  /// Gain in dB. Positive = boost, negative = cut. Range: −15.0 to +15.0 dB.
+  double gainDb;
+
+  /// Quality factor (bandwidth). Range: 0.1–10.0. Higher = narrower.
+  double q;
+
+  /// Whether this band is active. Bypassed bands pass audio unchanged.
+  bool enabled;
+
+  PeqBand({
+    required this.centerFreqHz,
+    required this.gainDb,
+    this.q = 1.0,
+    this.enabled = true,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'freq': centerFreqHz,
+    'gain': gainDb,
+    'q': q,
+    'enabled': enabled,
+  };
+
+  factory PeqBand.fromJson(Map<String, dynamic> j) => PeqBand(
+    centerFreqHz: (j['freq'] as num).toDouble(),
+    gainDb: (j['gain'] as num).toDouble(),
+    q: (j['q'] as num? ?? 1.0).toDouble(),
+    enabled: j['enabled'] as bool? ?? true,
+  );
+
+  /// Compute normalized biquad coefficients for the firmware DSP.
+  /// Returns [b0, b1, b2, a1, a2] (all divided by a0).
+  /// Uses Audio EQ Cookbook peaking EQ formula (R. Bristow-Johnson).
+  List<double> biquadCoefficients(double sampleRateHz) {
+    final A     = math.pow(10.0, gainDb / 40.0);     // linear amplitude ratio
+    final w0    = 2 * math.pi * centerFreqHz / sampleRateHz;
+    final alpha = math.sin(w0) / (2 * q);
+
+    final b0 =  1 + alpha * A;
+    final b1 = -2 * math.cos(w0);
+    final b2 =  1 - alpha * A;
+    final a0 =  1 + alpha / A;
+    final a1 = -2 * math.cos(w0);
+    final a2 =  1 - alpha / A;
+
+    return [b0/a0, b1/a0, b2/a0, a1/a0, a2/a0];
+  }
+}
+
+/// A complete parametric EQ block — 4-band or 10-band variant.
+class ParametricEQ {
+  final List<PeqBand> bands;
+  bool enabled;
+
+  ParametricEQ({required this.bands, this.enabled = true});
+
+  int get numBands => bands.length;
+
+  /// Factory for a 4-band PEQ with musically sensible default frequencies.
+  factory ParametricEQ.fourBand() => ParametricEQ(bands: [
+    PeqBand(centerFreqHz: 100,  gainDb: 0, q: 0.7),  // Low shelf region
+    PeqBand(centerFreqHz: 500,  gainDb: 0, q: 1.0),  // Low-mid
+    PeqBand(centerFreqHz: 2000, gainDb: 0, q: 1.0),  // High-mid / presence
+    PeqBand(centerFreqHz: 8000, gainDb: 0, q: 0.7),  // High shelf region
+  ]);
+
+  /// Factory for a 10-band PEQ at ISO standard 1/3-octave centres.
+  factory ParametricEQ.tenBand() => ParametricEQ(bands: [
+    PeqBand(centerFreqHz: 31.5,  gainDb: 0, q: 1.4),
+    PeqBand(centerFreqHz: 63,    gainDb: 0, q: 1.4),
+    PeqBand(centerFreqHz: 125,   gainDb: 0, q: 1.4),
+    PeqBand(centerFreqHz: 250,   gainDb: 0, q: 1.4),
+    PeqBand(centerFreqHz: 500,   gainDb: 0, q: 1.4),
+    PeqBand(centerFreqHz: 1000,  gainDb: 0, q: 1.4),
+    PeqBand(centerFreqHz: 2000,  gainDb: 0, q: 1.4),
+    PeqBand(centerFreqHz: 4000,  gainDb: 0, q: 1.4),
+    PeqBand(centerFreqHz: 8000,  gainDb: 0, q: 1.4),
+    PeqBand(centerFreqHz: 16000, gainDb: 0, q: 1.4),
+  ]);
+
+  Map<String, dynamic> toJson() => {
+    'enabled': enabled,
+    'bands': bands.map((b) => b.toJson()).toList(),
+  };
+
+  factory ParametricEQ.fromJson(Map<String, dynamic> j) => ParametricEQ(
+    enabled: j['enabled'] as bool? ?? true,
+    bands: (j['bands'] as List)
+        .map((b) => PeqBand.fromJson(b as Map<String, dynamic>))
+        .toList(),
+  );
+}
+```
+
+### Biquad Coefficient Formulas — Firmware DSP (Peaking EQ Filter)
+
+From the **Audio EQ Cookbook** by Robert Bristow-Johnson (the canonical reference for biquad IIR filters):
+
+**Transfer function:**
+
+\[
+H(z) = \frac{b_0 + b_1 z^{-1} + b_2 z^{-2}}{1 + a_1 z^{-1} + a_2 z^{-2}}
+\]
+
+**Peaking EQ coefficients** at center frequency `f0`, sample rate `Fs`, gain `dBgain`, quality `Q`:
+
+\[
+A = 10^{dBgain/40}, \quad \omega_0 = \frac{2\pi f_0}{F_s}, \quad \alpha = \frac{\sin\omega_0}{2Q}
+\]
+
+| Coefficient | Formula (pre-normalization) | Normalized (÷ a0) |
+|---|---|---|
+| b0 | `1 + α·A` | `b0/a0` |
+| b1 | `-2·cos(ω₀)` | `b1/a0` |
+| b2 | `1 - α·A` | `b2/a0` |
+| a0 | `1 + α/A` | `1.0` (denominator) |
+| a1 | `-2·cos(ω₀)` | `a1/a0` |
+| a2 | `1 - α/A` | `a2/a0` |
+
+**C++ DSP inner loop** for the firmware:
+
+```cpp
+// State: x1, x2 (input history), y1, y2 (output history)
+float process(float x, float b0, float b1, float b2, float a1, float a2,
+              float& x1, float& x2, float& y1, float& y2) {
+    float y = b0*x + b1*x1 + b2*x2 - a1*y1 - a2*y2;
+    x2 = x1; x1 = x;
+    y2 = y1; y1 = y;
+    return y;
+}
+// Apply all bands in series (cascade).
+```
+
+Recalculate coefficients only when a parameter changes (expensive `sin`/`cos` calls). Cache per-band.
+
+**Special cases:**
+- When `gainDb == 0`: All coefficients → identity (b0=1, b1=0, b2=0, a1=0, a2=0) — skip the band
+- When `centerFreqHz` near Nyquist: clamp to `< Fs/2 * 0.95`
+- When `q < 0.1`: clamp to prevent numerical instability
+
+### Widget Approach Recommendation
+
+**Recommend: canvas-based EQ curve + tap-to-select + drag handles**, NOT 3-faders-per-band.
+
+**Rationale:**
+- The mightier_amp `EqualizerEditor` is a vertical-slider row suitable for graphic EQ (fixed-frequency bands, gain only). For parametric EQ where freq + Q + gain all vary, vertical sliders become confusing.
+- A canvas-based approach maps naturally: X axis = log frequency (20–20k Hz), Y axis = gain (−15 to +15 dB). Each band is a draggable dot; drag handles move freq (X) and gain (Y). A width gesture (pinch or long-press drag) adjusts Q by widening/narrowing the drawn bell curve.
+
+**Implementation path for the Flutter widget:**
+
+```dart
+class ParametricEQWidget extends StatefulWidget {
+  final ParametricEQ eq;
+  final void Function(int bandIndex, PeqBand updated) onBandChanged;
+  ...
+}
+
+// CustomPainter draws:
+// 1. Grid lines (frequency decades, dB levels)
+// 2. The summed frequency response curve (compute H(f) for 200+ log-spaced points)
+// 3. Colored dot handles per band (draggable via GestureDetector)
+// 4. Selected band: show freq + gain + Q labels
+```
+
+Summed response at frequency `f`:
+
+```dart
+double responseDb(double f, List<PeqBand> bands, double fs) {
+  // Complex multiplication: accumulate H(e^jω) for each band
+  double re = 1.0, im = 0.0;
+  for (final band in bands.where((b) => b.enabled)) {
+    final coeffs = band.biquadCoefficients(fs);
+    final w = 2 * pi * f / fs;
+    // Evaluate H(e^jω) = (b0 + b1*e^-jω + b2*e^-2jω) / (1 + a1*e^-jω + a2*e^-2jω)
+    // ... complex arithmetic
+  }
+  return 20 * log10(sqrt(re*re + im*im));
+}
+```
+
+**Pub.dev packages to consider:**
+- **`fl_chart`** — has a `LineChart` that can plot the EQ curve from pre-computed points (simpler than raw `CustomPainter`, good touch support)
+- **`audio_waveforms`** — not EQ, ignore
+- **`equalizer_flutter`** — only for Android system EQ, not useful
+- There is **no pub.dev package** that implements a full parametric EQ editor widget with draggable band handles. Build from scratch with `CustomPainter` + `GestureDetector`.
+
+**Reusable from mightier_amp:** The `VerticalThickSlider` widget (`verticalThickSlider.dart`, 260 lines) is worth porting as a compact 3-fader-per-band fallback for small-screen / compact mode (same approach as `EqualizerEditor.dart`). It supports drag-start/change/end events cleanly.
+
+---
+
+[L19 ASSISTANT FINAL_SUMMARY]
+Research complete across both topics:
+
+**Topic 1 — NAM Block Controls:** Mighty-nam uses a **fully hardcoded class-hierarchy** — no TONE3000 API metadata, no .nam model headers. Each effect type is a Dart `Processor` subclass with a typed `List<Parameter>` (name, handle, midiCC, devicePresetIndex, formatter/range). The UI iterates `block.effect!.parameters` and renders a Slider or Dropdown per param. The NAM slot itself has NO parameters — only a fixed 6-value tone array (Vol, Bass, Mid, Treble, Level, Presence). Stock parameters are written as MIDI CC# 0–100 values via a 128-byte snapshot; NAM tone values go over a custom SysEx `F0 43 58 70 04 02 4E 47 01 …`. The right hook for Space Tones is to use the `gear` field from TONE3000 (`'amp'`, `'pedal'`, etc.) to select a hardcoded parameter set per capture type.
+
+**Topic 2 — PEQ:** No parametric EQ exists in either research repo — only graphic EQ (fixed-frequency, gain-only sliders). The `EqualizerEditor.dart` (102 lines) + `VerticalThickSlider.dart` (260 lines) in mightier_amp are worth porting for a vertical-slider fallback, but are not parametric. Full biquad peaking EQ coefficient formulas (Audio EQ Cookbook) are documented above, plus concrete `PeqBand` / `ParametricEQ` Dart model code. Widget recommendation: canvas-based frequency-response curve with draggable dot handles (X=freq, Y=gain, pinch=Q) built on `CustomPainter` + `GestureDetector`; no suitable pub.dev package exists.
+
+[L20 ASSISTANT]
+---
+
+## Summary
+
+**Topic 1 — NAM Block Controls** is completely solved by mighty-nam. The key insight: parameters are **fully hardcoded per effect class**, not fetched from any API or model file. Here's the exact chain:
+
+1. **`catalog.dart`** `stockEffects(slot)` → returns a `List<Processor>` for each slot
+2. **Each `Processor` subclass** (e.g., `StudioComp`) hard-declares its `List<Parameter>` with name, range formatter, `midiCC` number, and `devicePresetIndex` into the 128-byte preset snapshot
+3. **`RigEditor`** at lines 356–428 iterates `block.effect!.parameters` → Slider (continuous) or DropdownButtonFormField (switch)
+4. **`StockControlPlan.fromRig()`** serializes to CC# → value 0–100 MIDI writes; NAM tone goes via custom SysEx `F0 43 58 70 04 02 4E 47 01 …`
+
+For Space Tones: use the TONE3000 `gear` field to look up a hardcoded per-gear-type `List<ParameterSpec>` — that's the right way to generalize.
+
+**Topic 2 — PEQ:** Nothing exists to port. The mightier_amp `EqualizerEditor` is **graphic EQ only** (vertical sliders, fixed frequencies, no Q). The concrete `PeqBand`/`ParametricEQ` Dart models and biquad coefficient math are documented above. Recommendation: canvas-based EQ curve widget with draggable handles, built on `CustomPainter` — no suitable pub.dev package exists for this.

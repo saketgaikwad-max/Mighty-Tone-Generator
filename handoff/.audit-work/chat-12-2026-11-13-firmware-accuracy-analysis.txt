@@ -1,0 +1,558 @@
+# SOURCE: 12-2026-11-13-firmware-accuracy-analysis
+# FILE: /Users/saket.gaikwad/Guitar-handoff/chats/12-2026-11-13-firmware-accuracy-analysis/raw.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 13, 2026, 1:40 PM (UTC+5:30)</timestamp>
+<user_query>
+You are doing a CRITICAL, accuracy-first firmware analysis. Do NOT flash anything, do NOT modify existing files; write only new files under /Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-audit/. Be token-efficient: use targeted python scripts, don't dump large outputs.
+
+CONTEXT
+We port mighty-nam (NAM amp-model firmware mod, upstream at ~/Guitar/.research/mighty-nam/firmware, proven working on NUX Mighty Plug Pro V3.0.5) to the NUX Mighty Space V3.0.4. Every Space build we flashed fails: channel LED red, no audio, channels don't switch, NUX app can't recognise the amp. DFU container packaging is proven correct (repacking the stock payload is byte-identical to the official file), so the bug is in the patched payload.
+
+Files:
+- Space stock pure payload: ~/Guitar/mighty-tone/research/firmware/space-firmware-pure.bin (sha256 29f0fa18...)
+- Plug Pro V3.0.5 pure payload: ~/Guitar/mighty-tone/research/firmware/plugpro-firmware-pure.bin (sha256 e971240a...)
+- Failing patched payload: ~/Guitar/mighty-tone/firmware/spcnam01-payload-v2.bin (== flashed V4)
+- Our builder: ~/Guitar/mighty-tone/firmware/space_image_builder.py (NOTE: it explicitly BYPASSES upstream audit_reclaimed_code)
+- Hooks: ~/Guitar/mighty-tone/research/firmware/space-hooks-pure.json ; relocations space-relocations.json, space-relocations-composed.json
+- Upstream port: ~/Guitar/.research/mighty-nam/firmware/ports/v3/{prepare.py,image.py,relocations.json}, research/audit_reclaimed_code.py, research/candidate_vm.py, tools/
+- Analysis notes: ~/Guitar/mighty-tone/research/firmware/TASK6-ANALYSIS.md
+
+Code VMA == payload offset (code is executed from ITCM at low addresses; linker CODE ORIGIN 0x1f35c). Injection regions used: retired_audio 0x1e8fc-0x1ea84, nam_engine 0x1f35c-0x20730 (translated from PP 0x1c0e8-0x1c270 and 0x1c45c-0x1d830). Descriptor table: Space 0x1da60, PP 0x1ab60.
+
+LEADS ALREADY FOUND (verify, don't trust):
+1. Aligned 32-bit words in payload[0:0x2c000] whose value falls in nam_engine range: PP has 12 (upstream audit asserts len(raw_refs)==12), Space has 23 at: 0xe294 0xeee8 0x10720 0x13290 0x153e4 0x1806c 0x18088 0x18e4c 0x18ec8 0x1ad14 0x1db98 0x1db9c 0x1dbb8 0x1dbbc 0x1dbf8 0x1dbfc 0x1dc18 0x1dc1c 0x1dcb8 0x1dcbc 0x1dd38 0x1dd3c 0x28f7c. retired_audio has 1 ref each.
+2. Space region 0x292dc-0x2bc44 is zeros but has 3 BL targets from stock code -> runtime-filled, NOT usable.
+
+QUESTIONS TO ANSWER WITH EVIDENCE
+A. Understand exactly what upstream audit_reclaimed_code.py / image.py check and why the reclaimed regions are safe on PP (which amp models' code they are, how the descriptor table entries pointing to them are handled/neutralised, what the 12 refs are).
+B. For Space: what code actually lives at 0x1e8fc-0x1ea84 and 0x1f35c-0x20730? Map each of the 23 refs (descriptor entries vs literal pools in live functions). Is the Space region really the same retired amp model(s) as on PP, or a still-selectable/always-executed model or shared DSP routine? Determine whether overwriting it explains the symptoms.
+C. If wrong, identify the CORRECT retired-model region(s) in Space (same model identity as PP's reclaimed ones, via descriptor table correspondence), with sizes, and every reference that must be neutralised. If no adequate region exists, say so.
+D. Independently sanity-check the other hook sites used by the builder (0x5460, 0x5672, 0x568a, 0x73d0, 0xa114, 0xd2e8, 0xda00, 0x11444, 0x25fe0) and the RAM regions STATE 0x202e4020 len 0x2afe0 and BANKCODE 0x2030f000 len 0x5000 (LMA 0x303a6000) plus bank clears 0x30384000-0x303a0000 and 0x303a4000-0x303a6000 (flash base 0x30040000): any evidence they collide with Space stock usage? Flag anything suspicious with confidence levels.
+E. Check whether unicorn/capstone/pyelftools are importable and whether upstream candidate_vm.py-style boot emulation could be adapted to Space to verify a candidate image boots past init and runs the audio callback (feasibility + what's needed; don't build it fully).
+
+DELIVERABLE: write ~/Guitar/mighty-tone/research/firmware/space-audit/REPORT.md (concise, evidence-backed, each claim labelled VERIFIED / LIKELY / UNKNOWN) and return a summary (<=40 lines) with: most likely root cause(s), confidence, the proposed corrected injection plan (or why none), and the list of remaining unknowns that need emulation or a hardware test.
+</user_query>
+
+[L2 ASSISTANT]
+I'm keeping this efficient, since the task is large but I just need to get started.
+
+
+
+[L2 tool Shell: cd ~/Guitar/.research/mighty-nam/firmware && ls ports/v3 research tools | head -80 && wc -l ports/v3/*.py research/audit_reclaimed_code.py research/candidate_vm]
+
+[L3 tool Shell: cd ~/Guitar/.research/mighty-nam/firmware && python3 -c "import capstone;print('cap',capstone.__version__)"; ls ~/Guitar/mighty-tone/firmware/mighty-nam-space-g]
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/.research/mighty-nam/firmware/research/audit_reclaimed_code.py]
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/.research/mighty-nam/firmware/ports/v3/image.py]
+
+[L3 tool Read: /Users/saket.gaikwad/Guitar/.research/mighty-nam/firmware/ports/v3/prepare.py]
+
+[L4 ASSISTANT]
+I'm noting that the reclaimed PP region spans 0x1c0e8–0x1d830, with models translated through relocations and model 16, and that the descriptors sit at 0x1ab60. The retirement constraint is that 5578 and 5778 are redirected and 57c0 returns before the old background loader; the descriptor targets stay stock, but those consumers must remain unreachable, so the upstream hooks have to keep the descriptor callbacks from ever being called.
+
+I'm checking the generated PP audit for the MODELS data, and also looking at whether the Space-generated research file applies here or only to the mighty-tone build, plus stopping the background search.
+
+
+
+[L4 tool Shell: kill 74400 2>/dev/null; cd ~/Guitar/.research/mighty-nam/firmware && python3 - <<'EOF'
+import json,re
+m={int(k,16):int(v,16) for k,v in json.load(open('ports/v3]
+
+[L4 tool Read: /Users/saket.gaikwad/Guitar/mighty-tone/firmware/space_image_builder.py]
+
+[L5 ASSISTANT]
+I'm noting that upstream also patches the IRQ handler, the command 4 dispatch entry, and the version, and that my space builder skipped the version and command dispatch. There's also no ownership check for descriptor 12's bank storage and no compressed initializer emulation. The main open question is where the space hooks sit compared with the PP hooks, since the space offsets look smaller early on and larger later.
+
+I'm checking whether the Space region's +0x2f00 shift is a real relocation or just a copied table delta, so I'll read the Space descriptor entries and compare them directly with the PP ones.
+
+
+
+[L5 tool Shell: mkdir -p ~/Guitar/mighty-tone/research/firmware/space-audit && cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct,hashlib
+pp=open('plu]
+
+[L6 ASSISTANT]
+I've found that the descriptor tables match in their data fields, but the callback addresses and the order of modules in the code differ. On the PP side, several models are retired, and the region holding models 12, 18 and 9 is what I'm tracing now.
+
+I'm mapping which PP models were reclaimed in the 0x1c0e8 to 0x1d830 region, and it looks like seven models, 16, 12, 18, 9, 22, 13 and 10, are retired there, with model 14 just past the boundary and not retired. I'm also checking how model 16's init and process callbacks sit in that range, since the process half wasn't overwritten but is still retired. On the Space side, I'm comparing callback addresses to see how the model ordering in the code differs.
+
+I'm matching the Space callback addresses against the same model set, and the models from 12 through 10 line up with what I found on PP. Model 16 on Space sits at a different spot than I expected, and the region I'd marked as retired there turns out to belong to model 25's init, which I'm checking now.
+
+I'm checking whether overwriting model 25's init could break boot, since the amp init hook might run every model's init callback at startup. The overwritten init looks hooked, so that may not happen, but I still need to confirm it by looking at how the stock amp init behaves.
+
+I'm checking whether overwriting model 25's init would actually break boot, since selecting it would run NAM code that doesn't belong there. I still need to look at the target source to see whether the stock amp init calls descriptor init for non-NAM models.
+
+I'm going through the remaining callback addresses from the Space side, checking which ones are Thumb (odd) so I can classify the references that the PP audit missed. I also want to look at the hook sites in disassembly and compare them to their PP counterparts, and check the target linker script.
+
+I'm pulling up the Space relocation records next to see how they map onto the models I've been tracing.
+
+
+
+[L6 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct
+pp=open('plugpro-firmware-pure.bin','rb').read();sp=open('space-firmware-pure.bin',]
+
+[L7 ASSISTANT]
+The full-file scan for the SP gives 3844 odd references, which is far more than the 14 the PP found over the same span. That gap probably comes from data tables rather than real code pointers, since small values in that range are common in audio and coefficient data, so the count may not mean much on its own.
+
+I'm checking where the odd references sit across the file, and I'll classify the 11 non-descriptor ones in the 0x2c000 region by finding the LDR instructions that load them. Model 25 also looks like it was overwritten: its init and process addresses match the retired_audio range, and I need to see what that retired code is.
+
+Model 16 is the one whose init belongs at 0x1efe8–0x1f170, and that range is the same 0x188 length as the block the Space port mapped to 0x1e8fc–0x1ea84, which is model 25's init. Models 16 and 25 share the same data size, so they look like twins, and the porting probably matched the first identical byte pattern. Next I want to see how much that matters, so I'm checking how the amp descriptor callbacks are used in the generated target.
+
+
+
+[L7 tool Shell: cd ~/Guitar/mighty-tone/firmware/mighty-nam-space-generated && ls target target/* | head -40; cat target/link/usb_nam.ld 2>/dev/null | head -60; rg -n "0x1da60|]
+
+[L8 ASSISTANT]
+I'm checking whether the kernel address 0x204b8 was translated from the PP upstream value, possibly 0x1b0e0, and I'll compare it against the generated value in the upstream linker script. I also want to confirm it sits inside the expected range, which it does. Next I'm looking at the `.text` location counter, which is also set to 0x204b8.
+
+Next I'm going to search the target sources for hex addresses, comparing the Space-generated files against the upstream originals, to list every stock function address the hooked code calls.
+
+
+
+[L8 tool Shell: cd ~/Guitar/.research/mighty-nam/firmware && grep -n "ORIGIN\|= 0x" target/link/usb_nam.ld | head; ls ~/Guitar/mighty-tone/research/firmware/ | head -80; python]
+
+[L9 ASSISTANT]
+I'm mapping the composed relocations from V1.5.6 into Space, which comes to 167 entries, matching upstream. For each one I plan to check the important addresses and run a byte-level comparison of the function entries in PP against Space, ignoring the BL offsets.
+
+I'm checking the remaining relocations for data addresses, where byte comparison won't work, so I'll look at how they're referenced through the literal pool. I'm also writing out the full address map and running the byte-similarity check for everything below 0x2c000.
+
+
+
+[L9 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import json
+up={int(k,16):int(v,16) for k,v in json.load(open('/Users/saket.gaikwad/Guitar/.resea]
+
+[L10 ASSISTANT]
+Most of the mappings I've checked show very low similarity, and I suspect some are mid-function addresses where the byte comparison breaks down because the surrounding branch offsets differ. The mapping 0x19eb8 to 0x1ea84 in Space looks wrong: the PP entry at 0x1c270 corresponds to the model 16 process entry, and Space's model 16 process sits at 0x1f170, not there.
+
+I'm checking whether the PP-to-Space mappings for the AUDIO_BODY and model 25 entries hold up, and I suspect the RAM mapping with the large negative delta may also be off. If those RAM addresses are wrong, the NAM code would be reading and writing the wrong stock state, so I want to verify them by matching literal-pool words between the two versions.
+
+Next I'm checking the relocation-detail JSON and the TASK6 analysis notes for evidence on the low-similarity mappings. After that I'll compare the Space and PP code at each hook site, starting with amp_process, amp_init, and probe_audio.
+
+Now I'm going through the remaining hook addresses in Space, pairing each with its PP counterpart. The 0x6498 mapping to 0xd2e8 looks odd given the offset, and I want to check whether the matching byte sequence shows up elsewhere in the code. The IRQ trampoline at 0x229b0 points through 0x95a4 to Space's 0xac4c, so that chain needs a look too.
+
+I've confirmed the 0x229b0 IRQ trampoline is consistent: the Space stock value 0xac4d lines up with the 0x95a5 to 0xac4d mapping. Next I'll disassemble each hook site in both builds, 24 bytes apiece, and check the callers too.
+
+
+
+[L10 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+from capstone import *
+pp=open('plugpro-firmware-pure.bin','rb').read();sp=open('space-firmware-p]
+
+[L11 ASSISTANT]
+The hook sites check out: the bank service at 0x568a calls 0x5776 and the Space path calls 0x55ce, so those look fine. The real worry is the Space builder's 0x73d0 jump, which is word-aligned even though its comment says halfword-aligned with NOP padding, so I need to recheck that alignment handling.
+
+Now I'm checking the alignment on the Space builder's jump at 0x5672, which isn't word-aligned, and the builder doesn't pad it with a NOP like the upstream version does. That would leave the literal read from the wrong place, so the jump would go to a garbage address and crash at amp init.
+
+Now I'm working out what address the literal load actually reads from. At 0x5672 the PC reads as 0x5676, aligned down to 0x5674, so the word fetched is the instruction's own trailing bytes plus the start of the literal, which means the jump target is garbage.
+
+Checking whether the jump at 0x5672 gets a NOP pad, since the literal load would otherwise read into the instruction's own bytes.
+
+I'm checking that the Space builder's 10-byte patch at 0x5672 still fits the original function, which is 0x18 bytes long, and that the 0x568a function's 14 bytes can hold the replacement too. Both fit, so the size isn't the problem. Next I want to verify the jump by decoding the bytes in the v2 payload.
+
+
+
+[L11 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct
+from capstone import *
+sp=open('space-firmware-pure.bin','rb').read();v=open('../..]
+
+[L12 ASSISTANT]
+I've confirmed two broken jumps. The v2 build also changed the version patch at 0x1502e and the command dispatch at 0x24407, so it was built with those enabled, unlike the current builder, which comments them out. On the version patch, the upstream jump at 0x1088c is already 4-aligned, so no padding is needed there; I'm checking whether the builder's commented-out version line, the '38b5' plus jump at 0x1502c, is what needs restoring.
+
+I'm checking whether the jump at 0x1502e is actually misaligned, since the commented-out version patch would leave it at a 2-byte boundary and break the LDR PC load. I also want to see whether the stock amp_init at 0x5672 gets called during boot, so I'm going to look at the bytes at 0x1502c and 0x24407 and scan for callers.
+
+
+
+[L12 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct
+from capstone import *
+sp=open('space-firmware-pure.bin','rb').read();v=open('../..]
+
+[L13 ASSISTANT]
+I've got three broken jumps in v2 to track down, at 5672, 568a and 1502e. The function at 0x5460 has no direct callers, and the descriptor entry 0 points elsewhere, so it may be reached through a pointer at 0x5461 that my scan missed.
+
+I'm checking whether anything calls 0x55b4 through a pointer, and I'll also look at the pointer words equal to 0x5461 past 0x2c000. Then I want to see the callers of 0x581a and 0x5868 in PP, to compare with Space. Next I'll work out which instruction loads each of the 11 non-descriptor literal references and whether they are just constants.
+
+
+
+[L13 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct
+from capstone import *
+from capstone.arm import *
+pp=open('plugpro-firmware-pure.bi]
+
+[L14 ASSISTANT]
+I'm checking whether the offsets that aren't loaded by PC-relative literals fall inside decoded instructions, since they could just be halves of 32-bit Thumb encodings that happen to form those values. I want to see if each one lines up with an instruction address from the linear sweep, and I'm also going to look at the 1ad0a and 28bb6 values.
+
+I'm also weighing whether the 1ad0a and 28bb6 hits are misdecodes of data, and I'd like to compare them against the equivalent PP data in the same contexts. Next I'll dump the 16 bytes around each one and check whether the word starts on an instruction boundary.
+
+
+
+[L14 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct
+from capstone import *
+sp=open('space-firmware-pure.bin','rb').read()
+cs=Cs(CS_ARCH]
+
+[L15 ASSISTANT]
+Some of these values are instruction bytes straddling a 32-bit instruction, not pointers. The ones at 10720, 13290, and the rest look like a `bl` second halfword followed by `movs r1, r0`, so the 0x0001 in the upper half is just the next instruction's encoding and the match is coincidental.
+
+I'm checking the remaining values in the table: 0x153e4 decodes as two `movs` instructions packed into one word, so it's code and not a pointer. The value after the semihosting `bkpt` at 0x1ad14 is 0x20026, which matches the ADP_Stopped_ApplicationExit exit literal, and the entry at 0x28f7c is probably a data table entry rather than code.
+
+I'm also wondering why Space produces these coincidental odd values while PP doesn't. Space's region holds values like 0x1fxxx that can match the low half of a `bl` encoding followed by a `0x0001` halfword, and PP's range would need second halfwords in the rarer 0xd000–0xd830 band, so the difference is plausible.
+
+I'm now checking how far the 0x1f-range values in Space's data region extend beyond 0x2c000, since that's what breaks the upstream audit, and whether they're just sample-table data. Then I'll look at the 13 references in the 0x1efe8–0x1f35c model region, where 11 are even round values that look like constants rather than instruction fragments.
+
+I'm checking whether the 0x1f-range values in the model 16 region are literal-pool constants, since several repeat and are even, which points away from instruction fragments. I want to see how the loader uses them before deciding whether they're pointers into code.
+
+I'm checking whether the even values in the model 16 region are constants or code pointers, so I'm mapping the Space literal at 0x9534 to its PP equivalent and comparing the literal values there.
+
+I'm checking whether the even values in the model 16 region are constants by searching the PP binary for the same literal words, 0x1f040, 0x1f000, 0x1f1c0, 0x1f080, and 0x1f10d. If they show up there too, they're probably fixed constants rather than code addresses that would shift between the two builds.
+
+
+
+[L15 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct
+from capstone import *
+from capstone.arm import *
+pp=open('plugpro-firmware-pure.bi]
+
+[L16 ASSISTANT]
+The values also show up among the constants in PP, so they're probably not pointers but peripheral offsets or similar. With no PC-relative loader pointing at them, they most likely sit inside instruction streams by coincidence.
+
+Now I'm turning to the RAM regions: the STATE block and BANKCODE block in Space's 0x202e0000-0x20320000 range. I want to see whether Space actually uses that span, so I'll search its code literals and compare them against PP, and also check the stack top and vector table. The flash range around 0x30380000 is owned by descriptor 12 in PP, and Space has the same owner and size there, so I still need to confirm whether Space refers to that region and whether its payload matches PP.
+
+I'm checking whether the Space firmware writes anything into the RAM range 0x202e4020-0x20314000, which means searching its literals for that span and looking at the vector table's initial stack pointer. The init routine likely sets up .data and .bss from a scatter table, so I'll parse that if I can find it statically without an emulator.
+
+
+
+[L16 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct
+pp=open('plugpro-firmware-pure.bin','rb').read();sp=open('space-firmware-pure.bin',]
+
+[L17 ASSISTANT]
+I'm noting that the STATE and BANKCODE references show up in the PP build as well, and that upstream already accepted them. The literal address range 0x202e4000 to 0x2031b000 appears at 54a4/54ac in PP and 5350/5358 in SP, which looks like the AMP model RAM pool in the amp init area. I'm guessing it's the retired AMP model memory that hooking frees, and upstream PP has the same layout.
+
+I'm comparing the STATE-range references in both builds by converting the decimal values to hex. Several of the PP values look like instruction encodings or constants rather than addresses, and the SP extras at 0x8fd8 seem to be an incrementing codec register table. The flash reference at 0x303af882 falls past the model-12 storage end, so it's probably a coincidence.
+
+The model-12 storage bytes match between the PP and Space builds, and descriptor 12 points at that storage in both, so the ownership check holds. I also need to check the 0x30380238 reference in Space against PP's 0x132dc; it sits below the bank start, so it's fine. The upstream range check comes back with no Space references inside the bank window, so the result is clean.
+
+Still need to see whether the Space build's RAM use overlaps the pool at 0x202e4020 to 0x20314000. On PP that range is the AMP model RAM pool, and since NAM takes over amp init, it should be unused, so I'm leaning toward treating it as safe. Next I'll dump the hex values of the Space-only STATE references with their surrounding bytes to sort out which are real addresses, then check whether unicorn is installed so I can emulate the C runtime init.
+
+I'm checking whether unicorn is available to emulate the candidate VM, and considering a temporary install under /tmp so the workspace stays clean. The static decode already settles the broken LDR, so emulation would only be extra confirmation. I'll look at candidate_vm.py to see what it needs.
+
+
+
+[L17 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct
+from capstone import *
+pp=open('plugpro-firmware-pure.bin','rb').read();sp=open('sp]
+
+[L18 ASSISTANT]
+I'm noting that several memory addresses (0x9104, 0x9118, 0x912c) hold values in the 0x20xx2002 pattern, which looks like part of an incrementing constant table starting near 0x8fd8 rather than actual addresses. I also see that 0x12568 holds 0x2030fdd4, close to the value at PP f088, and that this was accepted before, though I'm still unsure whether both are loaded literals.
+
+I'm checking whether 0x2030fe06 and 0x2030fdd4, which sit inside the BANKCODE range, are real pointers or just instruction bytes. The same pattern shows up in several other PP/SP pairs that upstream already handles, and the low halfword reads like the second half of a BL with 0x2030 as a movs, so it's most likely an instruction-stream coincidence. Next I'll look at the remaining low-similarity relocation entries and flag them as unknown.
+
+I'm going to check what 0x57c2 is used for by grepping the upstream target sources and the Space-generated version for it, since 0x57c2 and 0x57c8 are the low-similarity entries most likely tied to the builder code.
+
+
+
+[L18 tool Shell: cd ~/Guitar/.research/mighty-nam/firmware && for a in 0x57c2 0x57c8 0xb198 0xba70 0xe398 0xe5d0 0x10d68 0x1175c 0x1488d 0x14915 0x15638 0x20015a10 0x20015a30 0x]
+
+[L19 tool Shell: cd ~/Guitar/.research/mighty-nam/firmware && for a in 0x57c2 0x57c8 0xb198 0xb296 0xba70 0xe398 0xe5d0 0x10d68 0x1175c 0x1488d 0x14915 0x15638 0x20015a10 0x2001]
+
+[L20 ASSISTANT]
+I'm sorting out which of these addresses actually end up in the firmware build: the ones in usb_audio.cpp and listening.cpp look compiled in, while the one in stock_chain_firmware.cpp may not be in the link at all. The low-similarity match on 0x1488d is worth noting since it's flagged as going into the firmware.
+
+I'm checking whether usb_audio.cpp really uses the 0x14915 and 0x20015 addresses, and whether usb_audio.o is part of the link since banktext pulls it in. The 0x20015 ones look suspicious too, so I want to compare the Space mapping against the functions to confirm.
+
+
+
+[L20 tool Shell: cd ~/Guitar/.research/mighty-nam/firmware && grep -n "0x1488d\|0x14915\|0x20015a10\|0x20015b10" target/*/usb_audio.cpp target/usb_audio.cpp 2>/dev/null | cut -c]
+
+[L21 ASSISTANT]
+I'm checking a couple of candidate pairs in the two binaries: PP 0xde25 against Space 0x10ec9, and PP 0xdeb9 against Space 0x168a1. My plan is to compare the mnemonic sequence of the PP function at 0xde24 against the candidates near the expected offset, which is about +0x32a8 based on the known 0xe19c-to-0x11444 mapping.
+
+I'm mapping the Space addresses against the PP ones: 0x10ec9 sits about +0x30a4 from the expected offset and 0x168a1 is much farther off. Next I'll check the RAM buffer addresses, which are 0x100 apart on the PP side but scattered on the Space side, and then compare the mnemonic sequences of the PP function near 0xde24 with candidate Space functions.
+
+
+
+[L21 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && cat > space-audit/fn_match.py <<'EOF'
+"""Match a Plug Pro function to Space by mnemonic sequence; report literal-po]
+
+[L22 ASSISTANT]
+I'm checking the mapping for these addresses, since the current one gives zero similarity with no matching function. The upstream address 0x1488d maps to 0xde25, which is a Thumb address, so the PP function sits at 0xde24. Next I'll look for a Space counterpart by searching for the unique literal constants 0x3f7d70a4 and 0x42c80000 in literal pools near functions, and use best-match from there.
+
+I'm widening the match threshold a bit, then scanning Space's functions for literal pools containing 0x3f7d70a4, noting each start address (the nearest push before the pool).
+
+
+
+[L22 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct,sys
+sys.path.insert(0,'space-audit');import fn_match as F
+from capstone import *
+pp]
+
+[L23 ASSISTANT]
+I'm checking the function at de24, which looks like a leaf with no push, so my best() match may fail because the linear sweep could be misaligned. I'm considering a looser approach: seeing whether the literal pool at 0xe12c feeds that function, and searching the Space literal pool for the rare constant 0x42c80001.
+
+
+
+[L23 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct,sys
+sys.path.insert(0,'space-audit');import fn_match as F
+from capstone import *
+fr]
+
+[L24 ASSISTANT]
+I'm checking the literal pool for function de24 at 0xe778 and the pc-relative offset that maps it. The matching region in the other binary should be near 0x110cc, so I'll compare the raw bytes at de24 against 0x110cc directly.
+
+
+
+[L24 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import sys;sys.path.insert(0,'space-audit');import fn_match as F
+pp,sp=F.pp,F.sp
+for p in [0xde24]
+
+[L25 ASSISTANT]
+I'm pinning down the loader's location, since the byte offsets move around. I'll look for the function that contains the loader at 0x1113e and scan back for its push to find the start. I'll also compare the mnemonic sequences around the PP and SP loaders.
+
+
+
+[L25 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import sys,struct;sys.path.insert(0,'space-audit');import fn_match as F
+from capstone import *
+fr]
+
+[L26 USER]
+<timestamp>Friday, Nov 13, 2026, 1:46 PM (UTC+5:30)</timestamp>
+
+<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>
+
+[L27 ASSISTANT]
+I've already dismissed that background search as irrelevant, so I'm back on the main thread. The Space function at 0x11100 turns out to be a literal pool, not code. I need to find the Space counterpart to the PP de24 function by its prologue pattern, and I'll look for the vldr loader that uses the 0x42c80001 literal. My earlier sweep found a candidate loader at 0x1113e, though its alignment may be off.
+
+I'm going to disassemble from 0x1113a instead, since the earlier loader hit may be off by a couple of bytes.
+
+
+
+[L27 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import sys,struct;sys.path.insert(0,'space-audit');import fn_match as F
+from capstone import *
+fr]
+
+[L28 ASSISTANT]
+I'm checking whether the space record gain function sits at about 0x1113a and whether that address is the entry point or comes after a push. The space version looks different, since the structure changed and r7 is now r4+0xbc. The space record buffer is at 0x20019658, not 0x200006e8, so the composed mapping that sends 0x20015a10 to 0x200006e8 is likely wrong.
+
+I'm also confirming the Space mapping for 0x20005ad0 to 0x2000687c, which does check out. Next I want to find the playback counterpart by searching Space for the loader pattern that loads 0x2000687c and pushes r4, r5, and lr.
+
+
+
+[L28 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import sys,struct;sys.path.insert(0,'space-audit');import fn_match as F
+from capstone import *
+fr]
+
+[L29 ASSISTANT]
+I'm checking the record and playback addresses in this space, and the buffers sit 0x100 apart like the PP pair. The earlier relocations look wrong, so I'll find the entry by looking at the bytes before the record gain and then track down callers via nearby bl instructions.
+
+I'm still looking for callers around 0x11130 to 0x1113a, since the skipdata search turned up nothing for the exact address. Next I'll check the bl instructions targeting 0x11138 and look at the PP callers of de24.
+
+
+
+[L29 tool Shell: cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import sys;sys.path.insert(0,'space-audit');import fn_match as F
+from capstone import *
+for n,b,r]
+
+[L30 ASSISTANT]
+I'm checking which addresses are confirmed: the PP probe_audio routine calls de24 and deb8, and the Space version calls 0x11138 and 0x111c0. So the corrected targets are 0x11139 and 0x111c1, and the buffers move to 0x20019658 and 0x20019758.
+
+I'm now checking the remaining entries: the ones used only by candidate_vm and tests can be set aside, except for the listening.cpp comment and the 0x14c04/0x14f08 origins in build_link_firmware.py. Next I'll look for which of these addresses actually appear in the firmware sources under target/ and tools/build_link_firmware.py, then intersect that with the low-sim list.
+
+
+
+[L30 tool Shell: cd ~/Guitar/.research/mighty-nam/firmware && python3 - <<'EOF'
+import json,re,pathlib,sys
+sys.path.insert(0,'/Users/saket.gaikwad/Guitar/mighty-tone/research/fi]
+
+[L31 ASSISTANT]
+I'm checking the firmware-used low-sim addresses: 0xe881 is a stock chain firmware sim that probably isn't in the usb_nam link. The 0x14c04 to 0x1144c pair is mid-function but looks fine, since the vpush matches what I saw earlier. Checking the 0x14ec6 and 0x14f08 pairs next.
+
+Now I'm checking the 0x15639 mapping in link_firmware.cpp: it goes to PP 0x11449 and Space 0xd851, but the probe_audio call site points to 0x158ad, so that entry looks wrong. I also need to confirm whether link_firmware is actually part of the usb_nam build, which means checking the SPCNAM01 source list in build_link_firmware.py.
+
+
+
+[L31 tool Shell: cd ~/Guitar/mighty-tone/firmware/mighty-nam-space-generated && grep -n "0x118c2\|0x1187c\|0x1144c\|SPCNAM\|sources\|\.cpp'" tools/build_link_firmware.py | cut -]
+
+[L32 ASSISTANT]
+I've got a bad call target at line 41 in link_firmware.cpp: it points to 0xd851 when it should be 0x158ad. I want to check how close the PP address 0x11448 is to the Space address 0x158ac. Then I'll confirm the ELF in /tmp/space-build really has branches to the bad addresses, looking for 0xd850, 0x10ec8, 0x168a0, and the literal 0x200006e8, and check for any other unverified value starting with 0x14.
+
+I'm going to check whether the firmware ELF in /tmp really branches to the bad addresses, and I'll also confirm whether the audio body region at 0x1144c–0x118c2 still applies in V3, since the prepare step moved its origin.
+
+
+
+[L32 tool Shell: cd /tmp/space-build && shasum -a 256 spcnam01-payload.bin | cut -c1-8; cd ~/Guitar/mighty-tone/research/firmware && python3 - <<'EOF'
+import struct
+from capston]
+
+[L33 ASSISTANT]
+I'm confirming the bad USB audio addresses show up in the v2 banktext, while 0xd851 doesn't, which might mean that code path is compiled out or the call is encoded as a BL, and that's fine. The /tmp payload has a different hash from v2, which I'll note in the report. I also need to flag that the 167-entry relocation map needs a full re-verification, and I'm listing the LOW entries used in the firmware, starting with 0x1488d.
+
+I'm listing the remaining LOW entries and the RAM mappings with irregular deltas, noting which ones are only used in tests. Next I'll fix the jump() padding at halfword-aligned sites and move the retired audio section to the model 16 init area, then correct the relocation addresses.
+
+I'm working through the relocation fixes now, mapping the old addresses to their new targets. The model 16 processing entry at 0x19eb8 seems to need pointing at 0x1f170, and I'm checking whether the previous-function root should be 0x1edfc, since the model 17 entries use 0x1edfd and 0x1edfc.
+
+I still need to check the descriptor callbacks and whether model 25's overwritten init could be reached through stock dispatch, since I can't tell that from what I have. Then I'll write the concise REPORT.md.
+
+
+
+[L33 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/research/firmware/space-audit/REPORT.md]
+# Mighty Space V3.0.4 — mighty-nam port space/hook audit
+
+Inputs: Space stock payload `29f0fa18…`, PP V3.0.5 payload `e971240a…`, failing payload
+`firmware/spcnam01-payload-v2.bin` (`ad67adb6…`). Note `/tmp/space-build/spcnam01-payload.bin`
+is a *different* build (`779bc4b9…`). Static analysis only (capstone 5.0.7); no device I/O.
+Helper: `fn_match.py` (PP→Space function matcher by mnemonic sequence / literal pools).
+
+Labels: **VERIFIED** = reproduced from bytes in this audit; **LIKELY** = strong indirect evidence;
+**UNKNOWN** = needs emulation or hardware.
+
+## 0. Root causes (ranked)
+
+1. **VERIFIED — two (three) boot-path hooks jump to garbage.** `space_image_builder.jump()` emits
+   `ldr.w pc,[pc,#0]` + literal with no alignment pad. Upstream `image.py` inserts `00bf` (NOP) when
+   `at%4==2`. Thumb literal address = `Align(PC+4,4)`, so at a halfword-aligned site the CPU loads the
+   word that overlaps the LDR's own second halfword:
+
+   | site | role | word actually loaded | intended |
+   |---|---|---|---|
+   | 0x5672 | `mpp_stock_amp_init` (called from 0x5b30) | `0xf9a5f000` | `0x0001f9a5` |
+   | 0x568a | `mpp_bank_service` (called from 0x5cc8) | `0x3099f000` | `0x20313099` |
+   | 0x1502e | version patch (`38b5`+jump; present in v2) | `0xf04df000` | `0x2030f04d` |
+
+   Bit0 = 0 in all of them, so the jump faults with INVSTATE → HardFault (or goes to unmapped
+   memory). 0x5460, 0x73d0, 0x11444 and 0xda00 are word-aligned and decode correctly. A fault at the
+   amp-init/background-service stage matches all the symptoms: red LED, no audio, frozen channels, and
+   the app getting no replies. The 0x1502c variant also leaves `push {r3,r4,r5,lr}` unbalanced
+   (upstream jumps at the function entry, with no push).
+2. **VERIFIED — `.retired_audio`/`.ARM.exidx` overwrite a live amp model.** The region 0x1e8fc–0x1ea84
+   is the **init callback of amp model 25** (descriptor 0x1dd9c=0x1e8fd, process 0x1dd98=0x1ea85).
+   Model 25 is *not* retired on PP. The PP region 0x1c0e8–0x1c270 is the **model 16** init. Models 16
+   and 25 have byte-identical code (both 0x188 long, both with data size 0x351bc), so a pattern match
+   would pick the wrong twin. In Space the model 16 init is at **0x1efe8–0x1f170**. The generated
+   Space `audit_reclaimed_code.py` labels `16:(0x1ea85,0x1e8fd)`, which is actually model 25. v2
+   changed 252 bytes there.
+3. **VERIFIED — the composed relocation map has wrong USB-audio addresses that end up in banktext.**
+   PP `probe_audio` 0xe19c calls 0xde24/0xdeb8 at e1b6/e1be. The Space equivalent 0x11444 calls
+   **0x11138/0x111c0** at 0x1145e/0x11466. Their mnemonic match is 16/16, and their literals
+   reproduce the PP structure (record and play buffers 0x100 apart). The v2 payload instead contains
+   these literals at 0x367144…0x36727c:
+   - 0x10ec9 (rec gain) → should be **0x11139**
+   - 0x168a1 (play gain) → **0x111c1**
+   - 0x200006e8 (rec buf) → **0x20019658**
+   - 0x20010d14 (play buf) → **0x20019758**
+   - 0x20015a30/0x20015b30 → **0x20019678/0x20019778**
+
+   `usb_audio.cpp` zeroes 16 floats at the wrong RAM addresses and calls random code. This corrupts
+   memory or faults whenever the USB-audio path runs. **LIKELY** another wrong entry:
+   0x15639 → 0xd851 (`link_firmware.cpp:41`). The PP target 0x11448 is the `bl` from probe_audio
+   0xe1b2, whose Space equivalent is `bl 0x158ac` at 0x1145a (sim 10/40 vs 2/40 for 0xd850). It
+   should be **0x158ad**. The literal was not found in v2, so this path may be compiled out.
+
+## A. What upstream checks (PP) — VERIFIED from source
+
+- `audit_reclaimed_code.py` (generated for V3 via `prepare.py` text substitution) checks the following:
+  - Region 0x1c0e8–0x1d830 = 7 retired AMP models {16,12,18,9,22,13,10} (callbacks fields 6/7 of
+    the 32-byte descriptors at 0x1ab60).
+  - It recursively decodes each callback root up to the next root and requires that there are no
+    indirect calls or jumps, no escapes, and no calls into the span.
+  - A linear sweep requires that every incoming branch into the span comes from the literal pool of
+    the preceding function (root 0x1befc = model 17 process).
+  - There must be no PC-relative literal reads into the span.
+  - In the **whole file**, every odd aligned word in the span must be exactly one of the 14
+    descriptor callbacks (`len==14`).
+- The retirement dependency is spelled out in the code: amp process and amp init (0x55b4, 0x581a) are
+  redirected and bank service 0x5868 is replaced. The descriptor words stay stock, but their
+  consumers become unreachable. So the descriptor entries are *not* neutralised; the hooks do that
+  job.
+- `image.py` also checks the following:
+  - Flash 0x30384000–0x303ac000 is owned only by descriptor 12 (base 0x30380000, size 0x2c428).
+  - The only aligned word in that range is 0x2312c, which is compressed initializer data. This is
+    proven by unicorn-emulating the C runtime (0x22641) and hashing the resulting DTCM.
+  - Section bounds, the jump NOP padding, BL range, the 0x21243 dispatch layout and the 0x229b0 IRQ
+    value.
+  - That no change falls outside the allowlist.
+
+## B. Space regions and the 23 refs
+
+- **VERIFIED:** Space 0x1f35c–0x20730 = models 12 (0x1f35c), 18 (0x1f6cc), 9 (0x1fa2c), 22 (0x1fd78),
+  13 (0x200b8), 10 (0x203f4). The next function is model 14 init at 0x20730. These are the *same model
+  IDs* as PP's 0x1c45c–0x1d830, and the PP→Space delta is a constant +0x2f00. The nam_engine region
+  is correct.
+- **VERIFIED:** 12 of the 23 refs are the descriptor callbacks for models 9, 10, 12, 13, 18 and 22
+  (0x1db98/9c, 0x1dbb8/bc, 0x1dbf8/fc, 0x1dc18/1c, 0x1dcb8/bc, 0x1dd38/3c), matching PP's 12.
+- **LIKELY:** the other 11 are not pointers. None of them is the target of a PC-relative load
+  (0x1ad14 and 0x28f7c are only "loaded" by data mis-decoded as code). They break down as follows:
+  - Six (0x10720, 0x13290, 0x1806c, 0x18088, 0x18e4c, 0x18ec8) are the second halfword of a `bl`
+    followed by `movs r1,r0` (`0x0001`).
+  - 0xe294, 0xeee8
+
+[L34 ASSISTANT FINAL_SUMMARY]
+Found three verified defects in the Space build. Two boot-path hooks (amp init 0x5672 and bank service 0x568a) jump to garbage because the builder doesn't add the NOP padding upstream uses at halfword-aligned addresses. The small code region overwrites live amp model 25 instead of retired model 16. The USB-audio addresses are mapped wrong. The report is in space-audit/REPORT.md.
+
+[L35 ASSISTANT]
+The failing image has a clear, verified cause: two hooks on the boot path jump to garbage addresses, which crashes the amp at amp-init. That alone explains the red LED, no audio, no channel switching and the app not recognising it. I found two more verified bugs that would break it next, and wrote everything up in `mighty-tone/research/firmware/space-audit/REPORT.md` (plus a helper, `fn_match.py`). Nothing was flashed and no existing files were changed.
+
+**Root causes (each checked against the bytes in `spcnam01-payload-v2.bin`):**
+
+1. **Broken jumps at halfword-aligned hooks (high confidence, VERIFIED).** The builder's `jump()` writes `ldr.w pc,[pc,#0]` plus the target address with no padding. Upstream `image.py` inserts a NOP (`00bf`) when the address is only halfword-aligned. Without it, the CPU reads the wrong word as the jump target:
+   - 0x5672 (amp init, called from 0x5b30) jumps to `0xf9a5f000`.
+   - 0x568a (bank service, called from 0x5cc8) jumps to `0x3099f000`.
+   - 0x1502e (version patch, present in v2) jumps to `0xf04df000`. It also leaves an extra `push` on the stack.
+   
+   All three targets have bit 0 clear, so the CPU faults straight away. The other hooks (0x5460, 0x73d0, 0x11444, 0xda00) are word-aligned and decode correctly.
+
+2. **The small code region overwrites a live amp model (VERIFIED).** 0x1e8fc–0x1ea84 is the init function of **model 25**, which is not retired on Plug Pro. Plug Pro reclaims **model 16** there. Models 16 and 25 have byte-identical code of the same length, so the port matched the wrong one. On Space, model 16's init is at **0x1efe8–0x1f170** (same 0x188 bytes).
+
+3. **Wrong USB-audio addresses in the relocation map (VERIFIED).** I matched the calls inside the audio function on both firmwares. v2 contains these wrong values:
+
+   | Item | v2 has | Correct |
+   |---|---|---|
+   | Record gain function | 0x10ec9 | 0x11139 |
+   | Playback gain function | 0x168a1 | 0x111c1 |
+   | Record buffer | 0x200006e8 | 0x20019658 |
+   | Playback buffer | 0x20010d14 | 0x20019758 |
+
+   The same mapping error gives 0x20015a30/0x20015b30 → 0x20019678/0x20019778. One more entry is LIKELY wrong too: 0x15639 → 0xd851 should be 0x158ad.
+
+**Answers to the questions:**
+- **A:** Upstream reclaims seven retired amp models (16, 12, 18, 9, 22, 13, 10). Their descriptor entries are not neutralised; the amp process/init hooks make them unreachable. That only holds if those hooks work.
+- **B:** The large region 0x1f35c–0x20730 holds the same six retired models as on Plug Pro, so it is correct. Of the 23 references, 12 are descriptor callbacks; the other 11 are LIKELY instruction bytes or constants, not pointers. Upstream's whole-file reference check can't pass on Space: 6,961 coincidental hits sit in flash data tables (0x1646a8 onwards).
+- **D:** The other hook sites match Plug Pro instruction for instruction. The flash bank clears only destroy model 12's data, as on Plug Pro (VERIFIED; that data is byte-identical). The RAM regions are LIKELY fine.
+- **E:** capstone 5.0.7 and pyelftools import; unicorn is not installed but `pip install unicorn` should work. A boot/init emulation that catches all of the above is about a day's work. Running the full audio callback needs codec/DMA stubs and more.
+
+**Corrected injection plan:**
+- Add the NOP padding in `jump()` for halfword-aligned addresses (10-byte patch; it fits at both 0x5672 and 0x568a).
+- If the version hook comes back, patch at 0x1502c with no `push` prefix, as upstream does.
+- Keep the large region 0x1f35c–0x20730.
+- Move the small code sections to 0x1efe8–0x1f170, or the whole model 16 span 0x1efe8–0x1f35c. Leave model 25 alone.
+- Leave the 14 descriptor entries as stock.
+- Fix the relocations above, plus the AUDIO_BODY origin (should be 0x1efe8) and the audit roots (should be 0x1f170 and 0x1edfc).
+- Rebuild a Space version of the reclaimed-code audit using the constants in the report, and restore the checks the builder skipped.
+
+**Still unknown (needs emulation or a hardware test):**
+1. Whether any other stock path still calls the retired models' callbacks, for example preset recall or the app's model list.
+2. What Space's startup code zeroes or copies; I didn't emulate it, so a collision with the RAM regions isn't ruled out.
+3. 37 relocation entries look wrong on a byte comparison and are still unchecked. The ones that matter for the firmware are the RAM addresses used in `usb_audio.cpp` and `active_chain.cpp`.
+4. Space-specific hardware behaviour that would only show up on the device.
+
+v2 does not match the current `/tmp/space-build` payload; it has the version and command-dispatch patches enabled, which the builder source now comments out.
+
+The background search I had running was an old one I'd already stopped, so there's nothing to chase up there. I'll wrap up with the final summary now.
+
+

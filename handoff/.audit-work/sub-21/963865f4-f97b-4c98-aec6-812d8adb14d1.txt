@@ -1,0 +1,246 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: 963865f4-f97b-4c98-aec6-812d8adb14d1.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/963865f4-f97b-4c98-aec6-812d8adb14d1.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 24, 2026, 9:36 AM (UTC+5:30)</timestamp>
+<user_query>
+You are fixing critical BLE protocol bugs in the Space Tones Flutter app. Wrong SysEx framing means every effect assignment command is silently ignored by the amp. Wrong save command means saves vanish on power cycle.
+
+Mandatory reading BEFORE touching any code:
+1. mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md - authoritative BLE/SysEx protocol spec (wins over all)
+2. mighty-tone/docs/FIRMWARE-HANDOFF-V3.md - session context and framing examples
+3. ~/.research/mighty-nam/app/lib/nam/nam_tone_client.dart - reference implementation to port the correct framing FROM
+
+Then fix: mighty-tone/app/lib/core/protocol/nam_protocol.dart
+
+Required fixes:
+
+B2 - N-family framing: The correct SysEx frame structure is documented in SPACE-PLATFORM-REFERENCE.md (look for N-family commands section). The current code is missing the required direction/length header bytes, has no pack7 encoding of the payload, no nonce, and no CRC. Port the correct framing from the reference implementation at ~/.research/mighty-nam/app/lib/nam/nam_tone_client.dart.
+
+B2 - NAM mix default: Any code that initialises or resets a NAM preset mix value must use 100 (full wet), not 50. At 50 the signal is half dry DI which makes NAM sound thin.
+
+B2 - Remove NO looper: Remove any reference to a looper OFF or NO looper SysEx command - it does not exist in the firmware.
+
+B6 - Save path: Replace the EEPROM-only save command (the 0x75 0x30 slot pattern) with the correct NS op2 save. The correct save command is documented in SPACE-PLATFORM-REFERENCE.md under the N-family save command (NS op2). EEPROM saves vanish on power cycle because the firmware reads presets from flash, not EEPROM.
+
+Do not touch firmware files. Do not introduce CC 29, CC 30, CC 83, or SysEx F0 43 58 40 anywhere.
+
+Return: summary of each change made and confirm the N-family framing now matches the reference implementation.
+</user_query>
+
+[L2 ASSISTANT]
+I'll read the protocol spec, handoff doc, reference implementation, and the current `nam_protocol.dart` first.
+
+I'm starting by going through the required docs and files before I do anything else.
+
+[L3 ASSISTANT]
+The reference isn't at `~/.research`; CLAUDE.md points to `~/Guitar/.research/`. Checking there and reading the spec's N-family section.
+
+I'm checking whether the reference lives under ~/Guitar/.research/, as CLAUDE.md suggests. The file looks partly fixed already, so I want to see its current state.
+
+[L5 ASSISTANT]
+I'm checking that the NG format doesn't use pack7: it's raw 7-bit with the nonce and model CRC as five 7-bit fields. NS is different, packing the NP01 request with CRC32, so I'm going to look up the reference code for NS, NF, and the other message types in the research app.
+
+The reference NG frame is raw 7-bit rather than pack7, unlike NS, which uses pack7 with CRC32. Next I'm reading the reference implementations for NS, NF, the tuner and model transport.
+
+[L7 ASSISTANT]
+The NS client hands an unpacked `NP01` struct to `exchange`; the SysEx wrapping (pack7 + `4E 53 01` header) must be in the transport. Locating it.
+
+I'm noting that PresetClient's exchange takes raw unpacked bytes and the transport adds the wrapping, so I need to locate that wrapping code in nam_app.dart, plug_model_transport.dart, or the nam_link package. The Grep tool came back empty, possibly because .research is git-ignored, so I'll fall back to a shell grep.
+
+[L11 ASSISTANT]
+The preset (NS) SysEx wrapping lives in the native macOS plugin. Reading how it frames `preset` and `exchange`.
+
+[L13 ASSISTANT]
+I've got the full picture now. Next I want to check the spec sections that cover NL, NR, and the never-do list, plus the framing examples in the handoff doc. I also need to confirm whether the NC/NW builders exist in the V5 source, and check the firmware link source for the C and W letters so I don't break what's already in the current file.
+
+I'm going to check whether the firmware source uses the C and W letters in a way that matches how the current file frames them, so I don't break anything that already works.
+
+I've got the full reference framing now. Next I'll check the handoff doc for examples, the spec's NL upload sections, and whether the existing NC/NW builders match the V5 firmware source.
+
+[L14 ASSISTANT]
+Now checking our V5 firmware source for how the `NC`/`NW` (Plan A) handlers parse frames, since those builders also live in this file.
+
+I'm going to check the firmware source for how 'C' and 'W' are handled, to see whether they involve the `01` subcommand. The plan is that the firmware source takes precedence, so I'll go look at the v5 source.
+
+[L16 ASSISTANT]
+I've found that the NP request needs exactly nine bytes before the F7 terminator, so wrapping the page number in pack7 makes it ten and gets it rejected. The page has to go in as a raw byte. NA and NB also take a raw byte, while NC and NW stay with pack7, which matches the firmware source, so I'll leave those builders alone.
+
+Next I'm checking the remaining NS, NG, NF, NV, NU, NR and NL builders against the firmware framing, since several of them seem to use pack7 where the raw-byte layout is required. I also want to see what the NS save handler in preset_runtime.cpp actually validates, and whether the 0x75 0x30 EEPROM-only save lives in midi_protocol.dart rather than here.
+
+The firmware confirms that NP/NA/NB need a raw single byte (n == 9), so the current buildNpRequest would make the V5 probe get dropped, while the NC/NW builders already match and stay. Next I'll check the NS handler validation and find the app callers of the APIs I'm changing.
+
+[L17 ASSISTANT]
+Callers: `amp_state.dart` uses `buildNsNc`/`buildNsNw` (unchanged), `patches_state.dart` uses `buildNsSave(slot)`, and `midi_protocol.dart` still has the `0x75 30` save. Let me look at those.
+
+I'm checking which callers depend on the save helpers: amp_state still uses buildNsNc and buildNsNw, which stay, and patches_state calls buildNsSave with a slot index. The midi_protocol savePreset sends 0x75 0x30, and that's the spot the user flagged for replacement with an EEPROM-only save. I'll look at that savePreset, the patches_state section around lines 140–170, and amp_state's savePreset near line 421.
+
+[L18 ASSISTANT]
+I'm working out the new buildNsSave signature, which needs the slot, model CRC, live preset bytes, buffer, name, and a few optional fields. The patches_state caller only passes a slot index, so changing the signature will break it, and I need to keep that caller compiling even though I was asked to touch only nam_protocol.dart.
+
+I'm weighing whether to change saveToAmp's signature, which would ripple into the UI callers, or to make it throw instead. Before deciding, I'll check who calls saveToAmp. Separately, MidiProtocol.savePreset, the 0x75 0x30 EEPROM-only command, is the thing the user asked me to replace, and my grep found no callers besides NamProtocol.savePreset, so removing it looks safe. I'm also considering whether to keep the SysCtrl.save constant and drop only the builder.
+
+A correct NS op2 frame needs more than a slot number: the firmware also wants the CRC32 of the active model, the live preset's CRC32, the global buffer and a nonce plus trailing CRC. So `buildNsSave(slot)` and `patches_state.saveToAmp` must change signature, and I'm checking their callers and the `0x75` constants now.
+
+[L19 ASSISTANT]
+`saveToAmp` has no callers, so I can change its signature safely. Quick check of the NR paging layout in firmware before writing, so the page parser encodes gen/size correctly.
+
+Saveto Amp has no callers, so I'm free to change its signature to take the NsSaveRequest inputs. Next I'm drafting the new nam_protocol.dart: keeping the header, the crc and 7-bit packing helpers, the tone params, the transfer packet and client, the simulated transport, and the NS builders, while dropping NamCmd.
+
+I'm going to drop the looper pieces, the wrong `_namSysEx` builders, queryPage, savePresetV5, the old pack7 NgWrite, the old NsSave, and the NamProtocol save/recall methods that use the wrong framing. I'm also weighing whether NamProtocol should stay at all, since it depends on MidiProtocol and its `_namSysEx` is wrong, so I'm leaning toward rewriting it as a stateful builder with a nonce counter.
+
+I'm settling on renaming the tone fields so they match what they actually do: `level` becomes `mix`, and `masterVolume` becomes `output`, since that value is the NAM output rather than master volume. I also want the builder to reject out-of-range values instead of letting the device silently revert them, and I'm starting on the framing builders for the raw SysEx messages.
+
+Still writing the framing builders for the NG, NV, NF, NU, NR, and NS messages. Each one has its own fixed byte layout, and I'm checking the slot and value limits for each.
+
+Still working out the reply parsing, since the old unpack7 offset is wrong for NS messages with their extra prefix byte. I'm planning a parseNpReply that reads the page, error, and five value bytes from the fixed-length reply.
+
+Next I'm deciding how to parse the replies: a parseNpReply, a parseNsReply that checks the CRC and returns the 276 raw bytes, a G-control reply decoder, and an NL reply decoder that unpacks before TransferPacket.decode. The old parseSysEx is wrong, so it's getting replaced.
+
+I'm checking the unpack7 logic for correctness, and I'm planning the NL wrapper so it unpacks the 55 packed bytes back to 48 before decoding the transfer packet. Next I'm working out the NS save body, which takes the model CRC, the CRC32 of the live preset, and the flags for listen-at-boot.
+
+I'm laying out the NS save body: the model CRC, the preset CRC32, and the flags and buffer words, with a 32-byte SHA and a 64-byte UTF-8 name that has to be NUL-terminated and stay under 63 bytes. Next I'm working out the outer envelope, with a little-endian magic, version, op, slot, nonce, and length before the body and a trailing CRC32. Packing the 132-byte payload with 7-bit encoding should come to about 151 bytes before the frame bytes are added.
+
+Now I'm checking the frame sizes: the NS payload comes to 161 bytes on the wire, and the 1/3 ops are about 33. Next I'm setting the NamProtocol class up with its own 14-bit and 32-bit nonce counters, so it no longer needs a const constructor.
+
+I'm deciding where the NamProtocol class's constructor and its MidiProtocol import fit in, and I'm keeping the BLE service reference as it is. I'll keep the top-level builders for the NC and NW messages, and I'm weighing whether buildNsSave should become a NamProtocol method that takes an explicit nonce so it can be tested.
+
+I'm working out the NamProtocol class's nonce handling: a 14-bit counter for the G, V, F, and U messages and a 32-bit one for NS, with each method exposing the nonce it used so replies can be matched up. I'm leaning toward making the nonce an explicit optional parameter so the save builder can be tested deterministically.
+
+I'm settling on pure top-level builders that take an explicit nonce, like buildNgRead(slot, nonce), with a separate NonceSource class handling the counters. That keeps them testable and matches the existing style of buildNsNc and buildNsNw. For patches_state, I'm sketching a saveToAmp method that takes the model CRC, the live preset, the buffer size, and the name.
+
+Next I'm writing the reply decoders, using a shared helper for the control replies so I don't repeat the validation logic for each one.
+
+I'm checking the FX config limits against the reference validation, and I'm planning to reuse the NamFxWire config logic.
+
+I need to confirm how the NR page encodes its size and generation fields, so I'm going to check the reply transport code to verify the 7-bit split.
+
+[L20 ASSISTANT]
+Paging layout confirmed (gen and size are 14-bit, low 7 bits first). Writing the new `nam_protocol.dart` now.
+
+Checking the cache size against the NS reply length: the reply is 326 bytes, which won't fit the 128-byte cache. That could explain the broken BLE NS replies, though I haven't verified it, so I'll treat it as a lead to confirm later rather than a conclusion.
+
+[L21 ASSISTANT]
+I'm going to rewrite the top section of the file, the part before the MPL1 block at lines 475–882. Rather than make a large string replacement, I'll write the whole file out, keeping the MPL1 section exactly as it is.
+
+I'm writing out the whole file in one go, since a single Write is simpler than many StrReplace steps.
+
+Still writing out the encoding helpers in the new file...
+
+Still writing out the encoding helpers in the new file...
+
+Still writing out the protocol constants and header definition...
+
+Still writing out the nonce handling for the request frames...
+
+Still writing out the NAM nonce class and validation helpers...
+
+Still writing out the NAM tone fields and their validation...
+
+Still writing the NAM build functions, covering the request frames for buffer, preset, and tone.
+
+Still writing out the NAM protocol class wrapper...
+
+Still checking how the NamProtocol class reference in the BLE service comment should be updated.
+
+Still working through the reply decoders: the NP reply parser, then the shared G/V/F control-reply check.
+
+Still writing the NS reply decoder, with its header and fields.
+
+Still writing the NS reply decoder, checking the header layout and the wire length.
+
+Still writing the NL frame and decoder helpers, packing the MPL1 packet and unpacking the reply.
+
+Still writing the NR page decoder and its fetch request builder.
+
+Still checking the length of each frame in the NS and NR builders against the header size.
+
+I'm leaving out the looper command entirely, so no `NO` reference or doc mention remains and a search for "looper" comes up empty.
+
+I'm checking the remaining cleanup: dropping the `0x75 30` save builder and its `SysCtrl.save` constant, and updating `saveToAmp` in the patches state to use the new NS save and the slot limit of 7.
+
+Now I'm writing the save body: the name has to be 63 bytes or fewer in UTF-8, non-empty, and free of control characters, and the hash is 32 bytes, falling back to zeros when absent.
+
+Still writing the NamToneParams class with its maxima list...
+
+Still writing out the NamToneParams class and its maxima list...
+
+Still writing the NamToneParams class and its validation, with the six tone fields and their maxima.
+
+[L22 ASSISTANT]
+I'm weighing whether to keep a small `NamProtocol` class for the nonce logic, but a simpler route is to update the `ble_midi_service` comment to also reference `nam_protocol.dart`. That edit sits slightly outside the current scope, but it's a trivial doc fix, so it's fine to make. I'll drop the idea of renaming the nonce class and just update the comment, then write the file.
+
+I'm writing the new protocol file now, keeping the CRC32, pack7/unpack7, the MPL1 transfer client, the simulated transport, and the Plan A NC/NW builders unchanged while replacing the N-family above them.
+
+[L22 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/nam_protocol.dart]
+/// NAM-specific SysEx protocol and model transfer for NUX Mighty Space.
+///
+/// Pure Dart — no BLE or Flutter imports. Covers:
+/// - V5 "N" family SysEx framing (SPACE-PLATFORM-REFERENCE.md §1.6.4–§1.6.10):
+///   NP, NA, NB, NG, NV, NF, NU, NR, NS, NL, plus Plan A NC / NW
+/// - NAM tone parameter e
+
+[L23 ASSISTANT]
+Now updating the callers: `patches_state.saveToAmp` to supply what NS op2 actually needs, and removing the `0x75 30` save builder from `midi_protocol.dart`.
+
+I'm checking the transport class ordering, which is fine in Dart, and confirming the decoded frame length matches F0, size, and F7 framing. I'm also verifying the slice bounds for write requests in the control reply decoder.
+
+I'm checking the slice ranges for the write requests in the control decoder, which look right for the G, V, and F cases. I'm also confirming the NP check on the first 14 bytes, which passes. Next I'll update the patches state save, remove the savePreset call from the MIDI protocol, and fix the BLE service comment.
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/patches_state.dart]
+OLD:   /// Save the currently active amp preset to [slotIndex] using the NS op2
+  /// SysEx command (correct for V5 / SPCNAM01 r9 firmware).
+  ///
+  /// **Never use `0x75 30 slot`** on V5 — use this method instead.
+  Future<void> saveToAmp(int slotIndex) async {
+    if (slotIndex < 0 || slotIndex > 
+
+[L24 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/patches_state.dart]
+OLD:   final Ref _ref;
+
+  PatchesNotifier(
+NEW:   final Ref _ref;
+  final _nonces = NamNonce();
+
+  PatchesNotifier(
+
+[L24 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/midi_protocol.dart]
+OLD:   /// Save the current preset to slot [index].
+  Uint8List savePreset(int index) {
+    return sysEx(
+      SysExPrivacy.private_,
+      SysExMsg.specCmd,
+      SysExDir.set_,
+      [SysCtrl.save, index],
+    );
+  }
+
+NEW: 
+
+[L24 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/midi_protocol.dart]
+OLD: abstract final class SysCtrl {
+  static const save = 48;
+  static const resetAll
+NEW: abstract final class SysCtrl {
+  static const resetAll
+
+[L24 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/ble_midi_service.dart]
+OLD: /// All NUX / MIDI / SysEx encoding lives in [MidiProtocol] and
+/// [NamProtocol], not here.
+NEW: /// All NUX / MIDI / SysEx encoding lives in [MidiProtocol] and
+/// `nam_protocol.dart`, not here.
+
+[L25 ASSISTANT]
+The replace reported "not found," yet line 75 already shows `final _nonces = NamNonce();`, so the edit may have landed earlier or run concurrently. I need to check the file for a duplicate declaration.
+
+[L26 ASSISTANT]
+The looper CCs are standard MIDI controller messages rather than the SysEx path, so they're out of scope and I'll leave them alone. The remaining `0x75` special command covers battery and reset-all, which is fine. Next I want to verify things, starting with whether Dart or Flutter is installed on this machine, since I can't actually run Dart here.
+
+No SysEx looper, save, or mix-50 leftovers remain; the other "Looper" matches are just the stock CC map and drums UI. I'm checking whether a Dart SDK is available to verify the frames.
+
+[L28 ASSISTANT]
+A Flutter SDK is installed under Homebrew (not on PATH). Trying its bundled Dart directly to avoid the sandboxed update script.
+
+I'm checking where the Dart SDK lives, under /opt/homebrew/share/flutter, and I'll try running the cached dart-sdk binary in its bin/cache folder directly.
+
+[L29 TURN_ENDED error: Connection stalled repeatedly]

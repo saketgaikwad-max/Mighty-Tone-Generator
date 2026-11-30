@@ -1,0 +1,423 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 68cdfc70-34c2-4297-8263-9c5c45459b0f.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/68cdfc70-34c2-4297-8263-9c5c45459b0f.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 20, 2026, 9:32 AM (UTC+5:30)</timestamp>
+<user_query>
+Update two stale files so future agents have accurate context. Do NOT modify any .dart files, firmware, or other docs.
+
+## Read first (understand current truth)
+- `/Users/saket.gaikwad/Guitar/mighty-tone/docs/EXECUTION-PLAN.md` — the authoritative current state audit
+- `/Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — firmware-verified protocol
+- `/Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md` — current (stale) version
+- `/Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md` — current (stale) version
+- `/Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/preset.dart` — to understand what's wrong
+- `/Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/nam_protocol.dart` — to understand what's wrong
+
+## Task 1: Rewrite `app/CLAUDE.md`
+
+This file is read by every agent working on the Flutter app. It must accurately describe:
+1. **What the app is**: Space Tones — Flutter app for NUX Mighty Space with SPCNAM01 firmware (r9)
+2. **Firmware facts** (from SPACE-PLATFORM-REFERENCE.md):
+ - Preset record is 128 bytes (NOT 125)
+ - NAM marker lives at bytes 0x7D–0x7F (NOT 33–35)
+ - NAM validity: p[0x7D]=78, p[0x7E]∈{1,2}
+ - Preset master volume at byte 84 (NOT byte 100)
+ - CC 29/30 must NEVER be sent (they would corrupt in older firmware; r9 is safe but keep the rule)
+ - Full CC map and SysEx table in SPACE-PLATFORM-REFERENCE.md
+3. **Current app state** (from EXECUTION-PLAN.md):
+ - What files are real/working vs stubs
+ - Known blockers (preset.dart wrong layout, nam_protocol.dart wrong framing, BLE stub)
+ - What can be reused as-is (widgets, theme, router, TONE3000 client)
+4. **Key reference files** agents should read before making changes
+5. **What NOT to do**: don't use the 125-byte layout, don't send CC 29/30, don't use Mightier/PP addresses
+
+## Task 2: Rewrite `app/STATUS.md`
+
+This is a living status document. Update it to reflect:
+- Firmware: r9 is built and verified, ready to flash, SHA-256 `be54352c…db860`
+- App build status: UI scaffolded (all 5 screens + 11 widgets), protocol layer needs rewrite
+- Flutter SDK: not yet installed on this machine (blocker for first compile)
+- V1 estimate: 25–32 agent-hours from EXECUTION-PLAN.md
+- Last updated: 2026-11-20
+
+Keep both files concise. CLAUDE.md should be a compact reference (not a novel). STATUS.md should be a quick snapshot.
+</user_query>
+
+[L2 ASSISTANT]
+Let me read all the referenced files first to understand the current state before rewriting.
+
+[L3 ASSISTANT]
+Now let me read the two Dart files referenced to understand what's wrong with them:
+
+Now I have all the context I need. Let me also quickly read the two dart files mentioned in the task to understand what's wrong with them.
+
+[L4 ASSISTANT]
+Now I have all the information I need to rewrite both files accurately. Let me synthesize the key facts:
+
+**From EXECUTION-PLAN.md:**
+1. `preset.dart` is WRONG (BLOCKER):
+   - Uses 125 bytes instead of 128
+   - `_masterVolumeOffset = 100` is the first name byte; MASTER is p[84] (CC 73)
+   - `toBytes()` builds a zeroed buffer instead of preserving the bytes it read
+   - Always writes the marker at p[33..34] = 78/2: wrong for r9 (marker now p[125..127])
+   - NAM tone values are clamped to 127, not 96/24/100
+
+Also wrong is `nam_protocol.dart`: the builders use the wrong SysEx header format entirely, missing pack7 encoding, CRC, nonce, and slot paging, and it invents a nonexistent "NO" looper command, plus the level parameter defaults to the wrong neutral value.
+
+I also need to reconcile where the NAM marker actually lives in the 128-byte record — it started at p[33]/p[34] in r6 but the r9 revision in the execution plan relocates it to p[125..127], with p[127] carrying record level info for mode 2.
+
+Now cross-checking: in r9, p[33..34] become plain AMP parameters, so CC29/30 no longer touch the marker, but whole-record writes zeroing p[125..127] still wipe out NAM controls — and the platform reference document still hasn't been updated to reflect this, describing r6 byte positions. So the authoritative marker location is 0x7D-0x7F (125-127), with p[125]=78, p[126] as version 1 or 2, and I also need to correct the master volume location to byte 84, not 100.
+
+p[0x7E] encodes a mode flag (1 or 2) and p[0x7F] gives the record level when mode 2 is active, while p[33..34] remain plain AMP P7/P8 values—CC 29/30 is now harmless in r9 but I'll still keep the rule documented. The master volume preset lives at byte 84.
+
+Now I'm turning to what the CLAUDE.md reference file needs to cover for accuracy.
+
+For STATUS.md, I want a quick snapshot: firmware r9 built and verified, UI scaffolded but protocol layer needing a rewrite, Flutter SDK not yet installed, V1 estimated at 25-32 agent-hours, last updated 2026-11-20.
+
+I'll write CLAUDE.md first, covering what Space Tones is (a Flutter app for the NUX Mighty Space with SPCNAM01 r9 firmware), the key r9 preset facts—128-byte records, the NAM marker at bytes 0x7D-0x7F, and master volume at byte 84 (CC 73)—plus the critical rule that CC 29/30 must never...
+
+Never be sent, with the full CC map and SysEx tables living in SPACE-PLATFORM-REFERENCE.md. For current app state, I need to note what's actually working (widgets, screens, theme, router, tone3000 client, the unwired BLE adapter, CRC/transfer utilities) versus the major blockers: preset.dart has the wrong byte layout and marker position for r9, nam_protocol.dart has incorrect framing with no pack7/CRC/nonce/paging support, BLE was never instantiated, and the domain model lacks the stock effect catalog and has the wrong EQ type — plus the app has never actually compiled since there's no Flutter SDK or platform folders set up yet.
+
+Now I'm drafting STATUS.md as a quick snapshot: firmware r9 is done and verified with its sha256 hash, the app UI is scaffolded but never compiled and the protocol needs a rewrite, Flutter SDK isn't installed, and I'm estimating V1 at 25-32 agent-hours. I want CLAUDE.md to strip out all the stale upstream content (NAMLNK30, V1.1 stock amp blocks, DaisySP, V3 plugin system) that doesn't reflect r9 reality, and instead focus tightly on what r9 actually contains, the marker location, the blockers, a compact never-do list, and a references section. For STATUS.md I'll keep it simple: firmware section, app section with what's real versus broken, build status, and next steps pulled from the execution plan — time to write both files now, cross-referencing the execution plan and the space platform reference for accuracy.
+
+I'm compiling the "never do" list from §7 of the reference doc — things like never sending CC 29/30 on V5, keeping CC 23-28 within their valid ranges, always pushing the full cached preset after reconnect, proper SysEx usage, timing constraints around N commands, BLE throughput limits, and warnings against relying on the old preset.dart offsets or nam_protocol.dart framing since those don't match r9's actual implementation.
+
+The task clarifies the key discrepancy I was uncertain about: on firmware r9, the NAM marker actually lives at bytes 0x7D-0x7F (p[125..127]), not at 33-35 as the older platform reference describes. The marker validity check is p[0x7D]=78 with p[0x7E] being 1 or 2, and CC 29/30 should still never be sent even though r9 relocated the marker and made it technically safer — the rule stays as a precaution.
+
+The task instructs me to treat SPACE-PLATFORM-REFERENCE.md as the firmware-verified ground truth to read first, and Task 1 references "firmware facts" sourced from that same document, so I need to reconcile its r6 description with the r9 reality before writing CLAUDE.md.
+
+I'm sketching out the structure for both CLAUDE.md and STATUS.md — covering architecture, firmware facts, current code state, reference files, and rules for CLAUDE.md, and build/protocol status plus next blockers for STATUS.md — then starting to draft the CLAUDE.md header for the Space Tones Flutter app.
+
+Writing architecture table...
+
+The master volume lives at p[84] as CC 73, not p[100] which is actually the start of the 16-byte NUL-padded name field. CC 29/30 should never be sent since it corrupts older firmware, a rule that holds regardless of mode.
+
+I'm also noting the valid ranges for CC 23-28 (gain, bass, mid, treble, mix, out levels, sent via NG not CC), that saving on V5 requires NS op2 rather than the EEPROM-only write that V5 ignores, and that V5 detection via NP 00 returns the stock 'NLK1' identity string rather than a version number. The full reference tables live in the SPACE-PLATFORM-REFERENCE doc.
+
+Now I'm moving into the SysEx framing for N-family messages and the chain node ordering (WAH, CMP, EFX, AMP/NAM, EQ, NG, MOD, DLY, RVB, CAB, SR, FX-A, FX-B), then shifting to the current code audit — cataloging which Boss widgets and theme tokens are already finished and reusable.
+
+I'm also tracking what's working: the router setup, the TONE3000 client with PKCE and catalog/download logic, the CRC32/packet transfer code matching the protocol spec, the BLE adapter that scans and connects but is never actually instantiated, and local undo/redo plus auto-bypass logic. Then I'm flagging the critical blockers — the preset and chain files have the wrong byte offsets (length, master volume offset, and NAM marker offset all need correcting) and must be fixed before anything else proceeds.
+
+I also need to fix how `toBytes()` handles the buffer — it should preserve existing bytes rather than zeroing everything — and add range-checking for NAM tone values. I'm planning to replace it with a raw `PresetBytes` model that just holds the 128 bytes with proper getters/setters instead of synthesizing data.
+
+For the N-family builders in the protocol file, the framing is wrong entirely — it's missing the command id, pack7 encoding, nonce, and CRC, so I need to rebuild that format correctly, fix the default level value to 100 for full wet mix, and delete the looper feature that doesn't actually exist. The CRC32, TransferPacket, and simulated transport pieces are fine to keep. Finally, the BLE layer isn't actually wired up — the scan and connect functions just set state without doing anything real.
+
+Beyond the BLE service calls, there's no RX parser for BLE-MIDI, no SysEx reassembly or paging logic, and no TX write queue with pacing or MTU negotiation. The domain model also has issues: the effect slot ordering doesn't match firmware nodes, the stock effect catalog got deleted, and the EQ model is just a placeholder rather than reflecting the actual graphic or cut EQ types. On top of that, several state files are stubs that fake success — Hive storage is never opened, sendToAmp fakes a response, and downloaded library bytes get discarded instead of persisted.
+
+The screens themselves have hardcoded meters and non-functional controls, and critically the app has never actually compiled since there's no Flutter SDK or platform folders present, plus a known compile error around `loadedEffect`. Before touching protocol or models further, I need to consult the reference files — the platform reference doc for the authoritative protocol spec, the execution plan for the audit and blockers, and the reference implementations for correct N-family framing and the A2-Lite converter.
+
+I'm also cataloging the critical never-do rules from the protocol spec: avoiding specific CC numbers that corrupt NAM markers or get silently reverted, never pushing cached presets since the amp is the source of truth, never using certain SysEx commands that clear markers or write to EEPROM incorrectly, never doing program changes to empty slots, and never assuming live edits persist without the proper save operation.
+
+Now I'm noting design conventions for the UI — colors must come from BossColors with no hardcoded values, labels use uppercase with specific letter spacing, mono fonts for seven-segment displays, and specific hex values for LED on/off states.
+
+Since Flutter SDK isn't installed on this machine, I need to write correct Dart through static analysis alone and avoid running flutter/dart commands without first verifying installation. Now I'm starting to draft STATUS.md to track the firmware binary's build and verification status.
+
+This is a blocker), and the android/ios platform folders are missing since flutter create hasn't run. The app has never compiled, tests directory is empty, and the model layer's preset.dart/chain.dart byte layout is wrong — it's using 125 bytes with master at byte 100 and marker at p[33], when it actually needs to be 128 bytes with master at p[84] and marker at p[125..127].
+
+Checking the N-family protocol framing now, it's also wrong — incorrect command id prefix, missing pack7/nonce/CRC, and the "NO" looper command doesn't even exist. The BLE service builds a ReactiveBleAdapter correctly but never instantiates it, lacking any RX parser, SysEx reassembly, or write queue, while tone3000_client.dart is genuinely functional for PKCE/catalog/download (OAuth UI and keychain still pending), and crc32/TransferPacket/ModelTransferClient are solid and match the spec. On the UI side, the 11 Boss widgets are finished and reusable, the five screens are scaffolded with real layouts but mock data and no live BLE, and I'm now looking at the BossTheme.dark/BossColors definitions.
+
+Moving into routing and the remaining screen details — GoRouter and main.dart are solid, but the bank strip isn't tappable, meters show hardcoded values, and the Drums screen is mock-only (drum audio isn't processed on V5 r9, so that tab should be hidden on SPCNAM01), while the Tuner directory exists but is empty. I'm now sketching the V1 scope (BLE connection, 7 NAM presets, volume/EQ/effects controls, preset save/load, SPCNAM01 detection) and breaking it into phases with estimated agent-hours — SDK setup, a raw PresetBytes model with golden tests, stock catalog loading, BLE-MIDI codec work, the V5 N codec, and transport layer.
+
+I'm finishing the phase breakdown with device session detection, wiring AmpNotifier, UI adaptation, the presets screen, settings/tab-hiding, and hardware integration, totaling roughly 25-32 agent-hours with some phases parallelizable. Now I'm cataloging the key blockers: missing SDK/platform setup, wrong byte layout in preset/chain files, incorrect N-family framing in the protocol code, BLE not wired up, no effect catalog, and no tappable preset-switch UI — and I'm about to note an issue with the save path.
+
+There's a small discrepancy I'm checking between the firmware SHA-256 hash stated in the task versus what's documented in EXECUTION-PLAN — the task says `be54352c…db860` while the plan doc says `be54352c…dfb860`. I'll go with the hash as given in the task itself since that's what I'm meant to reflect.
+
+I also need to reconcile the firmware file path: EXECUTION-PLAN references `firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r9.bin`, but the git status only shows v1-v4 bins with no v5 file visible on disk. Since the task is about updating STATUS.md based on documented status rather than verifying actual files, I'll use the path as stated in EXECUTION-PLAN.
+
+For the sha256 hash, there's a slight discrepancy between what EXECUTION-PLAN section 1.8 lists and what the task instructions specify, so I'll go with the task's given value since that's the authoritative instruction to follow when finalizing both files.
+
+The EXECUTION-PLAN flags that the existing STATUS.md and CLAUDE.md contain false claims about the 125-byte binary serialization being complete, moduleLink implementation, totalStorageBytes being fixed, and BossTextStyles -- so I need to make sure my rewritten versions don't repeat any of these inaccuracies and instead reflect the actual current state.
+
+Actually it sends the wrong number of bytes sometimes, so that claim is also off.
+
+Now I'm finalizing both files. For STATUS.md I want to note the firmware r9 build is verified and ready to flash with its SHA-256 hash, plus the app's current state: all 5 screens and 11 widgets scaffolded, and the protocol layer status.
+
+I also need to flag that the Flutter SDK isn't installed yet on this machine, which blocks the first compile, include the V1 estimate of 25–32 agent-hours pulled from EXECUTION-PLAN.md, and timestamp it as last updated 2026-11-20. I'm deciding to keep STATUS.md concise per the task's instruction rather than pulling in the old file's detailed widget line counts, even though those are accurate and useful - the old STATUS.md is too verbose for what's wanted here. For CLAUDE.md, I'll aim for a compact reference that still captures the critical facts without turning into a novel.
+
+For CLAUDE.md specifically, I need to cover: what the app is (Space Tones, a Flutter app for NUX Mighty Space with SPCNAM01 firmware r9), the key firmware facts from SPACE-PLATFORM-REFERENCE.md (128-byte preset records not 125, the NAM marker at bytes 0x7D–0x7F not 33–35, NAM validity checks, master volume at byte 84 not byte 100, and the rule that CC 29/30 must never be sent), the current app state from EXECUTION-PLAN.md (which files are real versus stubs, known blockers like the wrong preset.dart layout and nam_protocol.dart framing, the BLE stub, and what's reusable like widgets/theme/router/TONE3000 client), the key reference files agents should read first, and explicit things NOT to do — no 125-byte layout, no CC 29/30, and no reliance on Mightier/PP.
+
+I should note the discrepancy between the two references on marker positions — SPACE-PLATFORM-REFERENCE (r6) puts the NAM marker at p[33..34] with the tail at p[125..127], while EXECUTION-PLAN (r9) shifts the marker to p[125..127] and treats p[33..34] as plain AMP P7/P8 values instead. The new CLAUDE.md needs to clearly flag this version delta so agents don't get confused about which byte positions are authoritative.
+
+I want to put the r9 marker facts front and center in CLAUDE.md, while explicitly noting that SPACE-PLATFORM-REFERENCE's §2.1 marker rows describe the older r6 layout and need updating, even though the rest of that document is still authoritative. That way future agents reading CLAUDE.md first get the correct current facts, and won't be misled when they later open SPACE-PLATFORM-REFERENCE.
+
+Now I'm planning the layout: CLAUDE.md organized around header, firmware facts table, current state table, reference files, never-do rules, and design/SDK notes, kept under 150 lines; STATUS.md organized around header/date, firmware section, build state, protocol/model status, UI status, blockers, and effort estimate, kept under 80 lines.
+
+[L5 ASSISTANT]
+Now I have everything. Let me write both files:
+
+[L5 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+# Space Tones — Flutter App (agent reference)
+
+**App:** Space Tones — Flutter BLE controller for NUX Mighty Space (NGA-30W) running **SPCNAM01 firmware r9**. Boss AE dark-only design language.
+
+---
+
+## Architecture
+
+| Layer | Library |
+|---|---|
+| State | `flutter_riverpod` — `StateNotifierProvider` |
+| Navigation | `go_router` — `ShellRoute` with 5 tabs |
+| BLE | `flutter_reactive_ble` (**not** `flutter_blue_plus` — commercial licence) |
+| Storage | Hive |
+| Theme | `BossTheme.dark` / `BossColors` in `lib/core/theme/boss_theme.dart` |
+
+---
+
+## Firmware facts (r9) — read SPACE-PLATFORM-REFERENCE.md §0–§2 before touching protocol
+
+> ⚠️ `SPACE-PLATFORM-REFERENCE.md` §2.1/§2.4 describes **r6** for bytes 33–35 and 125–127. r9 moved the NAM marker; the table below reflects r9 (see EXECUTION-PLAN.md §1.8 for the delta).
+
+| Fact | Correct (r9) | Do NOT use |
+|---|---|---|
+| Preset record size | **128 bytes** | ~~125~~ (Mightier's meaningful prefix; bytes 125–127 must round-trip) |
+| NAM marker location | **p[0x7D..0x7F]** = p[125..127] | ~~p[33..34]~~ — in r9 those are plain AMP P7/P8 (50/50) |
+| NAM validity | p[125]=78 `'N'`, p[126]∈{1,2}, p[127]=record level if mode 2 | |
+| Master volume byte | **p[84]** (CC 73) | ~~p[100]~~ — that is the first byte of the name field |
+| Name field | p[100..115] 16-byte NUL-padded ASCII | |
+| CC 29/30 | **NEVER SEND** — corrupts older firmware; keep rule even on r9 | |
+| NAM tone ranges (CC 23–28) | gain ≤96, bass ≤24, mid ≤24, treble ≤24, mix ≤100, out ≤96 | Out-of-range → all 6 silently revert to defaults |
+| NAM tone mix neutral | **100** (full wet) | ~~50~~ |
+| Save on V5 | **NS op2** | ~~`0x75 30 slot`~~ — EEPROM-only, V5 recall ignores it |
+| V5 detection | NP 00 → `0x4E4C4B31` 'NLK1' | ~~version string~~ — V5 r9 returns stock identity |
+
+**Full CC map and SysEx table:** `docs/SPACE-PLATFORM-REFERENCE.md` §1.6–§1.7 is authoritative.
+
+**N-family framing (V5):** `F0 43 58 70 04 02 4E <letter> 01 … pack7(payload) nonceL nonceH crc5×7 F7`
+See §1.6.4 for pack7, 5×7-bit values, nonce requirements, and the NR paging protocol (§1.6.9).
+
+**Firmware nodes:** WAH(0) · CMP(1) · EFX(2) · AMP/NAM(3) · EQ(4) · NG(5) · MOD(6) · DLY(7) · RVB(8) · CAB(9) · SR(10) · FX-A(11) · FX-B(12)
+
+---
+
+## Current code state (2026-11-20 audit — see EXECUTION-PLAN.md §1 for full details)
+
+### ✅ Real — reuse as-is
+| What | Notes |
+|---|---|
+| 11 Boss widgets (`boss_fader` … `chain_block_card`) | Finished custom painters + interaction; reuse as-is |
+| `BossTheme.dark` / `BossColors` in `boss_theme.dart` | All design tokens (note: no `BossTextStyles` class) |
+| `router.dart` + `main.dart` | GoRouter `ShellRoute`, 5 tabs, Riverpod `ProviderScope` |
+| `tone3000_client.dart` | PKCE, catalog, download, redirect guard — real logic |
+| `crc32` / `TransferPacket` / `ModelTransferClient` in `nam_protocol.dart` | Matches MPL1 §4.3; keep |
+| `ReactiveBleAdapter` in `ble_midi_service.dart` | Real BLE work (scan/connect/write/notify) but **never instantiated** |
+| Undo/redo (depth 50) + amp+cab auto-bypass in `amp_state.dart` | Local logic only; no device I/O |
+
+### ❌ BLOCKERS — rewrite before anything touches the device
+
+**`preset.dart` and `chain.dart` — wrong byte layout:**
+- `_presetLength = 125` → must be **128**
+- `_masterVolumeOffset = 100` → must be **84**
+- `_namMarkerOffset = 33` → must be **125** (r9 moved marker to p[125..127])
+- `toBytes()` zeroes the buffer from scratch — must preserve bytes read (rule §2.4-1)
+- NAM tone values not range-clamped to 96/24/24/24/100/96
+- Replace with a raw `PresetBytes` model: hold 128 bytes, getters/setters per §2.1, never synthesize
+
+**`nam_protocol.dart` N-family builders — wrong framing:**
+- Emits `F0 43 58 70 4E <dir> 'X' …` — missing `04 02`, no pack7, no nonce, no CRC
+- `NamToneParams.level` defaults to 50 → must default to **100** (mix = 100 = full wet)
+- `NO` looper does not exist — delete
+- Keep: `crc32`, `TransferPacket`, `ModelTransferClient`, `SimulatedTransport`
+- Port correct framing from `~/Guitar/.research/mighty-nam/app/lib/nam/nam_tone_client.dart`
+
+**BLE layer — not wired:**
+- `ConnectionNotifier.startScan()` / `connect()` just set fields; never call `BleMidiService`
+- No BLE-MIDI RX parser (header + timestamp bytes, running status, SysEx reassembly)
+- No NR page fetch / reply correlator; no TX write queue / CC coalescing / MTU request
+
+**Domain model — wrong architecture:**
+- `EffectSlotType` order does not map to firmware nodes 0–10
+- Stock effect catalog was deleted; app cannot pick a reverb model or set parameters
+- `peq_model.dart` placeholder is wrong; V1 EQ is graphic via CC 31–42 (type 1=6-band, type 3=10-band, type 4=cut)
+
+### ⚠️ Stubs (shape only, fakes success)
+- `connection_state.dart` — scan / connect / `isNamFirmware` are stubs
+- `patches_state.dart` — Hive box never opened; `sendToAmp()` fakes success
+- `nam_library_state.dart` — download bytes discarded; device ops fake success; storage meter still wrong
+- Screens — bank strip/arrows not tappable, meters hardcoded, patches always empty
+
+**Has never compiled.** No Flutter SDK on this machine; no `android/` or `ios/` platform folders. Known compile error: `loadedEffect` in `patches_screen.dart` and `patches_sheets.dart`.
+
+---
+
+## Key reference files — read before changing protocol or models
+
+| File | What it has |
+|---|---|
+| `docs/SPACE-PLATFORM-REFERENCE.md` | Authoritative protocol. §0.1 resolved conflicts. §1.6 N-family. §1.7 CC map. §2.1 preset byte map. §2.4 serialisation rules. §7 never-do list. *(§2.1 rows for bytes 33–35 / 125–127 describe r6; see EXECUTION-PLAN §1.8 for r9 delta)* |
+| `docs/EXECUTION-PLAN.md` | 2026-11-20 full audit; blockers B0–B6; task list T1–T12; r9 delta; risk register |
+| `~/Guitar/.research/mighty-nam/app/lib/nam/nam_tone_client.dart` | Correct V5 N-family framing to port |
+| `~/Guitar/.research/mighty-nam/app/packages/nam_link/lib/src/model.dart` | A2-Lite `.nam` → MAP2 converter reference |
+| `knowledge/device/mighty-space.json` | Sto
+
+[L6 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md]
+# Space Tones App — Status
+
+_Last updated: 2026-11-20_
+
+---
+
+## Firmware
+
+| Item | Status |
+|---|---|
+| Binary | `firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r9.bin` |
+| SHA-256 | `be54352c…db860` |
+| Verification | ✅ 93/93 preset checks + 5/5 code checks. Emulation: guitar reaches TX with 0 faults; slot levels within 0.21 dB. |
+| Flash status | Built and verified, **ready to flash** — not yet flashed to hardware |
+| r9 delta | NAM marker moved from p[33..34] to **p[125..127]**. CC 29/30 no longer corrupt it, but whole-record writes that zero p[125..127] still reset NAM controls. |
+
+---
+
+## App Build State
+
+| Item | State |
+|---|---|
+| Flutter SDK | **NOT installed** (`which flutter` → nothing) — **hard blocker for first compile** |
+| Platform folders (`android/`, `ios/`) | **MISSING** — `flutter create` has never been run in `app/` |
+| Compile result | **Never compiled** — known error: `loadedEffect` in `patches_screen.dart` / `patches_sheets.dart`; expect more on `flutter analyze` |
+| Tests | **MISSING** — `app/test/` is empty |
+
+---
+
+## Protocol / Model Layer
+
+| Component | State |
+|---|---|
+| `preset.dart` / `chain.dart` byte layout | **WRONG — BLOCKER.** 125-byte size (must be 128), master at p[100] (must be p[84]), marker at p[33] (must be p[125] for r9). `toBytes()` zeroes the buffer instead of preserving bytes read. |
+| `nam_protocol.dart` N-family framing | **WRONG — BLOCKER.** Wrong SysEx prefix; no pack7, nonce, or 5×7-bit CRC; `NO` looper doesn't exist; mix neutral is 100 not 50. |
+| BLE layer (`ble_midi_service.dart`) | PARTIAL. `ReactiveBleAdapter` builds correctly but is **never instantiated**. No RX parser, no SysEx reassembly, no NR paging, no write queue. |
+| `crc32` / `TransferPacket` / `ModelTransferClient` | ✅ REAL — matches MPL1 §4.3; keep these. |
+| `tone3000_client.dart` | ✅ REAL — PKCE, catalog, download work. OAuth UI and keychain store are still TODO. |
+
+---
+
+## UI / Screens
+
+| Component | State |
+|---|---|
+| 11 Boss widgets | ✅ REAL — finished, reusable as-is |
+| 5 screens (Amp, Patches, NAM Library, Drums, Settings) | ✅ UI scaffolded — real layouts, hardcoded/mock data, no live BLE I/O |
+| `BossTheme.dark` / `BossColors` / `router.dart` | ✅ REAL |
+| Bank strip / preset arrows | Not tappable — no PC ever sent |
+| Signal-chain meters | Hardcoded (0.72 / "47%") |
+| Drums screen | Mock-only; drum audio **not processed** on V5 r9 — must be hidden when SPCNAM01 is detected |
+| Tuner screen | Directory `features/tuner/` exists, **empty** |
+
+---
+
+## Key Blockers
+
+| # | Blocker |
+|---|---|
+| B0 | No Flutter SDK, no platform folders, code never compiled, no tests |
+| B1 | `preset.dart` / `chain.dart` — wrong 125-byte layout (master at p[100], marker at p[33]) |
+| B2 | `nam_protocol.dart` — N-family framing wrong (wrong prefix, no pack7 / nonce / CRC) |
+| B3 | BLE not wired — no RX parser, no SysEx reassembly, no NR paging, no correlator |
+| B4 | No stock effect catalog — can't control EFX / MOD / DLY / RVB / CAB models or params |
+| B5 | No preset-switch UI — bank strip not tappable, no PC sent |
+| B6 | Save path uses `0x75 30 slot` (EEPROM-only) instead of NS op2 |
+
+---
+
+## V1 Effort Estimate
+
+V1 scope: BLE connect; show/switch 7 NAM presets; volume, EQ, effects on/off + params; save/load; SPCNAM01 detection.
+
+| Task | Description | Agent-hours |
+|---|---|---|
+| T1 | SDK + `flutter create` + compile clean | 1.5 |
+| T2 | Raw 128-byte `PresetBytes` model + golden tests from r9 bank | 2 |
+| T3 | Stock catalog from `knowledge/device/mighty-space.json` | 1.5 |
+| T4 | BLE-MIDI codec (TX packetize, RX parse, SysEx reassembly) | 1.5 |
+| T5 | V5 N codec (pack7, nonce, CRC, NP/NS/NG/NF/NA/NB) | 3 |
+| T6 | Transport (write queue, 10 ms pacing, coalescing, correlator, MTU) | 2 |
+| T7 | Device session + SPCNAM01 detection via NP 00 | 2.5 |
+| T8 | `AmpNotifier` wired to device (CC, NG, NS op2, 0D) | 3 |
+| T9 | UI adaptation (node chain, graphic EQ, NAM knobs, bank strip) | 3 |
+| T10 | Patches (NS op1, save via NS op2, Hive byte store) | 3 |
+| T11 | Settings banner from NP pages; hide Drums tab on V5 | 1 |
+| T12 | Hardware integration + debug | 3–5 |
+| **Total** | | **25–32 agent-hours** |
+
+T2 / T3 / T4 can run in parallel after T1; wall-clock ≈ 18–22 hours.
+
+---
+
+## Authoritative References
+
+- `docs/EXECUTION-PLAN.md` — full code audit (2026-11-20), complete task list, risk register
+- `docs/SPACE-PLATFORM-REFERENCE.md` — firmware-verified protocol *(note: §2.1/§2.4 describes r6 marker at p[33..34]; r9 moved it to p[125..127] per EXECUTION-PLAN §1.8)*
+- `app/CLAUDE.md` — compact agent reference derived from both of the above
+
+[L8 ASSISTANT]
+Let me do a quick sanity check on both files to make sure all key facts are present and nothing stale leaked in:
+
+[L9 ASSISTANT]
+All checks pass — no stale claims leaked in. The key validations:
+
+- **No stale noise:** `BossTextStyles` correctly flagged as not existing; `NO` looper correctly marked for deletion; no NAMLNK30/DaisySP/V3-plugin-system content
+- **r9 marker facts:** `p[0x7D..0x7F]` = p[125..127] in both files
+- **Master volume:** `p[84]` (CC 73) with ~~p[100]~~ strikethrough
+- **SHA-256 `be54352c…db860`** and **25–32 agent-hours** in STATUS.md
+- **Blocker descriptions** correctly name wrong byte offsets in both files
+
+Good. The checks look clean:
+
+1. No stale claims in CLAUDE.md:
+   - No NAMLNK30, DaisySP, or V3 modular plugin system references
+   - No `BossTextStyles` class (noted it doesn't exist)
+   - `NO` looper correctly flagged for deletion
+
+2. r9 marker facts present in CLAUDE.md:
+   - `p[0x7D..0x7F]` = p[125..127]
+   - p[125]=78, p[126]∈{1,2}, p[127]=record level if mode 2
+   
+Master volume is correctly tied to p[84] (CC 73), not p[100]. STATUS.md checks out too — SHA-256 hash, 25-32 agent-hours, "never compiled" status, r9 marker location, and accurate blocker descriptions, with no lingering stale claims about implementation status. Both files look solid, so I'm ready to finalize my response.
+
+[L9 ASSISTANT FINAL_SUMMARY]
+Both stale files have been rewritten with accurate context for future agents:
+
+**`app/CLAUDE.md`** — now a compact, accurate reference covering:
+- r9 firmware facts: 128-byte preset, NAM marker at p[125..127] (NOT p[33..34]), master volume at p[84] (NOT p[100])
+- Clear ✅/❌/⚠️ table of what's real vs broken vs stub
+- Two blockers called out explicitly: `preset.dart` wrong byte layout, `nam_protocol.dart` wrong N-family framing
+- 15 never-do rules distilled from §7 of the platform reference
+- Reference files section pointing to the authoritative sources
+- Note that SPACE-PLATFORM-REFERENCE §2.1/§2.4 describes r6; r9 moved the marker (per EXECUTION-PLAN §1.8)
+
+**`app/STATUS.md`** — now a quick snapshot covering:
+- Firmware r9 built + verified (SHA-256 `be54352c…db860`), ready to flash
+- App never compiled; Flutter SDK not installed; no platform folders
+- Protocol/model blockers B0–B6 at a glance
+- Task table T1–T12 with 25–32 agent-hour total estimate
+- Authoritative reference links at the bottom
+
+[L10 ASSISTANT]
+Both files have been rewritten. Here's what changed and why:
+
+---
+
+### `app/CLAUDE.md` — what's new
+
+The old file was written against a fictional codebase state. The new version:
+
+- **Firmware facts table** — explicitly calls out every wrong assumption baked into the existing code: `_presetLength = 125` → 128, `_masterVolumeOffset = 100` → 84, marker at p[33] → p[125..127]. Each row has a "do NOT use" column with strikethroughs.
+- **r6 vs r9 caveat** — `SPACE-PLATFORM-REFERENCE.md` §2.1 describes the r6 marker location (p[33..34]); CLAUDE.md now explicitly notes that r9 moved it to p[125..127] and points to `EXECUTION-PLAN.md §1.8` as the source.
+- **Code state table** — ✅/❌/⚠️ at a glance, no false claims. No `BossTextStyles`, no "moduleLink implemented", no "totalStorageBytes fixed".
+- **15 never-do rules** distilled from §7 of the platform reference, with the CC 29/30 historical note ("r9 is safe but keep the rule").
+- Removed all the NAMLNK30 / DaisySP / V3-plugin roadmap content — that was upstream speculation, not r9 reality.
+
+---
+
+### `app/STATUS.md` — what's new
+
+Old file overstated completeness. The new version:
+
+- **Firmware section** — SHA-256 `be54352c…db860`, 93/93 verification, ready to flash, r9 marker delta.
+- **Build state** — four rows making clear the app has never compiled and Flutter SDK is not installed.
+- **Protocol/model status** — each component rated WRONG/PARTIAL/REAL with one-line reason.
+- **Blockers B0–B6** — exact descriptions matching `EXECUTION-PLAN.md §3.1`.
+- **Effort table** — T1–T12 with individual and total (25–32 h) from the audit.
+- **Authoritative references** at the bottom, with the same r6/r9 caveat for the platform reference.

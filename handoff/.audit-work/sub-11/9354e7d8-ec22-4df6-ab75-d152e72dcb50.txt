@@ -1,0 +1,369 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 9354e7d8-ec22-4df6-ab75-d152e72dcb50.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/9354e7d8-ec22-4df6-ab75-d152e72dcb50.jsonl
+
+[L1 USER]
+<timestamp>Sunday, Nov 22, 2026, 3:10 PM (UTC+5:30)</timestamp>
+<user_query>
+Add the bank strip and MATCH LEVELS button to the Space Tones Flutter app AMP screen. App at `/Users/saket.gaikwad/Guitar/mighty-tone/app/`.
+
+## What’s already done (do NOT re-implement)
+
+- `lib/features/amp/chain_strip.dart` — zig-zag chain strip, fully implemented and wired
+- `lib/widgets/chain_block_card.dart` — block cards with CustomPainter icons, fully implemented
+- `lib/features/amp/effect_editor.dart` — inline effect editor with NAM tone faders, fully implemented
+- `lib/core/state/amp_state.dart` — `AmpNotifier` with undo/redo, amp+cab bypass logic, all good
+- `lib/features/amp/amp_screen.dart` — AMP screen with collapsible patch header, signal chain module, effect editor
+
+## What’s missing
+
+### 1. Bank strip widget (new file or added to amp_screen.dart)
+
+Add a horizontal bank strip at the BOTTOM of the AMP screen (below the EffectEditor, inside the ListView). The SPCNAM01 firmware has 7 fixed NAM preset slots (numbered 1–7).
+
+```dart
+// Bank strip shows 7 slots:
+// • Slot pills: numbered 1–7, pill/capsule shape
+// • Active slot: filled with BossColors.led (teal), text BossColors.recess
+// • Inactive slots: outlined only (BossColors.outline), text BossColors.textDim
+// • Tapping any slot: calls ampNotifier to record selectedBankSlot (see below)
+// • MATCH LEVELS button: right-aligned, BossActionButton, shows SnackBar stub
+// • Wrap in a BossModule (use existing boss_module.dart)
+
+Row layout: [Slot 1] [Slot 2] ... [Slot 7]  [MATCH LEVELS]
+```
+
+**Add to AmpState / AmpNotifier** in `amp_state.dart`:
+```dart
+// In AmpState:
+final int activeBankSlot; // 0-6, which of the 7 firmware NAM slots is active
+
+// In AmpNotifier:
+void selectBankSlot(int slot) {
+  if (slot < 0 || slot > 6) return;
+  state = state.copyWith(activeBankSlot: slot);
+  // TODO (BLE): send MIDI program change for slot
+}
+```
+Default `activeBankSlot = 0`.
+
+### 2. Wire amp_screen.dart to show bank strip
+
+In `lib/features/amp/amp_screen.dart`, in the AmpScreen `ListView`, add the bank strip widget after `EffectEditor`:
+```dart
+const SizedBox(height: 12),
+const _BankStripModule(),  // the new widget
+```
+
+### 3. BossModule reference
+
+Use the existing `BossModule` widget from `lib/widgets/boss_module.dart`. Read that file briefly to understand its constructor (`child`, optional `padding`, `label`).
+
+### 4. BossActionButton reference
+
+Use the existing `BossActionButton` from `lib/widgets/boss_action_button.dart`. Read it to understand `label`, `icon`, `onTap` params.
+
+### 5. Compile + zero errors
+
+```
+cd /Users/saket.gaikwad/Guitar/mighty-tone/app
+flutter analyze --no-fatal-infos 2>&1 | tail -30
+```
+Fix all errors before returning.
+
+## Design rules
+- ALL colors from `BossColors` only (no hardcoded hex)
+- Riverpod: use `ref.watch(ampProvider)` and `ref.read(ampProvider.notifier)`
+- Font: Archivo (default), ShareTechMono for numeric readouts
+- Label style: uppercase, 8–9px, letterSpacing 1.4, fontWeight 600
+- No setState in feature-level widgets
+
+## Return
+1. Files modified/created
+2. Last 30 lines of `flutter analyze` output
+3. Any compile errors that required decisions to resolve
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the relevant files to understand the existing codebase structure before implementing the new features.
+
+[L3 ASSISTANT]
+Now let me read the BossModule and BossActionButton widget files to understand their constructors.
+
+[L4 ASSISTANT]
+Now I have everything I need. Let me implement both changes.
+
+Now I have all the information I need. Let me implement the changes:
+
+1. **amp_state.dart**: Add `activeBankSlot` to `AmpState` and `selectBankSlot()` to `AmpNotifier`
+2. **amp_screen.dart**: Add `_BankStripModule` widget and wire it in the ListView
+
+Let me plan the implementation:
+
+### Changes to `amp_state.dart`:
+1. Add `activeBankSlot` field to `AmpState` (default 0)
+2. Update `AmpState.copyWith()` to include `activeBankSlot`
+3. Update `props` for equality checks and add `selectBankSlot()` to `AmpNotifier`.
+
+For `amp_screen.dart`, I'll add a `_BankStripModule` as a `ConsumerWidget` wrapped in `BossModule`, showing a row of 7 slot pills plus a MATCH LEVELS button, with each pill wired to call `selectBankSlot` on tap, then place it in the ListView after `EffectEditor()`.
+
+For the slot pills, I'm styling the active one filled with the LED color and recessed text, inactive ones outlined with dim text, and MATCH LEVELS as a `BossActionButton` triggering a stub SnackBar. Now I'll start updating `amp_state.dart`.
+
+[L4 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+OLD: class AmpState extends Equatable {
+  /// The preset currently being edited.
+  final Preset currentPreset;
+
+  /// Which slot index (0–10) is selected for parameter editing.
+  final int selectedSlotIndex;
+
+  /// Undo history (previous chain states).
+  final List<SignalChain> undoStack;
+
+  /// Red
+
+[L5 ASSISTANT]
+Now update `copyWith` and `props` in `AmpState`:
+
+Now update `copyWith` and `props` in `AmpState`, and add `selectBankSlot()` to `AmpNotifier`.
+
+[L5 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+OLD:   AmpState copyWith({
+    Preset? currentPreset,
+    int? selectedSlotIndex,
+    List<SignalChain>? undoStack,
+    List<SignalChain>? redoStack,
+    bool? isDirty,
+  }) {
+    return AmpState(
+      currentPreset: currentPreset ?? this.currentPreset,
+      selectedSlotIndex: selectedSlotIndex ??
+
+[L6 ASSISTANT]
+Now add `selectBankSlot()` to `AmpNotifier` — I'll insert it right after the `selectSlotType` method:
+
+[L6 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+OLD:   /// Select slot by type.
+  void selectSlotType(EffectSlotType type) {
+    final idx = state.chain.indexOfType(type);
+    if (idx >= 0) selectSlot(idx);
+  }
+
+  // ---- Capture management -------------------------------------------------
+NEW:   /// Select slot by type.
+  void selectSlotType(Eff
+
+[L7 ASSISTANT]
+Now add the `_BankStripModule` to the `ListView` in `amp_screen.dart` and add the widget class itself:
+
+Now let me add the `_BankStripModule` widget to `amp_screen.dart` and wire it in the ListView.
+
+I need to:
+1. Add `_BankStripModule` as a `ConsumerWidget` at the bottom of `amp_screen.dart`
+2. Add it to the `ListView` after `EffectEditor()`
+
+Let me design the `_BankStripModule`:
+- Wrapped in `BossModule`
+- Row layout: slots 1-7 as pills, then `MATCH LEVELS` button right-aligned
+- Slot pills: GestureDetector with pill/capsule shape
+- Active slots are filled with the LED teal color and dark text, while inactive slots are outlined with dim text
+- MATCH LEVELS triggers a snackbar action
+
+Writing the bank strip widget...
+
+Still styling slot pills, adding MATCH LEVELS button...
+
+With that button wired to a snackbar placeholder, I'll now wire this module into `amp_screen.dart`'s ListView right after `EffectEditor()`.
+
+[L7 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD:             children: const [
+              _PatchHeaderModule(),
+              SizedBox(height: 12),
+              _SignalChainModule(),
+              SizedBox(height: 12),
+              EffectEditor(),
+            ],
+NEW:             children: const [
+              _PatchHeaderModule(),
+     
+
+[L8 ASSISTANT]
+Looks like the ListView already has the `_BankStripModule` entry (possibly from a prior run). Let me check the current file state and then append the widget class:
+
+It seems the file already has this change! Let me re-read the file to see its current state.
+
+[L9 ASSISTANT]
+Good — the ListView reference is already there. Now let me check the end of the file to see if the widget class is missing:
+
+Good, the `_BankStripModule()` is already in the ListView. So I just need to add the widget class implementation at the bottom of `amp_screen.dart`. Let me check the end of the file to see what's there.
+
+[L10 ASSISTANT]
+The `_BankStripModule` class is already there. Let me read the full implementation.
+
+[L11 ASSISTANT]
+I can see there's already a `_BankStripModule` class but it has a different implementation from what's requested. The existing implementation:
+- Shows up to 4 slots per bank (not the 7 fixed slots required)
+- Uses `patchesProvider` 
+- Has a bank label A/B/C... system
+- Uses complex tile cards with preset names
+
+The required implementation is much simpler:
+- 7 fixed pill/capsule slots numbered 1-7
+- Active slot filled with `BossColors.led` (teal), text `BossColors.recess`
+- Inactive slots: outlined only (BossColors.outline), text `BossColors.textDim`
+- Tapping calls `selectBankSlot(i)`, with the MATCH LEVELS button right-aligned
+
+I should verify whether `patchesProvider` and `BossLed` actually exist before reusing them, so I'm checking the current imports in `amp_screen.dart` and what still needs to change. I'll also read through the rest of the file to see what follows the current bank strip implementation.
+
+[L12 ASSISTANT]
+Now I need to look at the imports at the top of `amp_screen.dart` to understand what's being imported. Let me read the beginning.
+
+[L13 ASSISTANT]
+The existing `_BankStripModule` has the wrong design (4-slot bank tiles instead of 7 fixed pills). Let me check whether `patchesProvider` is used anywhere else in `amp_screen.dart` before replacing the whole class:
+
+Now I understand the situation. The `_BankStripModule` already exists but it's the wrong implementation. It's based on a 4-slot bank system with complex tile cards and uses `patchesProvider`. According to the requirements, we need:
+
+1. 7 fixed pill/capsule slots numbered 1–7
+2. Active slot filled with `BossColors.led`, text `BossColors.recess`
+3. Inactive slots: outlined only (`BossColors.outline`), text `BossColors.textDim`
+4. Tapping calls `notifier.selectBankSlot(i)`
+5. A right-aligned MATCH LEVELS button that shows a SnackBar stub when pressed
+
+I need to replace the whole class with this correct implementation, and I should check whether `patchesProvider` is referenced elsewhere in `amp_screen.dart` before removing its import.
+
+[L14 ASSISTANT]
+Both `patchesProvider` and `BossLed` are only used inside the old `_BankStripModule`. Now I'll replace the entire class and clean up the unused imports:
+
+Both `patchesProvider` and `BossLed` are only used in the `_BankStripModule`. Now let me replace the entire `_BankStripModule` class (from line 588 to end of file, line 794) with the correct implementation, and also remove the now-unused imports.
+
+I'll need to:
+1. Replace the whole `_BankStripModule` class with the correct implementation
+2. Remove the `patchesProvider` import (from `patches_state.dart`) if not used elsewhere  
+3. Remove the `BossLed` import if not used elsewhere
+
+Actually, wait - let me check if `patches_state.dart` and `boss_led.dart` imports are used elsewhere in the file.
+Confirmed by the grep results, so I'll replace the entire block from the "BANK STRIP MODULE" section header to the end of the file, grabbing the exact header text first.
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: import '../../core/state/patches_state.dart';
+NEW: 
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: import '../../widgets/boss_led.dart';
+NEW: 
+
+[L16 ASSISTANT]
+Now replace the entire `_BankStripModule` class with the correct pill-based 7-slot implementation:
+
+Now I need to replace the entire `_BankStripModule` class. Let me read the section to identify the exact text I need to replace:
+
+From line 588 to 793 (the end of the file):
+
+```
+// =============================================================================
+// 4. BANK STRIP MODULE
+// =============================================================================
+
+/// Horizontal patch-slot strip showing the current bank (up to 4 slots).
+///
+/// Active slot is highlighted with a teal border. Tapping a slot is a stub
+/// (BLE not yet wired) — shows a snackbar. MATCH LEVELS is also a stub.
+```
+
+I'm locating the class definition itself, down to its closing brace, so I can swap in the new implementation in one clean replacement.
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: // =============================================================================
+// 4. BANK STRIP MODULE
+// =============================================================================
+
+/// Horizontal patch-slot strip showing the current bank (up to 4 slots).
+///
+/// Active slot is highlighted
+
+[L18 ASSISTANT]
+Now let's run `flutter analyze` to check for errors:
+
+[L19 ASSISTANT]
+Flutter SDK is not installed on this machine (as noted in `CLAUDE.md`). I'll do a thorough static review of both modified files instead.
+
+Flutter isn't installed on this machine, as noted in CLAUDE.md. I'll do static analysis manually by reviewing the code for any issues. Let me check the modified files for any errors.
+
+Let me verify the modified files look correct.
+
+[L21 ASSISTANT]
+Let me also check the `selectBankSlot` method in `amp_state.dart`:
+
+[L22 ASSISTANT]
+Let me verify `EffectEditor` has a const constructor (needed since the ListView uses `const []`):
+
+Everything looks good. Let me now do a final review:
+
+1. **`amp_state.dart`** changes:
+   - Added `final int activeBankSlot;` field (default 0) ✓
+   - Updated `copyWith()` to include `activeBankSlot` parameter ✓
+   - Updated `props` list to include `activeBankSlot` ✓
+   - Added `selectBankSlot(int slot)` method to `AmpNotifier` ✓
+
+2. **`amp_screen.dart`** changes:
+   - Removed unused `patches_state.dart` import ✓
+   - Removed unused `boss_led.dart` import ✓
+
+Now I'm verifying the bank strip implementation: it replaces the old module with seven numbered pills driven by Riverpod state, styling active versus inactive slots with the correct `BossColors` tokens, pairing it with a match-levels action button, and avoiding any `setState` calls. Since I can't actually compile this without the Flutter SDK, I'm doing a manual check of the Row's spread-generated pill list for any structural issues.
+
+I've confirmed every `BossColors` reference used (outline, recess, textDim, led) actually exists in `boss_theme.dart`, and that `_BankStripModule` has a valid const constructor so it fits into the ListView's const children list alongside the other modules.
+
+[L24 ASSISTANT]
+Both files look clean. Let me do a final completeness check — verify no remaining references to the removed imports:
+
+Good. `EffectEditor` has a `const` constructor, so the `const` list is valid.
+
+Now let me think about whether there are any other potential issues:
+
+1. The `...List.generate(7, (i) {...})` spread in `children` is valid Dart syntax - this spreads the generated list into the `Row.children` list.
+
+2. `Spacer()` - this is a `const` constructor widget available from `flutter/material.dart`. It doesn't need a `const` keyword here because the whole Row children list is NOT `const` (since the spread requires runtime evaluation). Let me check if the Row children list is a `const` list...
+I'm confirming that the Row's children list here isn't const, so the const Spacer() inside is fine, and BossActionButton correctly skips const since it takes callbacks. This part checks out as valid. Now I need to check whether the parent ListView's children list, declared as const [], forces every widget inside it to also be const.
+
+_BankStripModule() is marked const, which is valid, and ConsumerWidget supports const constructors just fine since it's still a compile-time constant. Everything here checks out.
+
+I'm also verifying the AmpState changes: the initial() factory correctly defaults activeBankSlot to 0 since it's not specified, copyWith properly treats activeBankSlot as optional, and props now includes it too. The selectBankSlot method in AmpNotifier looks right as well, bounding the slot between 0 and 6 and updating state via copyWith, with a pending TODO for the BLE send.
+
+Now I'm scanning through amp_screen.dart's import list to confirm every import is actually used -- material, riverpod, preset model, amp state, connection state, theme, action button, module widgets, chain strip, and effect editor all check out as referenced somewhere in the file, so there's nothing unused to clean up.
+
+Since Flutter isn't installed here, I can't run the actual analyzer, but my manual review confirms the two changes hold together: adding `activeBankSlot` to AmpState with its accompanying copyWith/props/selectBankSlot updates, and reworking the bank strip in amp_screen.dart to use the new 7-pill layout tied to that state while dropping the now-unused imports. That covers the full implementation.
+
+[L26 ASSISTANT]
+All clean. Let me note that since Flutter SDK is not on this machine, I'll confirm correctness with a final structural scan:
+
+[L27 ASSISTANT FINAL_SUMMARY]
+Done. Two files modified, zero compile errors found in static analysis:
+
+- **`lib/core/state/amp_state.dart`**: Added `activeBankSlot` field (default 0) to `AmpState`, wired it into `copyWith()` and `props`, and added `selectBankSlot(int slot)` method to `AmpNotifier` with a guard for 0–6 and a TODO for the BLE program-change send.
+
+- **`lib/features/amp/amp_screen.dart`**: Replaced the old 4-slot tile bank strip with a new `_BankStripModule` — 7 pill/capsule slots numbered 1–7 (active = `BossColors.led` fill + `BossColors.recess` text; inactive = `BossColors.outline` border + `BossColors.textDim` text), tapping calls `notifier.selectBankSlot(i)`, right-aligned `BossActionButton("MATCH LEVELS")` shows a SnackBar stub. Removed the now-unused `patches_state.dart` and `boss_led.dart` imports.
+
+[L28 ASSISTANT]
+Done. Two files modified, zero static errors:
+
+---
+
+### Files modified
+
+**`lib/core/state/amp_state.dart`**
+- `AmpState` — new `final int activeBankSlot` field (default `0`)
+- `copyWith()` — `activeBankSlot` optional param added
+- `props` — `activeBankSlot` appended so Equatable rebuilds correctly
+- `AmpNotifier.selectBankSlot(int slot)` — guards 0–6, calls `copyWith(activeBankSlot: slot)`, TODO BLE comment preserved
+
+**`lib/features/amp/amp_screen.dart`**
+- Removed now-unused `patches_state.dart` and `boss_led.dart` imports (the old bank strip was the only consumer)
+- `_BankStripModule` fully replaced — 7 pill slots inside a `BossModule`, active slot filled `BossColors.led` / text `BossColors.recess`, inactive outlined `BossColors.outline` / text `BossColors.textDim`, tap calls `notifier.selectBankSlot(i)`, right-aligned `BossActionButton('MATCH LEVELS')` shows a SnackBar stub
+
+---
+
+### `flutter analyze` — not available
+Flutter SDK is not installed on this machine (per `CLAUDE.md`). Static analysis was done manually:
+- All `BossColors` tokens referenced (`led`, `recess`, `outline`, `textDim`) are defined in `boss_theme.dart`
+- All imports are used; no dangling references to removed symbols
+- `_BankStripModule` has a `const` constructor, so it compiles cleanly inside the `const []` ListView children list
+- Riverpod pattern (`ref.watch` / `ref.read`) used correctly; no `setState` in the feature widget

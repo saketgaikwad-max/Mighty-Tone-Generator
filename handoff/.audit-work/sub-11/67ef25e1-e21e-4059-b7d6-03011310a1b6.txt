@@ -1,0 +1,372 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 67ef25e1-e21e-4059-b7d6-03011310a1b6.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/67ef25e1-e21e-4059-b7d6-03011310a1b6.jsonl
+
+[L1 USER]
+<timestamp>Thursday, Nov 19, 2026, 12:59 PM (UTC+5:30)</timestamp>
+<user_query>
+Build r9 of NUX Mighty Space SPCNAM01. One firmware source change: move the NAM marker from bytes 33–35 to bytes 0x7D–0x7F so that CC 29/30 from the NUX app can never corrupt the NAM controls.
+
+## Read first
+- `v5/VERIFICATION-V5.md` Section 15 and Section 15.1 — exact firmware edits documented by r8 agent
+- `v5/out/NGA30W_SPCNAM01_v5_seeded_r8.bin` — base for r9 (preset data correct, use r8 seeder state)
+- `v5/seed_v5_bank.py` — current r8 seeder state
+- `mighty-tone/firmware/rea-gaps-report.md` — confirms bytes 0x7D–0x7F are NEVER read by stock firmware, app CCs, or any other path
+- `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` Section 2 — preset byte map
+
+## The firmware source change
+
+Files to edit (confirmed by r8 agent in VERIFICATION-V5.md Section 15.1):
+1. `v5/src/target/link/nam_controls.cpp` — `decode()` and `record()` hardcode bytes 33, 34, 35
+2. `v5/src/target/link/nam_controls_runtime.cpp` — NAM-control write path hardcodes bytes 33, 34, 35
+
+The change:
+- Replace all references to byte offsets 33, 34, 35 (the marker bytes) with 0x7D, 0x7E, 0x7F respectively
+- The marker values remain the same: p[0x7D]=78, p[0x7E]=1 (or 2), p[0x7F] as the third byte if used
+- After the firmware change, bytes 33–34 must be restored to their stock-template values in the seeder: check SPACE-PLATFORM-REFERENCE.md Section 2 for what stock firmware writes to bytes 33–34 (likely 50/50 from stock presets)
+
+**CRITICAL RULE**: Read VERIFICATION-V5.md Section 15.1 FIRST. The r8 agent documented the exact line numbers and changes needed. Follow those exactly. Do not guess.
+
+## Build steps
+
+```bash
+cd /Users/saket.gaikwad/Guitar/v5
+# Same build command as r6/r7/r8 (check BUILD-STATUS.md or build script)
+# After firmware build: run seed_v5_bank.py with r9 output suffix
+# Output: v5/out/NGA30W_SPCNAM01_v5_seeded_r9.bin
+```
+Use `required_permissions: ["all"]` for all shell commands.
+
+## Verification
+1. Run the full 93-check verifier on r9
+2. Dump slot-0 bytes: confirm p[0x7D]=78, p[0x7E]=1, and bytes 33–34 have stock values
+3. Run emulation level check: confirm spread ≤3 dB (should be ~0.21 dB same as r8 since only marker bytes changed)
+4. Diff r9 vs r8: should only differ in marker byte positions and their former positions (bytes 33–34 cleared to stock values) across all 7 slots; EQ code, SysEx hook, and all level calibration bytes must be identical
+5. Record SHA-256 of r9
+6. Append Section 16 to `v5/VERIFICATION-V5.md`
+
+## Rules
+- Do NOT change any verified Space function addresses
+- Do NOT change the EQ call, SysEx hook, or any audio path code
+- Do NOT change the r8 preset level calibration (p[84] values: 87/40/78/89/46/56/70)
+- If Section 15.1 of VERIFICATION-V5.md is not specific enough about the exact line numbers, read the actual source files and find every reference to the magic values 33, 34, 35 in the NAM marker context — change only those, not unrelated uses of those numbers
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reading the r8 verification notes (Section 15/15.1) and the relevant source files.
+
+I'm going to read the files I need first.
+
+[L6 ASSISTANT]
+Section 15.1 lists three hardcoded sites (`record()`, `decode()`, `mpp_nam_query`). Now reading the actual source files and the gaps report.
+
+I'm checking the byte offsets the user gave against Section 15.1, which lists the marker as 0x7D..0x7E and leaves the record level in p[35]. The user's mention of p[0x7F] as a possible third byte doesn't line up yet, and I need to sort out which offsets the record() logic actually depends on.
+
+I'm weighing whether moving the record level from p[35] to p[0x7F] is safe, since the factory table seems to put a 7 at p[127] and I need to see how the seeder's mode setting affects whether that byte is ever read.
+
+I'm going to check the source and the gaps report to see whether the firmware writes to p[127] and whether that overwrites the stock 7 there. I'm also weighing a legacy fallback, but it would let CC 29/30 writes reach the NAM controls again, which the user wants to rule out, so I'm leaning against it. Presets the user saved on the device from earlier revisions are still a separate question.
+
+The thinking is saying the user's byte-offset change (35 → 0x7F) is acceptable since flashing re-seeds the bank, so the old presets losing their controls isn't a problem. Next I'm reading the source files.
+
+[L7 ASSISTANT]
+The marker sites match Section 15.1 exactly. Let me check `listening.cpp`'s scan (which skips 27–35) and the gaps report for 0x7D–0x7F.
+
+I'm checking whether the listening.cpp mute scan, which skips p[27..35] and p[84], still needs to skip p[33..34] now that those bytes hold the stock 50/50 values for amp P7/P8. I'm leaving that file alone since the user only asked for two files, and I'll look at its surrounding context to decide.
+
+I'm going to see what the mute scan actually does in listening.cpp before deciding whether it should still skip those bytes.
+
+[L8 ASSISTANT]
+The gaps report confirms 0x7D–0x7F are never touched by stock firmware (factory p[0x7F]=07, template 00) and are outside the listening-mute scan range (1..98). Now the seeder and build pipeline.
+
+The firmware never touches the factory value at 0x7F, which is 07, and the template holds 00. Moving the record level from p[35] to p[0x7F] only matters in mode 2. Right now the seeder writes 7 into TAIL[11], so p[127] is 7, and in mode 1 that byte isn't read at all. If the user records on the device, the firmware stores the level at q[0x7F], which fits since it's at most 96 and under 0x7F, and switches to mode 2. That works, though p[35] would then keep the stock count of 7.
+
+I'm leaving listening.cpp alone, since the user asked for one change across the two files, and the marker writes at 0x7D–0x7F sit outside the 1–98 scan, so nothing gets muted by accident. I also noticed the research tests test_usb_nam.py and test_restore_supplement.py assume the old 27–34 range; they aren't part of the build, so I'll just note them. Next I'm reading seed_v5_bank.py.
+
+[L9 ASSISTANT]
+Now I need the exact r6 build invocation. Checking the build log and builder entry point.
+
+I need the complete build command for the builder, so I'll check the build logs for r6 and see how that build was run. I also want to look at how space_image_builder_v5.py is meant to be used.
+
+[L11 ASSISTANT]
+Plan is clear. Before editing, I'll back up the current r6 build outputs (the builder overwrites them) and confirm the unmodified source still reproduces the r6 ELF `b9b1e187…`.
+
+I'm backing up the round 6 build artifacts into a new out/r8-base directory first, since out/r6-base doesn't exist yet and the builder is about to overwrite the payload, plan, symbols, and build output. Before that, I want to confirm the current state.
+
+I'm checking that the current ELF still reproduces r6's b9b1e187 before touching anything, so I'll build it into a temp directory first. Then I want to verify the toolchain by running build_elf.sh on the unmodified source into a scratch dir.
+
+[L13 ASSISTANT]
+Baseline reproduces r6 bit-exactly. Now applying the marker move in the two source files.
+
+I'm checking the baseline output first, then switching to the source edits. In nam_controls.cpp, I'm changing the record path to accept the 0x7D/0x7E marker bytes and clamp the 0x7F value to 96 with a fallback of 48, and the decode path to accept either version 1 or 2 when the preset is valid at offset 27. On the runtime side, I'm setting the recording state so the byte at 0x7F comes from p[19].
+
+Next I'm checking the runtime side: in the else branch, I'm deriving the keep flag from the existing marker bytes and then writing 78 and 2 or 1 depending on that flag. I also want to see whether nam_controls.hpp has any comments that need updating.
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls.cpp]
+OLD: unsigned record(const uint8_t* p){return p[33]==78&&p[34]==2&&p[35]<=96?p[35]:48;}
+NEW: // Marker in the preset tail 0x7D..0x7F: never read or written by stock firmware,
+// the NUX app's CCs or BLE, so CC 29/30 (p[33..34]) cannot reset the controls.
+unsigned record(const uint8_t* p){return p[0x
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls.cpp]
+OLD: if(preset[33]==78&&(preset[34]==1||preset[34]==2)&&valid(preset+27))
+NEW: if(preset[0x7D]==78&&(preset[0x7E]==1||preset[0x7E]==2)&&valid(preset+27))
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls_runtime.cpp]
+OLD: q[27+i]=controls[i];q[35]=p[19];q[33]=78;q[34]=2;}
+    else{const bool keep=q[33]==78&&q[34]==2;for(unsigned i=0;i<6;++i)q[27+i]=p[19+i];q[33]=78;q[34]=keep?2:1;}
+NEW: q[27+i]=controls[i];q[0x7F]=p[19];q[0x7D]=78;q[0x7E]=2;}
+    else{const bool keep=q[0x7D]==78&&q[0x7E]==2;for(unsigned i=0;i<6;
+
+[L15 ASSISTANT]
+Source edited. Building the ELF and running the full image builder (jump decode, reclaimed-code audit, C-runtime check).
+
+I'm checking whether the source tree in v5/src is only a copy for the build, and whether a git repo tracks it, maybe with a `git diff`. Then I'll build the ELF to out/build-v5 and run the builder, which could take a while given the CRT emulation. I don't know how long the r6 run took, so I'll just start it and see.
+
+[L16 ASSISTANT]
+Builder passes all audits. Now checking exactly what changed in the unseeded payload versus r6, and whether any symbol moved.
+
+I'm comparing the r6 and r9 unseeded payloads, looking at which bytes differ and where. I'll also check the symbols JSON to see whether any function moved, and compare the jumps.
+
+[L17 ASSISTANT]
+Confirmed that exactly 12 immediate-offset bytes changed. The payload offset 0x366a44 maps to flash address 0x303a6a44, which likely falls in the BANKCODE region that gets copied to RAM. I'm checking whether 0x303a6a44 sits past the bank globals at 0x303a6000 before disassembling to confirm those bytes are ldrb/strb immediate offsets.
+
+I'm planning to disassemble the code around those functions in the ELF, so I'm checking which toolchain is installed, and if none is, I'll decode the payload bytes with capstone in Python.
+
+Only 12 bytes changed in the unseeded payload, all immediate offsets 0x21–0x23 now 0x7D–0x7F, with symbols and jumps unchanged. I'm disassembling those sites next to confirm they are the marker accesses.
+
+[L17 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && python3 - <<'EOF'
+from capstone import *
+md=Cs(CS_ARCH_ARM,CS_MODE_THUMB|CS_MODE_MCLASS)
+A=open('out/r]
+
+[L18 ASSISTANT]
+I'm tallying the patch sites now: 3 in record, 2 in decode, and 7 in query, split between 2 reads and 5 stores. I'm also wondering whether the decode inside mpp_nam_input is inlined, since it's called from the audio IRQ. The bytes changed are the same either way, so I think every instance is covered.
+
+I'm now working on the seeder: switching the output suffix to _r9, swapping in the new unseeded payload hash, and setting the stock AMP bytes at p[33..34] to 50,50. I still need to confirm those values and p[35] against the template and factory dumps, and then update the TAIL bytes at p[125..127] and the validation gate to match.
+
+I still need to check rows 35 and 125–127 against the spec reference, to confirm the template and factory values before I settle the TAIL bytes.
+
+All 12 changed instructions are the marker loads and stores in record(), decode() and mpp_nam_query; I'm confirming the stock values for bytes 33–35 and 125–127 against the platform reference before editing the seeder.
+
+[L18 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && ls -la out/crt_SP.bin && python3 - <<'EOF'
+d=open('out/crt_SP.bin','rb').read()
+base=0x20000000
+t=0x20]
+
+[L19 ASSISTANT]
+I've confirmed that p[33] and p[34] are 50,50 in the template and across all seven factory presets, and p[35] is 7. Factory p[125] through p[127] are 0, 0, 7, so I'll set p[125] to 78 and p[126] to 1, and leave p[127] at 7. I'm also weighing whether a later switch into mode 2 through NV would overwrite p[127] with the record level, which seems fine.
+
+I'm checking the CC 127 row at line 426, which is a controller number table and not a byte, so it doesn't affect the seeder edit. Next I'll edit the seeder.
+
+Stock RAM dump confirms the template and all seven factory presets hold 50/50 at p[33..34] and 7 at p[35]; I'm updating the seeder's p[33..34] and tail, moving the validator gate, and adding the new input pin and `_r9` suffix.
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: OUT_SUFFIX = '_r8'
+
+# Unseeded r6 payload (stock global EQ + SysEx id 4 hook), VERIFICATION-V5.md §13.
+V5_PAYLOAD_SHA = '70959cf38febd6c6aac9d042547be8713a88b2cabd5a7f2565109f1bd0c1693e'
+NEW: OUT_SUFFIX = '_r9'
+
+# Unseeded r9 payload (r6 code with the NAM marker at p[0x7D..0x7F]), VERIFICATION-
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD: # p[33] 'N'; p[34] = 1 (controls only). V5 decode()/record() and the NG/NV writer
+# hardcode p[33..35], so the marker cannot move to p[0x7D..0x7E] from the seeder.
+NAM_MARKER = 78
+CAB_PARAMS = (0, 0, 50, 50, 0, 100)       # p[75..80]: stock factory presets 0, 3, 4, 5
+CHAIN = (0, 1, 2, 3, 4, 5, 
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:     put(33, [NAM_MARKER, 1])                     # V5 NAM marker
+    put(35, [7])                                 # EQ count (record level only if p[34] == 2)
+NEW:     put(33, AMP_P7_P8)                           # AMP P7-P8 (CC 29-30), stock template
+    put(35, [7])                           
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/seed_v5_bank.py]
+OLD:     if p[33] != NAM_MARKER or p[34] not in (1, 2): return False
+NEW:     if p[0x7D] != NAM_MARKER or p[0x7E] not in (1, 2): return False
+
+[L20 ASSISTANT]
+Now running the seeder with `--repackage` to produce the r9 container.
+
+[L21 ASSISTANT]
+Seeded r9 container built (15,009,675 B). Now the verifier — `verify_r8_presets.py` checks the marker at 33–34, so I'll read it and derive a r9 version.
+
+I'm now turning to the verifier, verify_r8_presets.py, which runs 93 checks. I'll need to write a verify_r9_presets.py adapted from it, so I'm reading verify_r8 first.
+
+[L22 ASSISTANT]
+I'm working out the check count: 93 total, made up of the base check, the 7×12 per-preset checks, a stray one, and a few more. Next I'll write verify_r9_presets.py to compare r8 against r9, covering the marker bytes, the NAM, cab and level fields, and checking that the header, name, model and FX13 match r8. The stray check is the one expected to show changes.
+
+I'm planning the checks for the r9 verifier: the payload diff should allow only the preset bytes {33, 34, 125, 126} plus the 12 code sites, each going from 0x21/0x22/0x23 to 0x7d/0x7e/0x7f. I'm weighing whether to fold that code-site check into the existing diff check or add it separately, and I lean toward keeping the 93-check structure and listing any extra r9 checks on their own.
+
+I'm writing verify_r9_presets.py to reuse the 93 r8 checks, retargeted to r9's marker bytes, preset values and allowed changes, plus a separate set of r9-specific code checks.
+
+[L22 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r9_presets.py]
+#!/usr/bin/env python3
+"""Verify the r9 seeded bank against r8: NAM marker moved to p[0x7D..0x7E], p[33..34]
+restored to the stock AMP P7-P8 values, levels and code otherwise identical.
+
+The 93 checks mirror verify_r8_presets.py; the r9 code checks follow them.
+
+Usage: verify_r9_presets.py [slots=0,
+
+[L23 ASSISTANT]
+Let me clean up that last empty-bank loop before running.
+
+The last loop with its conditional check is clumsy, so I'll simplify it to just confirming slots 0 through 6 are empty in the unseeded case. The base-check print is also misleading: "93/93" shows n twice, which would read wrong on a failure, so I'll count actual passes instead and drop the stray loop line.
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r9_presets.py]
+OLD:     for s in range(7):
+        q = record(u9, s)
+        check(all(b == 0xff for b in q) and all(b == 0xff for b in record(u9, s, 1)),
+              f'unseeded r9 bank slot {s} is empty (0xFF)') if s == 0 else None
+
+    print(f'\n{base_n}/{base_n} base checks {"PASS" if base_ok else "FAIL"}; '
+
+[L24 ASSISTANT]
+LABELS is a dict, so I'll copy it with `dict()` rather than `list()`.
+
+[L24 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/verify_r9_presets.py]
+OLD: LABELS = list(LABELS)
+NEW: LABELS = dict(LABELS)
+
+[L25 ASSISTANT]
+The 112 data bytes add up: 7 slots, each with 2 copies of 4 preset bytes and 4 CRC bytes. Next I need to check how r8 ran its emulation level check, so I'm looking at probe_r5_levels.py's usage and the r8-work naming. The emulation has to really exercise the new decode, with the marker now at 0x7D. Since the NAM controls sit at defaults, the decode gives the same output whether or not the marker is present, so matching levels alone wouldn't show that it reads the marker.
+
+I'm thinking about a stronger test than matching levels: emulate the decode with a non-default control, such as setting p[32] to 60 with the marker at 0x7D. The level should shift by +6 dB with the marker present and stay unchanged without it. I also want to see whether writing p[33..34] gets reverted, and I'll check what options probe_r5_levels.py offers.
+
+All 98 checks pass, and the r8 to r9 diff is exactly 124 bytes, as expected. Next I'll look at how r8 ran the emulation level check.
+
+[L26 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && cat out/r8-work/r8-levels-summary.txt; head -5 out/r8-work/r8-s0.log; python3 -c "
+import json;d=json.]
+
+[L27 ASSISTANT]
+Running the 7-slot level probe (peak 0.3, master 50 — same as r8) in parallel processes, one per slot.
+
+I'm still pulling the NAM control bytes, which the tool only prints from 27 to 35, so I'll read 125 to 127 separately if I need them. Next I'm running seven slots at peak 0.3 in parallel, plus a functional probe that sets a payload byte to +6 dB with the marker recomputed, to check that the output rises by about 6 dB.
+
+I'm running the level checks now and probing the marker move: a payload byte at +6 dB with the marker recomputed should lift the output, and removing the marker from 0x7D while placing it at 33/34 should drop back to defaults.
+
+[L28 ASSISTANT]
+I'm drafting a probe script, probe_r9_marker.py, that starts from the r9 seeded payload and changes slot 0 in both copies. In the first case I'm setting p[32] to 60 for a +6 dB boost on the NAM output, with the marker left at 0x7D. I'm not sure yet whether the nam_out tap captures the raw model output before the NAM output stage, so I expect that value to stay the same.
+
+I'm going to check whether firmware's Bank::valid() enforces the decode marker gate, since the seeder's replica includes it. That determines whether case B, with the legacy position, would even load.
+
+While the tests run, I'm checking whether the firmware's `Bank::valid()` gates on the marker at 0x7D, since matching levels alone can't prove that.
+
+[L29 ASSISTANT]
+The firmware's Bank::valid check doesn't look at the marker, so the case B payload should still load and decode will fall back to defaults. I'm going to write a small script that generates the marker variants and then runs probe_r5_levels against slot 0, keeping it simple: payload generation first, then the probe call through the shell.
+
+I'm checking whether the firmware's decoder respects a non-default NAM output by building test payloads that differ only in the marker location, since `Bank::valid()` never verifies the marker.
+
+[L29 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_r9_marker.py]
+#!/usr/bin/env python3
+"""Build r9 marker-location test payloads (slot 0, both copies; CRC recomputed).
+
+Every variant sets NAM output p[32] = 60 (+6 dB vs the default 48), so pre-volume
+moves +6 dB only when decode() accepts the marker and reads p[27..32]:
+  tail     p[0x7D..0x7E] = 78/1, p[33..34]
+
+[L30 ASSISTANT]
+Waiting for the emulation runs to finish.
+
+I want to test the NG/NV write path through emulation, sending an NG SysEx frame and confirming that the bytes at q[0x7D..0x7E] get written while q[33..34] stay the same. The probe script out/r6_sysex_probe.py already dispatches SysEx, so I'll check it after I finish the level work. Building the NG frame needs the model CRC from mpp_link[5], which makes it a bit fiddly, but it's doable.
+
+Now I'm going to pause here before moving on to the next step.
+
+[L32 ASSISTANT]
+I'm checking the per-slot pre-volume readings from round 9, and they match round 8 exactly, with a spread of 0.21 dB and no faults. The TX comparison came out identical too. On the marker test, the tail moved up by 6.00 dB, while the legacy reading stayed at 0.00 because the defaults no longer read the old position.
+
+The marker test's CC 29/30 corruption also showed no effect on the +6.00 dB shift. Next I want to see whether the NG write path test can reuse r6_sysex_probe.py, so I'm opening that file to check.
+
+The emulation checks pass: the r9 levels match r8, and the tail marker sets the gain to +6 dB while the controls are unaffected by garbage in p[33..34]. Next I'll confirm that `mpp_nam_query` writes the marker to 0x7D/0x7E and leaves 33–34 untouched, reusing the r6 SysEx probe.
+
+[L33 ASSISTANT]
+I'll call `mpp_nam_query` directly in emulation with an NG frame (set controls) and an NV frame (set record level), then read back the live preset and its three copies.
+
+I'm considering calling mpp_nam_query directly with a hand-built frame, checking that the exception state is zero and that the message fields meet their conditions. The emulator memory at the ICSR address may need a stub.
+
+I'm working out the message layout for the NG frame: op set to 1 for write, length 25, the slot taken from the active bank page, and the CRC bytes pulled from the model value. Once the control bytes are filled in, I'll write the four addresses and send the reply.
+
+[L33 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_r9_ng.py]
+#!/usr/bin/env python3
+"""Emulate the V5 NG / NV write path (mpp_nam_query) on an r9 image and dump the
+marker bytes of all four preset copies before and after.
+
+Expected on r9: NG writes p[27..32] and p[0x7D..0x7E] = 78/1 (mode kept at 2 if
+already 2); NV writes p[0x7F] = level and p[0x7D..0x7E] = 
+
+[L34 ASSISTANT]
+`E.call` doesn't return r0, so I'll read the register after the call.
+
+The call isn't returning r0, so I need to read register R0 right after the call. I'll also change the active computation.
+
+[L34 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/probe_r9_ng.py]
+OLD:     active = E.call(e, syms['mpp_bank_page'])['r0'] & 255 if 'mpp_bank_page' in syms else 0
+NEW:     assert E.call(e, syms['mpp_bank_page'])['ok']
+    active = e.u.reg_read(UC_ARM_REG_R0) & 255
+
+[L35 ASSISTANT]
+The NG reply came back clean, with no errors and the expected controls readback, and the NV reply level is 40. Since the code has changed since r6, I need to rerun emulate_v5_extended.py, plus probe_audio_gate. I'm checking how emulate_v5_extended is invoked, and I expect it reads the payload at out/spcnam01-v5-payload.bin.
+
+I'm also running probe_audio_gate with dual input and 250 blocks on the seeded r9 build.
+
+Both NG and NV write paths on r9 read back correctly, and I'm re-running the extended emulation and audio gate probe since the code changed.
+
+[L37 ASSISTANT]
+Both pass. Quick scan of the extended log for any non-OK lines, then I'll write Section 16.
+
+I'm going through the extended log to look for any lines marked not OK.
+
+[L38 ASSISTANT]
+I'll drop the cleanup step; the scratch baseline folder is harmless to leave.
+
+[L39 ASSISTANT]
+All checks are green. Now appending Section 16 to `VERIFICATION-V5.md`.
+
+I'm writing Section 16 now. I also want to flag that the docs (the SPACE-PLATFORM-REFERENCE §2.1 rows and preset.dart) might need updating, though the user didn't ask for that, so it's a follow-up. The research tests test_usb_nam.py and test_restore_supplement.py assume slots 27 to 34, which I should note too.
+
+Next I'm weighing what the firmware flash and app sync do to the preset marker bytes, and whether a full-preset upload would wipe them back to defaults. I'm also checking whether listening.cpp's mute scan still behaves the same with the new marker layout.
+
+[L40 tool Shell: cd /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5 && cat >> VERIFICATION-V5.md <<'EOF'
+
+## 16. r9 (2026-11-19): NAM marker moved to `p[0x7D..0x7F]` (firmwa]
+
+[L41 ASSISTANT FINAL_SUMMARY]
+r9 is built: the NAM marker now lives at bytes 0x7D–0x7F, so CC 29/30 can no longer reset the NAM controls. All 93 verifier checks pass, and audio is identical to r8.
+- Firmware change is exactly 12 single-byte instruction immediates in record(), decode() and the NG/NV writer; no function moved, EQ/SysEx hooks unchanged.
+- Bytes 33–34 restored to stock 50/50 on all 7 slots; levels 87/40/78/89/46/56/70 unchanged; emulated spread 0.21 dB.
+- Emulation proves the new marker is read, the old position is ignored, CC 29/30 garbage has no effect, and NG/NV write to 0x7D–0x7F.
+- r9 SHA-256: be54352c3d0f0b158b0f99ec67b1dc2970fffbc6c843c29e0b136809afadb860; Section 16 appended to VERIFICATION-V5.md.
+
+[L42 ASSISTANT]
+r9 is built and verified. The NAM marker now lives at bytes 0x7D–0x7F, so CC 29/30 from the NUX app can no longer reset the NAM controls.
+
+**Output:** `mighty-tone/firmware/v5/out/NGA30W_SPCNAM01_v5_seeded_r9.bin` (15,009,675 B)
+SHA-256 `be54352c3d0f0b158b0f99ec67b1dc2970fffbc6c843c29e0b136809afadb860`
+
+**Firmware change.** I edited the six sites Section 15.1 listed in `nam_controls.cpp` and `nam_controls_runtime.cpp`, changing 33/34/35 to 0x7D/0x7E/0x7F. In the built binary, that is exactly 12 single-byte instruction offsets:
+- `record()`: 3
+- `decode()`: 2
+- the NG/NV write path: 7
+
+No function moved, and the EQ call and SysEx hook are byte-identical. Before editing, I confirmed the untouched source still rebuilt the r6 ELF exactly. The image builder's code audits and C-runtime check all pass.
+
+**Seeder change.** Bytes 33–34 are back to 50/50, the stock value in the template and all 7 factory presets. The marker is now p[0x7D]=78 and p[0x7E]=1. p[0x7F] keeps its factory value of 7; the firmware only reads it in record mode. The r8 levels (87/40/78/89/46/56/70) are untouched.
+
+**Verification:**
+1. **Verifier:** I made `verify_r9_presets.py`, a copy of the r8 verifier pointed at the new marker location. All 93 checks pass, plus 5 extra checks on the code bytes.
+2. **Slot 0 dump:** p[0x7D]=78, p[0x7E]=1, p[33..34]=50/50, p[84]=87.
+3. **Emulated levels:** every slot matches r8 to 0.01 dB. The spread is 0.21 dB, with 0 faults.
+4. **r8 → r9 diff:** 124 bytes. That is the 12 code bytes, plus bytes 33, 34, 125 and 126 and the record checksum in both copies of all 7 slots.
+5. **SHA-256:** recorded above and in `out/NGA30W_SPCNAM01_v5_seeded_r9.bin.sha256`.
+6. **Report:** Section 16 is appended to `VERIFICATION-V5.md`.
+
+The level check alone can't show which bytes the firmware reads, because the seeded controls equal the defaults. So I added two emulation tests:
+- **Marker location:** with NAM output set to +6 dB, the boost applies with the marker at 0x7D. It is ignored with the marker only at the old 33–34. Junk in bytes 33–34 has no effect.
+- **NG/NV write path:** an app "set controls" message writes the marker to 0x7D–0x7E in all four preset copies and leaves 33–35 alone. A "set record level" message writes it to 0x7F. Before r9, that message overwrote the stock byte 35.
+
+**Decisions and open items:**
+- **No fallback to the old position.** Accepting the old marker at 33–34 as well would let CC 29=78 plus CC 30=1 bring back the coupling r9 removes. As a result, presets saved by r1–r8 load with default NAM controls. Flashing r9 replaces the whole bank, so this only affects a bank restored from a backup.
+- **Full-preset uploads still clear the marker.** CCs are fixed, but a whole-preset upload from the USB editor overwrites bytes 0x7D–0x7F. That needs fixing in the app's `preset.dart`.
+- **Not done:** Section 15.1 step 4, updating `SPACE-PLATFORM-REFERENCE.md` and `preset.dart`. Two research tests, `test_usb_nam.py` and `test_restore_supplement.py`, still expect the old marker bytes; they are not part of the build.
+- **Backups and scratch files:** the r6/r8 build outputs are saved in `out/r8-base/`. A leftover scratch build folder, `out/r9-baseline-build`, can be deleted.

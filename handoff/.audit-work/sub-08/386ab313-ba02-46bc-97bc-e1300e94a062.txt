@@ -1,0 +1,244 @@
+# SOURCE: subagent of 08-2026-10-31-flutter-app-ui-polish-pass: 386ab313-ba02-46bc-97bc-e1300e94a062.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/c7f2442f-1bb6-4aa5-9947-4dc789dfb23e/subagents/386ab313-ba02-46bc-97bc-e1300e94a062.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Oct 31, 2026, 6:30 PM (UTC+5:30)</timestamp>
+<user_query>
+## Complete partially-built UI features
+
+Repo root: `/Users/saket.gaikwad/Guitar` (git root, branch `main`).
+App source: `/Users/saket.gaikwad/Guitar/mighty-tone/`
+
+**Read these files before starting:**
+1. `/Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx`
+2. `/Users/saket.gaikwad/Guitar/mighty-tone/src/ui/components/VersionTimeline.tsx`
+3. `/Users/saket.gaikwad/Guitar/mighty-tone/src/ui/components/LockControls.tsx`
+4. `/Users/saket.gaikwad/Guitar/mighty-tone/src/App.tsx`
+5. `/Users/saket.gaikwad/Guitar/mighty-tone/src/screens/Profile.tsx`
+6. `/Users/saket.gaikwad/Guitar/mighty-tone/src/store/db.ts`
+
+**Design tokens:**
+- Glass card: `bg-[rgba(28,32,52,0.62)] backdrop-blur-xl border border-white/[0.08] rounded-[18px] shadow-[0_8px_24px_rgba(0,0,0,0.35)]`
+- Bottom sheet: `bg-[#171b2c] rounded-t-[26px] border-t border-white/[0.08]`
+- Accent gradient: `bg-gradient-to-br from-[#7C6CFF] to-[#4F8BFF]`
+- text/primary `#F2F3F8`, text/secondary `#9AA0B8`, text/tertiary `#62677E`
+- Chip active: `bg-[rgba(124,108,255,0.25)] border-[#7C6CFF] text-white`
+- Chip inactive: `bg-[#141826] border-white/[0.08] text-[#9AA0B8]`
+- Min touch target: 44px
+
+**Task 1 — Fix tab label (1 line)**
+In `src/App.tsx`, change the `label` prop on the Library TabbarLink from `"Library"` to `"Saved Tones"`.
+
+**Task 2 — Wire VersionTimeline restore**
+In `src/screens/SessionChat.tsx`, the `VersionTimeline` component is rendered with `onRestore={() => {}}`. Wire it properly:
+- `onRestore` should receive the `qrString` from the version.
+- When called, decode the qrString back into a patch using `parseQrString` + `decodePreset` from `src/codec/`, then push a new `ToneCard` into the messages array (type: `tone`) with a regenerated meta (`archetype: 'Restored'`, `confidence: 0`, `ruleTrace: []`, `unknownTerms: []`). Use the existing `saveTone` call pattern already in the file.
+- Check how `VersionTimeline` calls `onRestore` — it passes `qrString: string`. Wire that up.
+
+**Task 3 — Feedback sheet (bottom sheet with chips)**
+Replace the plain text feedback input in `ToneResponseCard` in `SessionChat.tsx` with a proper bottom sheet (portal, like DelayHelper) containing:
+- Drag handle at top.
+- Title row: "How did it sound?" centred, Cancel button left, Send button right (accent color).
+- Section label "Quick tags": a wrapping flex row of selectable chips. Chip labels: `['Muddy','Harsh','Thin','Boomy','Too much gain','Too little gain','Too wet','Too dry','Buried in mix','Too bright','Too dark']`. Tapping toggles selected state. Selected = accent chip style. Multiple can be selected.
+- Section label "Tell me more": a textarea (3 rows, glass bg, rounded-12px) for free text.
+- Section label "Lock blocks (keep these)": same chip row using `BlockKind` labels (Gate/Comp/EFX/Amp/Cab/EQ/Mod/Dly/Rvb). Selected chips = locked. Pre-populate from the parent `locked` state. When Send is pressed, update parent locked state with selected blocks.
+- Section label "Want options?": a row of number chips `['1','2','3','4','5']` — selecting > 1 means user wants that many variants. Single-select.
+- Send button: combine selected tags + free text into a feedback prompt string. If variantCount > 1, append ` Give me ${variantCount} variants.` to the prompt. Then call `handleSend` with this combined string as the prompt (same flow as the regular send). Close the sheet.
+- The sheet is a `createPortal` into `document.body`, rendered fixed bottom-0 full-width, height ~70vh, with dark backdrop.
+- Trigger: the existing "Give feedback" button in the card action row.
+
+**Task 4 — LLM handoff bottom sheet in chat**
+In `SessionChat.tsx`, add a "Ask AI" button to the composer bar (small, next to the send button, only shown when there are tone cards in the session). Tapping it opens a bottom sheet (portal) with:
+- Title "Ask another AI", Close button.
+- Subtitle: "No Gemini key set. Copy this prompt, paste the answer back."
+- Two buttons side by side: "Ask ChatGPT" and "Ask Claude" (both open `https://chatgpt.com` and `https://claude.ai` in a new tab respectively, and copy the handoff prompt to clipboard).
+- "Copied prompt" section showing the generated prompt from `buildHandoffPrompt` (import from `src/llm/handoff.ts`) using the latest user message as the prompt text and current instrument as instrument.
+- "Paste answer" textarea.
+- "Build tone from reply" button: calls `parseHandoffResponse` + `solve` (same logic already in Profile.tsx — copy that pattern), then saves the tone and pushes it as a new ToneCard into messages.
+- Only show the "Ask AI" button when `localStorage.getItem('gemini-key')` is empty or null.
+
+**Constraints:**
+- `npm run verify` must stay green (125 tests).
+- `npm run build` must pass before every push.
+- Do NOT install new npm packages.
+- Do NOT touch Library.tsx, Profile.tsx, IRInventory.tsx, IRPrep.tsx, or SignalChain.tsx.
+
+**Git identity:** `-c user.name="Saket Gaikwad" -c user.email="saketgaikwad-max@users.noreply.github.com"`
+**Push:** `required_permissions: all`. Push to `origin main` when all 4 tasks are done.
+
+**Report back:** list of files changed, commit hash, any issues.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the relevant files to understand the codebase structure.
+
+[L4 ASSISTANT]
+Now let me check the codec files and the handoff file to understand the imports needed.
+
+[L6 ASSISTANT]
+Now I have enough context to implement all four tasks. Let me also check what `BlockKind` looks like:
+
+[L8 ASSISTANT]
+Now I have all the context I need. Let me implement all 4 tasks:
+
+[L9 ASSISTANT]
+**Task 1 — Fix tab label:**
+
+[L9 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/App.tsx]
+OLD:           label="Library"
+NEW:           label="Saved Tones"
+
+[L10 ASSISTANT]
+Now let me rewrite `SessionChat.tsx` to implement Tasks 2, 3, and 4:
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD: import { useEffect, useRef, useState } from 'react';
+import { describePatch } from '../codec/describe.ts';
+import type { BlockKind } from '../contracts/blocks.ts';
+import type { Patch } from '../contracts/patch.ts';
+import type { ToneMeta } from '../engine/index.ts';
+import { encodePreset } fro
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD: import { useEffect, useRef, useState } from 'react';
+import { describePatch } from '../codec/describe.ts';
+import type { BlockKind } from '../contracts/blocks.ts';
+import type { Patch } from '../contracts/patch.ts';
+import type { ToneMeta } from '../engine/index.ts';
+import { encodePreset } fro
+
+[L13 ASSISTANT]
+Now let me add the BLOCK_KIND_LABELS constant and the feedback/handoff sheet components. First let me add the constants after the existing ones:
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD: // ── signal chain pill labels ──────────────────────────────────────────────────
+const CHAIN_LABELS: Record<BlockKind, string> = {
+  gate: 'Gate',
+  comp: 'Comp',
+  efx: 'EFX',
+  amp: 'Amp',
+  cab: 'Cab',
+  eq: 'EQ',
+  mod: 'Mod',
+  dly: 'Dly',
+  rvb: 'Rvb',
+};
+NEW: // ── signal chain pill lab
+
+[L14 ASSISTANT]
+Now wire up the `ToneResponseCard` to use these sheets. I need to update its props and usage. First, update the `ToneResponseCardProps` interface and the component:
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD: interface ToneResponseCardProps {
+  card: ToneCard;
+  sessionId: number | null;
+  isExpanded: boolean;
+  onToggleExpand: () => void;
+  onSave: () => Promise<void>;
+  onSaveVariant: (patch: Patch, qrString: string) => Promise<void>;
+  onApplyDelay: (byte: number, modelId: string) => Promise<void
+
+[L15 ASSISTANT]
+Now replace the feedback input block and version timeline stub:
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:       {/* ── Feedback input ── */}
+      {showFeedback && (
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={feedback}
+            onChange={e => setFeedback(e.target.value)}
+            placeholder="What would you change?"
+            className="
+
+[L16 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:       {/* ── Version history ── */}
+      {isExpanded && card.toneId > 0 && (
+        <VersionTimeline toneId={card.toneId} onRestore={() => {/* TODO */}} />
+      )}
+NEW:       {/* ── Version history ── */}
+      {isExpanded && card.toneId > 0 && (
+        <VersionTimeline toneId={card.toneId}
+
+[L17 ASSISTANT]
+Now update the `SessionChat` component to add the `handleRestore` function, pass new props to `ToneResponseCard`, add handoff sheet, and add "Ask AI" button. Let me replace the relevant sections:
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:   const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
+  const [locked, setLocked] = useState<BlockKind[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
+NEW:   const [expandedCardId, setExpandedCardId] = u
+
+[L18 ASSISTANT]
+Now add the `handleRestore` and `handleFeedback` functions after `handleSend`:
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:   function handleKeyDown(e: React.KeyboardEvent) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void handleSend();
+    }
+  }
+NEW:   function handleKeyDown(e: React.KeyboardEvent) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void ha
+
+[L19 ASSISTANT]
+Now update the `ToneResponseCard` usage in the render to pass the new props:
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:               <ToneResponseCard
+                card={card}
+                sessionId={sessionId}
+                isExpanded={expandedCardId === card.id}
+                onToggleExpand={() => setExpandedCardId(expandedCardId === card.id ? null : card.id)}
+                onSave={() => handleSav
+
+[L20 ASSISTANT]
+Now add the "Ask AI" button in the composer bar, and the HandoffSheet render:
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/src/screens/SessionChat.tsx]
+OLD:       {/* Composer bar */}
+      <div className="border-t border-white/[0.08] bg-[#141826] p-3 flex items-end gap-2">
+        <textarea
+          rows={1}
+          placeholder="Describe a tone… (hold 🎙 to dictate)"
+          value={input}
+          onChange={e => setInput(e.target.value)}
+    
+
+[L21 ASSISTANT]
+Now let's run the build to check for errors:
+
+[L22 ASSISTANT]
+Build passes. Now let's run the tests:
+
+[L23 ASSISTANT]
+125/125 tests passing. Now let's commit and push:
+
+[L25 ASSISTANT FINAL_SUMMARY]
+All 4 tasks are done, tests green (125/125), build passes, pushed to origin main at commit `5451de3`.
+
+**Files changed:** `mighty-tone/src/App.tsx`, `mighty-tone/src/screens/SessionChat.tsx`
+
+- **Task 1** — Library tab label changed to "Saved Tones"
+- **Task 2** — `VersionTimeline.onRestore` wired: decodes the `qrString` via `parseQrString` + `decodePreset`, saves a new tone (archetype: 'Restored'), and pushes a new ToneCard into messages
+- **Task 3** — Feedback "Give feedback" button now opens a full bottom-sheet portal with: drag handle, quick-tag chips, free-text textarea, lock-blocks chip row (pre-populated from `locked` state), variant-count chips (1–5), and Send wires everything into a combined `handleFeedbackSend` call
+- **Task 4** — "Ask AI" button appears in the composer bar when there are tone cards and no Gemini key is set; opens a handoff sheet with ChatGPT/Claude links, prompt display, paste textarea, and "Build tone from reply" using the Profile.tsx `solve` pattern
+
+[L26 ASSISTANT]
+All 4 tasks are done — 125/125 tests passing, build clean, pushed to `origin main` at commit `5451de3`.
+
+**Files changed:**
+- `mighty-tone/src/App.tsx`
+- `mighty-tone/src/screens/SessionChat.tsx`
+
+Here's what was implemented:
+
+- **Task 1** — One-liner: Library tab label → `"Saved Tones"`
+- **Task 2** — `VersionTimeline.onRestore` is now wired: it decodes the `qrString` via `parseQrString` + `decodePreset`, saves a new tone with `archetype: 'Restored'`, and pushes a new ToneCard into the messages array
+- **Task 3** — "Give feedback" opens a `createPortal` bottom-sheet with a drag handle, quick-tag chips (11 labels, multi-select), a free-text textarea, a "Lock blocks" chip row (all 9 `BlockKind`s, pre-populated from `locked` state), variant-count number chips (1–5), and a Send button that combines everything into a prompt and calls `handleFeedbackSend` (which also updates `locked` state and runs a full `generateToneAsync`)
+- **Task 4** — "Ask AI" button appears in the composer bar when `toneCards.length > 0 && !gemini-key`; opens a handoff sheet with "Ask ChatGPT" / "Ask Claude" buttons (copy prompt + open tab), a read-only prompt display, a paste textarea, and "Build tone from reply" using `parseHandoffResponse` + `solve` (same pattern as Profile.tsx)

@@ -1,0 +1,156 @@
+# SOURCE: subagent of 3e55b431-a6fb-41f9-9caf-ff8b77389b23: 90f629e1-e589-4ea8-9ade-cfbe28351e3a.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/3e55b431-a6fb-41f9-9caf-ff8b77389b23/subagents/90f629e1-e589-4ea8-9ade-cfbe28351e3a.jsonl
+
+[L1 USER]
+<timestamp>Thursday, Nov 26, 2026, 5:04 PM (UTC+5:30)</timestamp>
+<user_query>
+Write /Users/saket.gaikwad/Guitar/HANDOFF.md, a document that lets a fresh Claude (Claude Code or claude.ai Projects, different account, possibly different machine) continue this project with full context. Do not commit or push. Do not modify other files.
+Read first: README.md, mighty-tone/app/CLAUDE.md, mighty-tone/app/STATUS.md, .cursor/rules/*.mdc, .cursor/skills/space-tones-context/SKILL.md, .claude/settings.local.json (do not copy secret values), .cursor/mcp.json (list servers and how they're launched, redact secrets), mighty-tone/docs/ (esp SPACE-PLATFORM-REFERENCE.md, FIRMWARE-HANDOFF-V3.md, FIRMWARE-MOD-RESEARCH.md, NORTH-STAR-VISION.md — reference, don't duplicate), composition/ overview, tools/, and `git log --oneline -30`.
+HANDOFF.md should contain: project overview (sub-projects: mighty-tone Flutter app 'Space Tones', NUX firmware RE/mod, composition/music tooling, GarageBand bridge); directory map; current status and open threads; the hard rules (no-guessing firmware rule, doc precedence, North Star check) rewritten as instructions to Claude; required MCP servers (REA, musicxml-abc, garageband-bridge, figma) and setup steps; environment setup (python venv + deps, flutter, firmware toolchain) inferred from files; Cursor-specific items that won't carry over (model-selection rule referencing Cursor subagents, Cursor agent transcripts) and their Claude equivalents. Keep it tight and actionable. Also create a root-level CLAUDE.md if none exists at /Users/saket.gaikwad/Guitar/CLAUDE.md, short, pointing to HANDOFF.md and stating the hard rules, so Claude Code auto-loads it. Report what you wrote.
+</user_query>
+
+[L4 ASSISTANT]
+I still need a few more pieces: the current state at the top of the firmware handoff V3, the build_elf.sh toolchain, and the mighty-tone package.json. The commits point to a web app built with Vite, so I'll also check docs/HANDOFF.md.
+
+[L5 ASSISTANT]
+I'm checking the source tree's build_link_firmware.py to see which toolchain the firmware uses, probably arm-none-eabi-gcc. I'll look at BUILD-STATUS for the toolchain too, and run a quick grep to see whether the emulators depend on unicorn.
+
+[L6 ASSISTANT]
+I'm checking whether v5/src is actually empty, since the listing only showed the v5/out header and I can't tell if the src directory exists or is a symlink. The rule refers to v5/src/target/link, so I want to confirm that path before going further.
+
+[L7 ASSISTANT]
+Enough context; writing the two files.
+
+[L7 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/HANDOFF.md]
+# HANDOFF — Guitar workspace (for a fresh Claude)
+
+Written 2026-11-26 from a Cursor session. Purpose: let Claude Code or a claude.ai Project (possibly a different account/machine) pick up with full context. This file **points to** the authoritative docs; it does not duplicate them.
+
+Owner: Saket. Hardware: **NUX Mighty Space NGA-30W** guitar amp (NXP i.MX RT1176, Cortex-M7 @ 1 GHz + M4, 2 MB SRAM, 16 MB SDRAM at `0x80000000`).
+
+---
+
+## 1. Hard rules (follow these, no exceptions)
+
+1. **No guessing about firmware.** Every claim about NUX/SPCNAM01 firmware internals (addresses, structs, SysEx/CC handlers, preset bytes, audio chain) must cite one of the sources below. If it's not there, say "we need to check the RE" and query the REA MCP server. Never write "I think" or "probably" about firmware internals.
+2. **Doc precedence** (higher wins):
+   1. `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — authoritative platform spec (CC map §1.6–1.7, N-family SysEx framing §1.6.4, preset layout §2)
+   2. `mighty-tone/firmware/v5/src/target/link/*.cpp` — our actual source; wins over docs for V5 behaviour
+   3. `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — living session log + current state table (top of file)
+   4. `mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md` — chip details, hooks, REA findings
+   5. Direct REA output (Ghidra disassembly/decompile of the NUX binary)
+   - Known stale spot: SPACE-PLATFORM-REFERENCE §2.1/§2.4 describes r6 for bytes 33–35/125–127; r9+ moved the NAM marker to `p[125..127]` (see `mighty-tone/app/CLAUDE.md` and `docs/EXECUTION-PLAN.md` §1.8).
+3. **North Star check.** Evaluate every firmware decision against `mighty-tone/docs/NORTH-STAR-VISION.md` (one NAM amp core; upgrade everything around it; multiple simultaneous NAM instances are impossible on this hardware). If a change conflicts, flag it explicitly **before** implementing.
+4. **Never-send list** (full list in `.cursor/skills/space-tones-context/SKILL.md` §2): CC 29, CC 30, CC 83, CC 90/91/92 (taken), and `0x75 30 slot` for saving on V5 (use NS op2). Out-of-range NAM tone values (CC 23–28) silently reset all six.
+5. **Don't brick the amp.** Never flash, or tell the user to flash, an unverified binary. Each release has a SHA-256 and a verification report; keep the revert image path handy.
+6. Any agent/sub-task touching firmware must read the three docs in rule 2 (items 1, 3, 4) before analysis or code changes.
+7. Secrets: never print or ask for the GitHub token (macOS Keychain) or the user's Gemini key (stored only in the app on-device).
+
+---
+
+## 2. Sub-projects
+
+| Sub-project | Where | What |
+|---|---|---|
+| **Space Tones** (Flutter app) | `mighty-tone/app/` | BLE MIDI controller for the amp running our SPCNAM01 firmware. Riverpod, go_router (5 tabs), `flutter_reactive_ble` (not flutter_blue_plus — licence), Hive, Boss-style dark theme. Agent guide: `mighty-tone/app/CLAUDE.md`. |
+| **Mighty Tone Generator** (web PWA) | `mighty-tone/` root (`src/`, `tests/`, `knowledge/`, Vite) | React+Vite+TS+Konsta PWA, deployed to GitHub Pages. Generates NUX QR patches from prompts, IR prep tool, sessions. Most recent git commits are here. Guide: `mighty-tone/docs/HANDOFF.md`, `docs/STATUS.md`, `docs/DECISIONS.md`. |
+| **NUX firmware RE / mod (SPCNAM01 V5)** | `mighty-tone/firmware/` | Custom firmware putting a NAM (A2-Lite) amp model into the Mighty Space, based on Santismo's mighty-nam (Plug Pro). Ghidra/REA snapshots, Unicorn emulators, probes, seeded preset banks, release binaries. |
+| **Composition / music tooling** | `composition/`, `tools/`, root `*.py` | music21-based guitar arranging (section1 variations, raga/western/pro), motif/voicing/rhythm libraries, fretboard helper, "Neither Shore" song MIDI/WAV export and render scripts. |
+| **GarageBand bridge** | external: `~/garageband-llm-bridge/` (MCP server) + root `GarageBand-*.txt/.md` | Drives GarageBand via macOS UI automation; tab/score → MIDI; imports the composed MIDI. |
+
+---
+
+## 3. Directory map (main items only)
+
+```
+Guitar/
+├── HANDOFF.md, CLAUDE.md          ← you are here
+├── README.md                      (one-liner)
+├── composition/                   music21 scripts + .musicxml/.abc/.mid outputs, *_library.md
+├── tools/                         fretboard.py, composer_profile.md, hamsadhwani_fretboard.md
+├── ns_compose.py, ns_claude.py, render_neither_shore.py, export_neither_shore_*.py, midi_expression.py
+├── neither-shore*.mid/.wav, ns2-*/ns3-*.mid   rendered song variants
+├── GarageBand-import.txt, GarageBand-ns2-setup.md, GarageBand-variants.txt
+├── fixtures/                      NUX QR / preset screenshots
+├── .cursor/rules/*.mdc            firmware-re-truth (rule 1–3 above), agent-model-selection
+├── .cursor/skills/space-tones-context/SKILL.md   project quick-start + never-do rules (READ IT)
+├── .cursor/mcp.json               project MCP servers
+└── mighty-tone/
+    ├── app/                       Flutter "Space Tones" (CLAUDE.md, STATUS.md, lib/, test/)
+    ├── src/ tests/ knowledge/ tools/ public/ design/ mockups/   web PWA
+    ├── docs/                      all specs/plans (see §1 precedence; also AI-TONE-GENERATION.md,
+    │                              DSP-EFFECTS-LIBRARY-SPEC.md, EXECUTION-PLAN.md, TONE3000-API.md)
+    ├── research/                  reference material
+    └── firmware/
+        ├── NGA30W_SPCNAM01_v5_seeded_r22.bin (+ .sha256)   latest release
+        ├── NGA30W_SPCNAM01_v5.bin                          r21 revert image
+        ├── rea-*.snapshot, rea-*.md, space-re-*.json/.md   RE outputs
+        ├── mighty-nam-space/                               upstream-derived source tree
+        └── v5/
+            ├── src/target/link/*.cpp    OUR firmware source (authoritative for V5)
+            ├── src/tools/build_link_firmware.py, build_elf.sh
+            ├── emulate_v5*.py, probe_*.py, verify_r*.py, seed_v5_bank_r*.py
+            ├── VERIFICATION-V5.md
+            └── out/                     build outputs per revision
+```
+
+---
+
+## 4. Current status &
+
+[L7 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/CLAUDE.md]
+# CLAUDE.md — Guitar workspace
+
+Start with **`HANDOFF.md`** (project map, status, MCP + env setup). Then `.cursor/skills/space-tones-context/SKILL.md`.
+
+## Hard rules
+
+1. **No guessing about firmware.** Every claim about NUX/SPCNAM01 internals must cite a source below or REA output. If it isn't documented, say "we need to check the RE" and use the REA MCP server. Never "I think"/"probably".
+2. **Doc precedence:** `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` (always wins) → `mighty-tone/firmware/v5/src/target/link/*.cpp` (wins for V5 behaviour) → `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` → `mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md` → direct REA output.
+3. **North Star:** check firmware decisions against `mighty-tone/docs/NORTH-STAR-VISION.md`; flag conflicts before implementing.
+4. **Never send** CC 29, 30, 83, 90/91/92, or `0x75 30 slot` (save on V5 = NS op2). Never flash unverified binaries.
+5. Firmware sub-tasks must read SPACE-PLATFORM-REFERENCE, FIRMWARE-HANDOFF-V3 and FIRMWARE-MOD-RESEARCH first; use the strongest model for them.
+6. App work: read `mighty-tone/app/CLAUDE.md` first. Never print/request secrets (GitHub token, Gemini key). Don't commit/push unless asked.
+
+[L7 ASSISTANT FINAL_SUMMARY]
+Created root HANDOFF.md (full continuation guide) and a short root CLAUDE.md pointing to it with the hard rules. Nothing committed; no other files touched.
+
+[L8 ASSISTANT]
+I created two new files and changed nothing else. Nothing was committed or pushed.
+
+**`/Users/saket.gaikwad/Guitar/HANDOFF.md`** (about 170 lines) has eight sections:
+1. **Hard rules, written as instructions to Claude:**
+   - No guessing about firmware: if it isn't in the docs, say "we need to check the RE" and use REA.
+   - Doc precedence: the platform reference first, then our V5 source, then the V3 handoff, then the mod research doc, then direct REA output.
+   - Check every firmware decision against the North Star and flag conflicts before implementing.
+   - Never send CC 29, 30, 83 or 90–92, and never use `0x75 30 slot` to save on V5.
+   - Never flash an unverified binary.
+   - Firmware sub-tasks must read the three firmware docs first.
+   - Never print or ask for secrets.
+
+   It also flags one known stale spot: the platform reference still describes bytes 33–35 and 125–127 as they were in r6.
+2. **Sub-projects:** the Space Tones Flutter app, the firmware RE/mod, composition tooling and the GarageBand bridge. It also covers the React web app at the `mighty-tone/` root (the Mighty Tone Generator). That one wasn't on your list, but all 30 recent commits are there.
+3. **Directory map.**
+4. **Current status and open threads:**
+   - Firmware r22 is built and verified but not yet flashed; r21 is on the amp.
+   - The new effect-slot firmware code (tremolo, phaser, auto-wah) is written but not compiled into r22.
+   - The Flutter app has never been compiled on a device. Its `STATUS.md` and the V3 handoff disagree, so the doc tells the next Claude to check them against the current code.
+   - Most of the workspace is untracked in git.
+5. **MCP servers:** rea, musicxml-abc, garageband-bridge and figma, with how each is launched today and ready-to-run `claude mcp add` commands. It also covers what a claude.ai Project can't do (it can't run these local servers).
+6. **Environment setup**, inferred from files:
+   - A Python 3.13 venv with music21 and numpy for composition, plus unicorn, capstone, keystone and lief for the firmware emulators.
+   - Flutter, which is not installed on this Mac.
+   - Node and npm for the web app.
+   - The `arm-none-eabi` toolchain (not on PATH) with `build_elf.sh`.
+   - JDK 21 and Ghidra 12.1.4 for REA.
+7. **Cursor-only items and their Claude equivalents:** the two rules, the context skill, agent transcripts (not portable, but their conclusions are in the V3 handoff), MCP tool names and the Keychain git permission.
+8. **First steps for a new session.**
+
+**`/Users/saket.gaikwad/Guitar/CLAUDE.md`** is new, since none existed. It's short, points to `HANDOFF.md`, and restates the hard rules so Claude Code loads them automatically.
+
+**Secrets:** none of the MCP configs held secret values. The REA server is set up in your user-level `~/.cursor/mcp.json`, not the project one. I listed the `.claude/settings.local.json` permissions without copying anything sensitive.
+
+**Before relying on it:** I read the large docs (platform reference, firmware research, V3 handoff) only in part. Mostly I read their opening sections and current-state tables, and the handoff points to them rather than repeating them. The Python packages and firmware build steps are inferred from imports and scripts, not from a requirements file, so check them against `firmware/BUILD-STATUS.md`.
+
+I'm about to write the report, and I want to be upfront that I didn't read every doc in full. I went through the spec docs that were referenced, but mostly just their opening sections.
+

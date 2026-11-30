@@ -1,0 +1,176 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: 4b93ab87-f99e-4c37-8499-273097136c22.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/4b93ab87-f99e-4c37-8499-273097136c22.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 11, 2026, 1:44 PM (UTC+5:30)</timestamp>
+<user_query>
+Make targeted additions to CLAUDE.md at /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md. Read the file first, then add only the new sections below. Do not modify existing content.
+
+## Add after the 'Signal chain reality' section (around line 50)
+
+```
+### Amp+cab captures (DELIVER NOW — zero firmware work)
+
+TONE3000 hosts combined amp+cab captures (gear_type == 'amp-cab' / 'amp_cab'). These train on the full amp+cab chain in one A2-Lite model. When loaded:
+- The NAM slot runs the combined model (amp tone + cab colour in one pass)
+- The separate Cab IR slot MUST be auto-bypassed (otherwise you double-apply cabinet colouration)
+- App UI: when gear_type == NamGearType.ampCab, show a 'Cab bypassed — combined capture' badge on the cab chain block
+- AmpNotifier.loadCapture() should detect ampCab and call bypassSlot(cabSlotIndex) automatically
+- This is the V1 answer to 'two NAM blocks for amp + cab' — zero firmware change required
+- tone3000_catalog.dart already parses both 'amp-cab' and 'amp_cab' → NamGearType.ampCab (line 92-95)
+```
+
+## Add a new 'Firmware Roadmap' section after the Upstream section
+
+```
+## Firmware Roadmap
+
+### V1 (current — SPCNAM01)
+1 NAM amp block. All other DSP is stock NUX. Chain reorder works. Ready to flash.
+
+### V1.1 (2-4 firmware days — port NAMLNK30 from upstream)
+Adds a movable Stock Amp block alongside NAM. Zero RAM cost. Enables:
+  [Drive DSP] → [NAM Amp] → [Stock Amp tone-stack] → [Cab IR] → [EQ] → [Mod] → [Delay] → [Reverb]
+Port: pull the NAMLNK30 826cf3e delta from upstream, re-run space_prepare.py address translation, update space_image_builder.py.
+
+### V2 (rolling DSP upgrades via NAMLNK13 FX-block ABI)
+Priority order:
+1. DaisySP ReverbSc — replace stock Hall overlay (highest musical ROI)
+2. 4-6 band parametric EQ biquad — replaces fixed-frequency graphic EQ (peq_model.dart is already built for V2)
+3. Additional DaisySP mod/drive algorithms per release
+Use the proven fx_blocks.ld ABI from NAMLNK13. Add one effect at a time via the running plugin backlog.
+
+### V3 (modular plugin system — ~20-24 firmware days)
+Single-user-plugin slot architecture:
+- Reserve one overlay window as a user-plugin slot
+- New 16KB flash sector (~0x303a8000) to hold 4 user plugins + manifest
+- NP SysEx family: NP_INSTALL, NP_LIST, NP_ACTIVATE, NP_UNINSTALL
+- App: Plugin catalog screen (github-hosted JSON manifest), install over BLE, CPU/RAM meter per plugin
+- This is the differentiator over santismo: live-install community DSP without full reflash
+- Plugin authoring: Faust DSP compiler → same Zig toolchain → 4KB .overlay binary
+
+### SEMC/SDRAM (hardware probe required before committing)
+The Space has fsl_semc.c (external memory controller) not present on Plug Pro. If NUX populated SDRAM:
+- A second NAM instance (84KB) could live in SDRAM, enabling dual-NAM (amp drive + amp)
+- HOWEVER: SDRAM access latency vs M7 DTCM could blow the audio IRQ deadline even if present
+- BEFORE any dual-NAM firmware work: build a diagnostic SysEx image that probes the SEMC window
+- Probability SDRAM is present AND fast enough: ~30%. Do not commit to dual-NAM roadmap until confirmed.
+
+### Ruled out (do not revisit)
+- Custom smaller NAM arch for cab slot: IR convolution is strictly better quality for less RAM and CPU
+- Time-multiplexed single NAM instance: state-swap bandwidth is 20x the audio block budget
+- M4 audio processing: M4 FPv4-SP is 2.5x slower, no IPC infrastructure, infeasible
+- Replacing all 40 stock overlays at once: treat as rolling plugin backlog instead
+```
+
+Return: confirm file updated, line count before/after.
+</user_query>
+
+[L2 ASSISTANT]
+Let me read the CLAUDE.md file first, then make the targeted additions.
+
+[L3 ASSISTANT]
+Now I'll make both targeted additions. First, inserting the amp+cab section after the Signal chain reality content (before `### CPU + RAM constraint`), then adding the Firmware Roadmap section after Upstream.
+
+Now I understand the file. I need to:
+1. Count lines before: The file has content up to line 220 based on the read output.
+2. Add the "Amp+cab captures" section after the "Signal chain reality" section (around line 50)
+3. Add a new "Firmware Roadmap" section after the "Upstream" section
+
+Let me look at the actual file content more carefully.
+
+Looking at the file:
+- Line ~26: `### Signal chain reality` begins
+- Around line 50 is `### CPU + RAM constraint (critical)` - so I need to add the new section BETWEEN "Signal chain reality" and "CPU + RAM constraint"
+Pinpointing the exact insertion points: the new "Amp+cab captures" section should sit between the end of "Signal chain reality" (around line 43) and "CPU + RAM constraint" (line 50), while "Firmware Roadmap" should follow the "Upstream" section, which wraps up near line 186 before a divider. I need to verify these line numbers against the actual file read before making the edits.
+
+For the medium-term roadmap, I'm noting that porting DaisySP Reverb would be the highest-value firmware upgrade (~1 week of work), while dual-NAM support is blocked by RAM constraints (644 bytes free vs 84,024 needed) unless SEMC SDRAM is confirmed available. I should clarify that only one NAM amp block slot exists dedicated to amp capture — other slots like drive, gate, and comp stay on stock NUX overlays rather than presenting every slot as a TONE option.
+
+I'm also working out where in the document to insert a new "Amp+cab captures" section — it needs to land right before the "CPU + RAM constraint" heading, following the note about Cab slot IR loading supporting custom IRs from phone storage into the 20 user IR slots.
+
+For the Reference Codebases section, I'm noting the santismo/mighty-nam repo details — its local clone path, the SPCNAM01 Space-translated fork via space_prepare.py, the current upstream NAMLNK30 baseline, and the porting workflow of pulling deltas and re-running address translation. I need to insert the Firmware Roadmap section right after this, before the "READ ONLY" reference codebases list begins.
+
+[L4 ASSISTANT]
+**Before: 219 lines.** Now making both edits:
+
+[L4 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: ### CPU + RAM constraint (critical)
+NEW: ### Amp+cab captures (DELIVER NOW — zero firmware work)
+
+TONE3000 hosts combined amp+cab captures (gear_type == 'amp-cab' / 'amp_cab'). These train on the full amp+cab chain in one A2-Lite model. When loaded:
+- The NAM slot runs the combined model (amp tone + cab colour in one pass)
+- The separate Cab IR slot MUST be auto-bypassed (otherwise you double-apply cabinet colouration)
+- App UI: when gear_type == NamGearType.ampCab, show a 'Cab bypassed — combined capture' badge on the cab chain block
+- AmpNotifier.loadCapture() should detect ampCab and call bypassSlot(cabSlotIndex) automatically
+- This is the V1 answer to 'two NAM blocks for amp + cab' — zero firmware change required
+- tone3000_catalog.dart already parses both 'amp-cab' and 'amp_cab' → NamGearType.ampCab (line 92-95)
+
+### CPU + RAM constraint (critical)
+
+[L5 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD:   - Porting upstream changes: pull delta, re-run space_prepare.py address translation, update space_image_builder.py
+
+---
+
+## Reference Codebases (READ ONLY — do not modify)
+NEW:   - Porting upstream changes: pull delta, re-run space_prepare.py address translation, update space_image_builder.py
+
+---
+
+## Firmware Roadmap
+
+### V1 (current — SPCNAM01)
+1 NAM amp block. All other DSP is stock NUX. Chain reorder works. Ready to flash.
+
+### V1.1 (2-4 firmware days — port NAMLNK30 from upstream)
+Adds a movable Stock Amp block alongside NAM. Zero RAM cost. Enables:
+  [Drive DSP] → [NAM Amp] → [Stock Amp tone-stack] → [Cab IR] → [EQ] → [Mod] → [Delay] → [Reverb]
+Port: pull the NAMLNK30 826cf3e delta from upstream, re-run space_prepare.py address translation, update space_image_builder.py.
+
+### V2 (rolling DSP upgrades via NAMLNK13 FX-block ABI)
+Priority order:
+1. DaisySP ReverbSc — replace stock Hall overlay (highest musical ROI)
+2. 4-6 band parametric EQ biquad — replaces fixed-frequency graphic EQ (peq_model.dart is already built for V2)
+3. Additional DaisySP mod/drive algorithms per release
+Use the proven fx_blocks.ld ABI from NAMLNK13. Add one effect at a time via the running plugin backlog.
+
+### V3 (modular plugin system — ~20-24 firmware days)
+Single-user-plugin slot architecture:
+- Reserve one overlay window as a user-plugin slot
+- New 16KB flash sector (~0x303a8000) to hold 4 user plugins + manifest
+- NP SysEx family: NP_INSTALL, NP_LIST, NP_ACTIVATE, NP_UNINSTALL
+- App: Plugin catalog screen (github-hosted JSON manifest), install over BLE, CPU/RAM meter per plugin
+- This is the differentiator over santismo: live-install community DSP without full reflash
+- Plugin authoring: Faust DSP compiler → same Zig toolchain → 4KB .overlay binary
+
+### SEMC/SDRAM (hardware probe required before committing)
+The Space has fsl_semc.c (external memory controller) not present on Plug Pro. If NUX populated SDRAM:
+- A second NAM instance (84KB) could live in SDRAM, enabling dual-NAM (amp drive + amp)
+- HOWEVER: SDRAM access latency vs M7 DTCM could blow the audio IRQ deadline even if present
+- BEFORE any dual-NAM firmware work: build a diagnostic SysEx image that probes the SEMC window
+- Probability SDRAM is present AND fast enough: ~30%. Do not commit to dual-NAM roadmap until confirmed.
+
+### Ruled out (do not revisit)
+- Custom smaller NAM arch for cab slot: IR convolution is strictly better quality for less RAM and CPU
+- Time-multiplexed single NAM instance: state-swap bandwidth is 20x the audio block budget
+- M4 audio processing: M4 FPv4-SP is 2.5x slower, no IPC infrastructure, infeasible
+- Replacing all 40 stock overlays at once: treat as rolling plugin backlog instead
+
+---
+
+## Reference Codebases (READ ONLY — do not modify)
+
+[L8 ASSISTANT FINAL_SUMMARY]
+CLAUDE.md updated successfully. Line count: **219 → 270** (+51 lines). Both sections were inserted cleanly with no modification to existing content:\n- `### Amp+cab captures (DELIVER NOW — zero firmware work)` inserted at line 50, directly before the existing `### CPU + RAM constraint` section\n- `## Firmware Roadmap` (V1 through Ruled out) inserted at line 200, between the `## Upstream` section and `## Reference Codebases`
+
+[L9 ASSISTANT]
+File updated. Here's the summary:
+
+**Line count: 219 → 270** (+51 lines)
+
+Both sections were added with zero modification to existing content:
+
+| Section | Location |
+|---|---|
+| `### Amp+cab captures (DELIVER NOW — zero firmware work)` | Line 50 — inserted after the Signal chain reality section, before `### CPU + RAM constraint` |
+| `## Firmware Roadmap` (V1 → V1.1 → V2 → V3 → SEMC/SDRAM → Ruled out) | Line 200 — inserted after the `## Upstream` section, before `## Reference Codebases` |

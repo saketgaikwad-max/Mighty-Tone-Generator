@@ -1,0 +1,126 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: b4798343-ff8a-492f-80bd-47213f689c47.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/b4798343-ff8a-492f-80bd-47213f689c47.jsonl
+
+[L1 USER]
+<timestamp>Sunday, Nov 22, 2026, 2:26 PM (UTC+5:30)</timestamp>
+<user_query>
+Wire the BLE transport layer for the Space Tones Flutter app. The app controls a NUX Mighty Amp (SPCNAM01 firmware) over BLE MIDI. Right now parameter changes in the UI go nowhere — nothing is transmitted to the amp. Your job is to make the protocol layer real.
+
+App is at `/Users/saket.gaikwad/Guitar/mighty-tone/app/`
+
+## Read first (understand existing architecture)
+
+- `lib/core/protocol/ble_midi_service.dart` — BLE MIDI scanner/connector
+- `lib/core/protocol/midi_protocol.dart` — MIDI message encoding
+- `lib/core/protocol/nam_protocol.dart` — NAM-specific CC mappings
+- `lib/core/protocol/tone3000_client.dart` — TONE3000 catalog client
+- `lib/core/state/amp_state.dart` — amp state Riverpod notifier (source of truth)
+- `lib/core/state/connection_state.dart` — BLE connection state (note: `onError` was renamed `onBleError` to avoid Riverpod StateNotifier conflict)
+- `lib/core/models/chain.dart` — Chain and ChainBlock models
+- `lib/core/models/effect.dart` — effect/block type definitions
+- `lib/core/models/preset.dart` — Preset model
+- `lib/core/theme/boss_theme.dart` — design tokens (for any UI you touch)
+- `lib/features/settings/settings_modules.dart` — may contain firmware/BLE settings
+- `docs/FIRMWARE-HANDOFF-V3.md` or the latest `FIRMWARE-HANDOFF*.md` in `mighty-tone/docs/` — read the MIDI CC map for SPCNAM01
+
+## Firmware MIDI protocol (SPCNAM01 V5)
+
+The SPCNAM01 firmware is a NUX Mighty Amp running a custom V5 hook. It listens for MIDI CCs over BLE MIDI. Key CCs to understand before wiring:
+
+Read `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` (or whichever FIRMWARE-HANDOFF file is most recent) for the full CC map. If that file is missing, check `FIRMWARE-HANDOFF.md` and `FIRMWARE-HANDOFF-V2.md`. The key parameters include:
+- Patch select CC
+- Amp gain CC
+- Amp level CC
+- NAM parameters (gain, bass, mid, treble, level, mix)
+- Block bypass CCs
+- Cab IR selection
+
+Also read `mighty-tone/firmware/v5/seed_v5_bank_r20.py` (or r21) to understand the parameter layout (p[] array indices and what they map to).
+
+## What to build
+
+### 1. Parameter change → BLE CC transmission
+
+In `amp_state.dart`, when any parameter changes (NAM gain, level, bass, mid, treble, block bypass, etc.), it should:
+1. Check if BLE is connected (via `connection_state.dart` provider)
+2. If connected, encode the parameter change as the appropriate MIDI CC message
+3. Send it over BLE via `ble_midi_service.dart`
+
+Use Riverpod listeners or a side-effect in the state notifier. Keep it clean — the state update and the BLE send should happen atomically from the UI perspective.
+
+### 2. Patch switch → BLE program change
+
+When the user switches to a different patch slot (bank A slot 1 → slot 2, etc.):
+- Send the appropriate program change or CC to select that slot
+- Read the new patch state back from the amp (or update local state to match what was sent)
+
+### 3. SAVE TO AMP
+
+The SAVE TO AMP button in the patch header currently does nothing. Wire it:
+- Dump the entire current patch parameter state as a sequence of MIDI CCs to the amp
+- Show a brief "Saved" confirmation in the UI (simple SnackBar or brief overlay is fine)
+
+### 4. Connection flow
+
+In `connection_state.dart` and `ble_midi_service.dart`, ensure:
+- The app scans for BLE devices with the NUX Mighty Amp service UUID
+- When it finds the amp, it auto-connects (or shows a connect prompt)
+- On connect, it requests the current patch state from the amp (if the firmware supports it) or loads the last-known local state
+- On disconnect, the UI reflects the disconnected state gracefully (no crashes, params become read-only or show "disconnected")
+
+### 5. Settings screen BLE module
+
+In `lib/features/settings/settings_screen.dart` and `settings_modules.dart`, add a BLE CONNECTION module:
+- Shows connected/disconnected status
+- Device name when connected
+- Connect/disconnect button
+- Signal strength indicator (RSSI) if available
+
+### 6. Compile + zero errors
+
+After all changes:
+```
+cd /Users/saket.gaikwad/Guitar/mighty-tone/app
+flutter analyze --no-fatal-infos
+```
+
+Fix all errors before returning.
+
+## Constraints
+
+- State management: Riverpod only (no setState in feature code)
+- Error handling: BLE errors caught and surfaced via connection_state, not uncaught exceptions
+- The `onBleError` naming in connection_state.dart is intentional (renamed from `onError` to avoid Riverpod StateNotifier conflict) — do not revert it
+- Use `flutter_blue_plus` or whatever BLE package is already in `pubspec.yaml` — do NOT add new packages without checking if one already exists
+- Design tokens: BossTheme / BossColors (read boss_theme.dart for exact token names)
+
+## Return
+
+1. Summary of what was wired (which parameter changes now send CCs, which were stubs)
+2. The `flutter analyze` output
+3. The NUX BLE MIDI service UUID you found in the firmware docs
+4. Any CC mappings that were ambiguous or missing from the docs
+5. Any open questions
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all the relevant files to understand the existing architecture before making any changes.
+
+[L3 ASSISTANT]
+Now let me read the remaining files.
+
+[L4 ASSISTANT]
+Let me continue reading the remaining files.
+
+[L5 ASSISTANT]
+Now let me read the remaining key files:
+
+Now let me read the settings_screen.dart and boss_theme.dart to understand the UI design tokens.
+
+[L6 ASSISTANT]
+Let me read FIRMWARE-HANDOFF-V3.md which is the latest one, and also the pubspec.yaml to check what packages are available.
+
+[L7 ASSISTANT]
+Now let me check for more of the needed information. Let me look at the amp screen and patches screen to understand what exists, and check the main.dart/router.dart.
+
+[L8 TURN_ENDED error: Connection stalled repeatedly]

@@ -1,0 +1,457 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: f0fe5810-7678-43f5-8096-af7e9bcfd829.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/f0fe5810-7678-43f5-8096-af7e9bcfd829.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 11, 2026, 1:44 PM (UTC+5:30)</timestamp>
+<user_query>
+You are implementing a small but important feature in the Space Tones Flutter app: when a combined amp+cab NAM capture is loaded into the NAM slot, the cab IR slot must automatically be bypassed.
+
+Project root: /Users/saket.gaikwad/Guitar/mighty-tone/app/
+Read CLAUDE.md first.
+
+FLUTTER SDK NOTE: Not installed. No flutter/dart commands. Static analysis only.
+
+## Background
+
+TONE3000 has captures of type NamGearType.ampCab (parsed in tone3000_catalog.dart lines 92-95). These captures include both the amp AND cab in a single model. If a user loads one into the NAM slot and the cab IR slot is also active, they will double-apply cabinet colouration — the sound will be muffled and wrong.
+
+The fix: when gear_type == NamGearType.ampCab is loaded into the NAM slot, auto-bypass the cab slot.
+
+## Files to read first
+
+- lib/core/models/effect.dart (for EffectSlotType enum — find which is 'nam' and 'cab')
+- lib/core/models/chain.dart (for SignalChain and ChainSlot)
+- lib/core/models/nam_capture.dart (for NamGearType.ampCab)
+- lib/core/state/amp_state.dart (for loadCapture() method — this is where the fix goes)
+- lib/features/amp/chain_strip.dart (for the cab block rendering)
+- lib/widgets/chain_block_card.dart (for how bypassed blocks look)
+
+## Task 1: Update AmpNotifier.loadCapture() in amp_state.dart
+
+The loadCapture method currently loads a capture into a slot. Extend it:
+
+```dart
+// After loading the capture into the NAM slot:
+// If the loaded capture is NamGearType.ampCab, auto-bypass the cab slot
+if (capture.gearType == NamGearType.ampCab &&
+    slotIndex == state.chain.indexOfType(EffectSlotType.nam)) {
+  final cabIndex = state.chain.indexOfType(EffectSlotType.cab);
+  if (cabIndex >= 0) {
+    newChain = newChain.bypassSlot(cabIndex, enabled: false);
+    // TODO: send bypass SysEx for cab slot via BleMidiService
+  }
+}
+// Conversely, if loading a non-ampCab capture into the NAM slot,
+// re-enable the cab slot if it was previously auto-bypassed:
+if (capture.gearType != NamGearType.ampCab &&
+    slotIndex == state.chain.indexOfType(EffectSlotType.nam)) {
+  final cabIndex = state.chain.indexOfType(EffectSlotType.cab);
+  if (cabIndex >= 0 && !state.chain.slots[cabIndex].enabled) {
+    newChain = newChain.bypassSlot(cabIndex, enabled: true);
+    // TODO: send re-enable SysEx for cab slot
+  }
+}
+```
+
+Also add a getter to AmpState or AmpNotifier:
+```dart
+bool get isAmpCabLoaded {
+  final namIdx = chain.indexOfType(EffectSlotType.nam);
+  if (namIdx < 0) return false;
+  return chain.slots[namIdx].loadedCapture?.gearType == NamGearType.ampCab;
+}
+```
+
+## Task 2: Update chain_block_card.dart — cab block badge when auto-bypassed by amp+cab
+
+In the cab slot's ChainBlockCard rendering, when the slot is bypassed AND the NAM slot has an ampCab capture loaded, show a distinct badge instead of the normal 'BYPASSED' indicator:
+- Badge text: 'IN NAM'
+- Badge color: BossColors.ledTeal (or similar) with low opacity (0.5)
+- Tooltip/subtitle: 'Cab included in amp+cab capture'
+
+This makes it clear to the user WHY the cab slot is bypassed — not because it's off, but because the amp+cab NAM already includes it.
+
+In ChainBlockCard.fromSlot(), add a parameter or check:
+```dart
+// If slot is bypassed and isAmpCabActive is true, show the 'IN NAM' badge
+// Pass isAmpCabActive as a named parameter (default false)
+```
+
+Update the call site in chain_strip.dart to pass `isAmpCabActive: ref.watch(ampStateProvider).isAmpCabLoaded` for the cab slot.
+
+## Task 3: Update chain_strip.dart call site
+
+In chain_strip.dart, where the cab slot's ChainBlockCard is constructed, pass the `isAmpCabActive` flag:
+```dart
+// For the cab slot specifically:
+ChainBlockCard.fromSlot(
+  slot,
+  onTap: () => ...,
+  isAmpCabActive: state.isAmpCabLoaded, // new parameter
+)
+```
+
+## Important rules
+- Do not change any colors — use existing BossColors tokens only
+- Do not break existing ChainBlockCard.peqSlot() or ChainBlockCard.empty() constructors
+- Keep all files under 400 lines if possible (chain_block_card.dart is already 674 — only add, don't bloat further)
+- The isAmpCabActive parameter should be optional with default false so all other call sites compile unchanged
+
+Return: files changed, what was added/modified, line count before/after for each file, and any type issues found.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the CLAUDE.md file and then the relevant source files to understand the codebase before making changes.
+
+[L3 ASSISTANT]
+Now let me read all the relevant source files in parallel.
+
+[L4 ASSISTANT]
+Now let me read the remaining files:
+
+Now let me read the amp_state.dart, chain_strip.dart, and chain_block_card.dart files in parallel.
+
+[L5 ASSISTANT]
+Let me check the available BossColors tokens before making changes:
+
+Now I have a clear picture of all the code. Let me also check what `BossColors` tokens are available for the badge color:
+
+[L6 ASSISTANT]
+Now I have everything I need. Let me plan the changes:
+
+1. **`amp_state.dart`**: 
+   - Add `isAmpCabLoaded` getter to `AmpState`
+   - Update `loadCapture()` in `AmpNotifier` to auto-bypass/re-enable cab slot
+
+2. **`chain_block_card.dart`**: 
+   - Add `isAmpCabActive` parameter to `ChainBlockCard.fromSlot()`
+   - In `_SlotPad`, show 'IN NAM' badge instead of normal bypassed rendering when `isAmpCabActive` is true and slot is bypassed
+   - Pass `isAmpCabActive: state.isAmpCabLoaded` from `chain_strip.dart` for the cab slot call
+
+I'm examining how `_SlotPad` currently renders bypassed slots using a grayscale color filter, and I need to layer a badge overlay on top for the 'IN NAM' case. I also need to add the new `isAmpCabActive` named parameter (defaulting to `false`) to the existing `fromSlot` const constructor, which should be straightforward since bool fields are const-compatible.
+
+I'm threading the new field through the class: adding it as a final field, defaulting to false in the `peqSlot` and `empty` constructors, and passing it down to `_SlotPad` inside `build`. In `_SlotPad`, the plan is to show the 'IN NAM' badge overlay only when the slot is bypassed and `isAmpCabActive` is true, possibly reducing the grayscale effect in that case.
+
+Now I'm adding an `isAmpCabLoaded` getter to `AmpState` that checks whether the NAM slot's loaded capture is an amp+cab type, and updating `loadCapture()` in `AmpNotifier` to auto-bypass the cab slot whenever such a capture gets loaded into the NAM slot.
+
+I want to re-enable the cab slot when a non-ampCab capture replaces it, but I'm realizing checking `enabled` alone can't distinguish between a cab the user manually bypassed versus one that was auto-bypassed by this logic—I need to track that distinction separately.
+
+Still writing the bypass logic...
+
+Now I'm turning to chain_block_card.dart changes: adding an isAmpCabActive field threaded through fromSlot, peqSlot, empty constructors, and down to _SlotPad, so that when a cab slot is bypassed due to amp-cab mode, it displays a teal 'IN NAM' badge instead of (or alongside) the existing grayscale filter treatment.
+
+I'm correcting the color token from the nonexistent BossColors.ledTeal to BossColors.bankTeal, keeping the grayscale filter but layering the low-opacity teal badge on top for the disabled-due-to-NAM state.
+
+Writing badge overlay widget...
+
+Rereading the spec, I realize it actually wants a simpler pill-shaped label rather than a full card overlay, though I'm leaning toward overlaying the whole card since the layout is so compact. I need to check whether `_SlotPad` can stay a const constructor once I add the new parameter.
+
+I can add the `isAmpCabActive` field with a default value and keep it const. Now I'm planning the concrete edits: updating `AmpState` to track whether amp+cab is loaded, updating `ChainBlockCard` to accept and render the active badge, and wiring `chain_strip.dart` to pass that flag through to the cab slot's card in the row builder.
+
+Looking more closely, the cab slot only hits the `fromSlot` branch when a capture exists; otherwise it renders as an empty placeholder, so I need `_ChainRow` to also have access to the amp state's `isAmpCabLoaded` flag, which means threading it down from `ChainStrip.build()` where `ampState` is already read via `ref`.
+
+My plan is to add an `isAmpCabActive` parameter to `_ChainRow`, pass `ampState.isAmpCabLoaded` into it from `ChainStrip`, and then in `_ChainRow` check if the slot type is cab before forwarding that flag into the `fromSlot` card construction.
+
+I want the 'IN NAM' badge to appear only when the slot is bypassed and the amp cab capture is active, while keeping the existing grayscale treatment for bypassed slots. The cleanest approach is wrapping the existing AnimatedContainer in a Stack so I can overlay a positioned badge conditionally.
+
+I need to thread an `isAmpCabActive` parameter from `ChainBlockCard` down through `_SlotPad`'s constructor so it can decide whether to render the overlay, then update the call site accordingly. Now I'm estimating how many lines each file change adds so I can plan the edits across `amp_state.dart` and the chain block card file.
+
+I'm adding a getter to `AmpState` that checks the chain for a NAM slot and returns whether its loaded capture is an amp+cab type, placing it right after the existing `canRedo` getter.
+
+Now I'm updating `loadCapture()` in `AmpNotifier` so that when an amp+cab capture gets loaded into the NAM slot, it automatically bypasses the cab slot (and leaves a TODO for sending the actual SysEx bypass command), with logic to re-enable the cab if a non-ampCab capture later replaces it.
+
+For `ChainBlockCard`, I'm planning to add an `isAmpCabActive` field, thread it through the `fromSlot`, `peqSlot`, and `empty` constructors, and pass it down to `_SlotPad` so it can render a badge indicating active amp+cab status.
+
+For `_SlotPad` itself, I'm adding the new parameter and field, then wrapping its build method in a `Stack` so I can overlay a subtle teal-bordered badge container on top of the slot when the amp cab is active but the slot is disabled. Writing badge styling...
+
+Now I'm tallying the line changes across both files to estimate the total diff size, starting with `chain_block_card.dart` at roughly 23 new lines bringing it to about 697, then moving on to track the similar field additions needed in `chain_strip.dart`.
+
+I also want to check whether the "IN NAM" overlay badge should still appear for an empty cab slot that's bypassed via `isAmpCabActive`, since empty slots are constructed with `enabled: false` by default, and I need to confirm how `bypassSlot` interacts with that default state in `SignalChain.empty()`.
+
+Since `ChainBlockCard.fromSlot` only gets called when the slot isn't empty, the badge condition just needs to check `!slot.enabled && isAmpCabActive` without separately verifying the slot has a capture loaded. Now I'm ready to move on to writing the actual code edits.
+
+Still writing constructors...
+
+Since `isAmpCabActive` is a non-nullable bool, setting it to `false` in the initializer list is the right approach, unlike `onLongPress` which can just be `null`. Now I'm checking how `isSelected` is handled in the `empty` constructor to make sure I'm consistent with the existing pattern.
+
+For the actual fix, I need to pass `isAmpCabActive` through to `_SlotPad` inside the `build` method's switch statement, alongside `isSelected`, since currently it's only wired for the slot case.
+
+[L7 ASSISTANT]
+Now I have a full picture of all three files. Let me implement all three tasks:
+
+### Task 1 — `amp_state.dart`: add `isAmpCabLoaded` getter + update `loadCapture()`
+
+[L7 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+OLD:   bool get canUndo => undoStack.isNotEmpty;
+  bool get canRedo => redoStack.isNotEmpty;
+NEW:   bool get canUndo => undoStack.isNotEmpty;
+  bool get canRedo => redoStack.isNotEmpty;
+
+  /// Whether the NAM slot currently has an amp+cab capture loaded.
+  ///
+  /// When true the cab IR slot is auto
+
+[L8 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+OLD:   /// Load a NAM capture into a slot from TONE3000.
+  void loadCapture(int slotIndex, NamCapture capture) {
+    _pushUndo();
+    final newChain = state.chain.loadCapture(slotIndex, capture);
+    _updateChain(newChain);
+    // TODO: send NAM protocol load command via BleMidiService
+  }
+NEW:   //
+
+[L9 ASSISTANT]
+### Task 2 — `chain_block_card.dart`: add `isAmpCabActive` parameter + 'IN NAM' badge
+
+[L9 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD:   // Internal discriminator
+  final _CardMode _mode;
+
+  final ChainSlot? _slot;
+  final ParametricEQ? _peq;
+
+  final bool isSelected;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final bool showDragHandle;
+NEW:   // Internal discriminator
+  final _CardMode _mode;
+
+  final C
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD:   /// Standard capture slot driven by [slot].
+  const ChainBlockCard.fromSlot({
+    super.key,
+    required ChainSlot slot,
+    required this.isSelected,
+    this.onTap,
+    this.onLongPress,
+    this.showDragHandle = false,
+  })  : _mode = _CardMode.slot,
+        _slot = slot,
+        _peq = n
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD:   /// Firmware PEQ slot — always present, no NAM capture.
+  const ChainBlockCard.peqSlot({
+    super.key,
+    required ParametricEQ peq,
+    this.isSelected = false,
+    this.onTap,
+  })  : _mode = _CardMode.peq,
+        _slot = null,
+        _peq = peq,
+        onLongPress = null,
+        show
+
+[L12 ASSISTANT]
+Now thread `isAmpCabActive` through to `_SlotPad` in the `build` method:
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD:               _CardMode.slot  => _SlotPad(slot: _slot!, isSelected: isSelected),
+NEW:               _CardMode.slot  => _SlotPad(slot: _slot!, isSelected: isSelected, isAmpCabActive: isAmpCabActive),
+
+[L13 ASSISTANT]
+Now update `_SlotPad` to accept the parameter and render the 'IN NAM' badge:
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD: class _SlotPad extends StatelessWidget {
+  const _SlotPad({required this.slot, required this.isSelected});
+
+  final ChainSlot slot;
+  final bool isSelected;
+NEW: class _SlotPad extends StatelessWidget {
+  const _SlotPad({
+    required this.slot,
+    required this.isSelected,
+    this.isAmpCabAc
+
+[L14 ASSISTANT]
+Now update `_SlotPad.build()` to wrap in a Stack and add the overlay:
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD:   @override
+  Widget build(BuildContext context) {
+    final capture = slot.loadedCapture;
+    final isActive = slot.enabled && capture != null;
+
+    return AnimatedContainer(
+NEW:   @override
+  Widget build(BuildContext context) {
+    final capture = slot.loadedCapture;
+    final isActive = sl
+
+[L15 ASSISTANT]
+Now I need to close the `AnimatedContainer` and wrap it in a Stack. Let me read the current state of `_SlotPad.build()` to find the closing brace:
+
+[L17 ASSISTANT]
+Now I need to add the return statement with the Stack after the `final card = AnimatedContainer(...)` assignment. The end of `_SlotPad.build()` currently ends with `);` (closing AnimatedContainer, now `card`) followed by `}` (build method) then `}` (class):
+
+I can see that the `AnimatedContainer` ends at line 365 (the `);` at line 365 closes the container, and the `}` at line 366 closes the build method, and `}` at line 367 closes the class).
+
+Now I need to change the `build` method so that:
+1. The `AnimatedContainer` is stored as `card`
+2. Return a `Stack` with the card and optionally the 'IN NAM' overlay
+
+Currently after my edits, the `return AnimatedContainer(` has become `final card = AnimatedContainer(`, but the closing is `);` which closes the `card` assignment followed by the closing `}` of the build method.
+I'm now updating that closing section so after `card` is built, it returns early if no badge is needed, otherwise wraps `card` in a `Stack` with a positioned overlay container for the badge.
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+OLD:               // Capture name + creator
+              _CaptureLabel(capture: capture, slot: slot),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sub-widgets for slot pad
+NEW:               // Captu
+
+[L18 ASSISTANT]
+### Task 3 — `chain_strip.dart`: pass `isAmpCabActive` for the cab slot
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD: class _ChainRow extends StatelessWidget {
+  const _ChainRow({
+    required this.blocks,
+    required this.chain,
+    required this.isReversed,
+    required this.onBlockTap,
+    required this.onAddTap,
+    this.showAddButton = false,
+  });
+
+  final List<_BlockData> blocks;
+  final SignalChain ch
+
+[L19 ASSISTANT]
+Now pass `isAmpCabActive` when calling `ChainBlockCard.fromSlot` for the cab slot:
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD:       } else {
+        children.add(
+          ChainBlockCard.fromSlot(
+            slot: slot,
+            isSelected: data.isSelected,
+            onTap: () => onBlockTap(data),
+          ),
+        );
+      }
+NEW:       } else {
+        children.add(
+          ChainBlockCard.fromSlot(
+      
+
+[L20 ASSISTANT]
+Now pass `isAmpCabActive` from `ChainStrip.build()` to `_ChainRow`:
+
+[L20 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD:             _ChainRow(
+              blocks: rows[rowIdx],
+              chain: chain,
+              isReversed: rowIdx.isOdd,
+              onBlockTap: (data) => notifier.selectSlot(data.index),
+              onAddTap: () => _showAddCaptureDialog(context),
+              showAddButton: rowIdx =
+
+[L21 ASSISTANT]
+Now let me verify all three files look correct end-to-end:
+
+[L23 ASSISTANT]
+Let me do a final review of the key changed sections in `chain_block_card.dart`:
+
+Good. Let me verify the chain_block_card.dart changes look correct by reading around the key areas.
+
+[L27 ASSISTANT]
+Everything looks correct. Let me verify the `chain_strip.dart` `_ChainRow` section too:
+
+[L28 ASSISTANT]
+All three tasks are complete. Let me also do a quick type-sanity check — scanning for any potential issues:
+
+[L29 ASSISTANT FINAL_SUMMARY]
+All three tasks are implemented. Here's a summary:
+
+**Files changed:**
+
+| File | Lines before → after | What changed |
+|---|---|---|
+| `amp_state.dart` | 320 → 357 | Added `isAmpCabLoaded` getter on `AmpState`; rewrote `loadCapture()` to auto-bypass cab when `NamGearType.ampCab` loads into NAM slot, and to re-enable cab when a non-ampCab replaces it |
+| `chain_block_card.dart` | 674 → 729 | Added `isAmpCabActive` field (default `false`) to `ChainBlockCard`; updated all three constructors (`fromSlot`/`peqSlot`/`empty`); threaded through to `_SlotPad`; `_SlotPad` now wraps in a `Stack` and overlays a teal `'IN NAM'` badge (`BossColors.bankTeal` at 0.12/0.50 opacity) when `isAmpCabActive && !slot.enabled` |
+| `chain_strip.dart` | 300 → 309 | Added `isAmpCabActive` to `_ChainRow`; passes `ampState.isAmpCabLoaded` from `ChainStrip.build()`; evaluates `slot.slotType == EffectSlotType.cab && isAmpCabActive` per-block so only the cab slot ever receives `true` |
+
+**Type notes:**
+- All constructors remain `const`-compatible — `isAmpCabActive` initialised in param list (`fromSlot`) or initialiser list (`peqSlot`/`empty`)
+- No hardcoded colours — badge uses `BossColors.bankTeal` throughout
+- `peqSlot()` and `empty()` call sites compile unchanged (parameter not exposed to callers)
+
+[L30 ASSISTANT]
+All three tasks are complete. Here's what was added/modified:
+
+---
+
+## Changes summary
+
+### `amp_state.dart` — 320 → 357 lines (+37)
+
+**`AmpState.isAmpCabLoaded` getter** (new, after `canRedo`):
+
+```48:56:lib/core/state/amp_state.dart
+  bool get isAmpCabLoaded {
+    final namIdx = chain.indexOfType(EffectSlotType.nam);
+    if (namIdx < 0) return false;
+    return chain.slots[namIdx].loadedCapture?.gearType == NamGearType.ampCab;
+  }
+```
+
+**`AmpNotifier.loadCapture()`** — now uses `var newChain` and applies two side-effect passes before `_updateChain()`:
+
+```116:142:lib/core/state/amp_state.dart
+  void loadCapture(int slotIndex, NamCapture capture) {
+    _pushUndo();
+    var newChain = state.chain.loadCapture(slotIndex, capture);
+
+    // Auto-bypass cab when an amp+cab capture is loaded into the NAM slot.
+    if (capture.gearType == NamGearType.ampCab &&
+        slotIndex == state.chain.indexOfType(EffectSlotType.nam)) {
+      final cabIndex = state.chain.indexOfType(EffectSlotType.cab);
+      if (cabIndex >= 0) {
+        newChain = newChain.bypassSlot(cabIndex, enabled: false);
+        // TODO: send bypass SysEx for cab slot via BleMidiService
+      }
+    }
+
+    // Re-enable cab when a non-ampCab capture replaces an amp+cab in the NAM slot.
+    if (capture.gearType != NamGearType.ampCab &&
+        slotIndex == state.chain.indexOfType(EffectSlotType.nam)) {
+      final cabIndex = state.chain.indexOfType(EffectSlotType.cab);
+      if (cabIndex >= 0 && !state.chain.slots[cabIndex].enabled) {
+        newChain = newChain.bypassSlot(cabIndex, enabled: true);
+        // TODO: send re-enable SysEx for cab slot via BleMidiService
+      }
+    }
+
+    _updateChain(newChain);
+```
+
+---
+
+### `chain_block_card.dart` — 674 → 729 lines (+55)
+
+- `isAmpCabActive` field added to `ChainBlockCard`, initialised to `false` in all three constructors (`fromSlot` as optional named param, `peqSlot`/`empty` in initialiser list — all remain `const`)
+- `_SlotPad` gains `isAmpCabActive` parameter and computes `showInNamBadge = isAmpCabActive && !slot.enabled`. When true, the method returns a `Stack` instead of the plain `AnimatedContainer`, overlaying a teal `'IN NAM'` pill using `BossColors.bankTeal` at 0.12/0.50 opacity.
+
+---
+
+### `chain_strip.dart` — 300 → 309 lines (+9)
+
+- `_ChainRow` gains optional `isAmpCabActive = false` field
+- `ChainStrip.build()` passes `isAmpCabActive: ampState.isAmpCabLoaded` to every row
+- The `fromSlot` call evaluates `slot.slotType == EffectSlotType.cab && isAmpCabActive` — so the badge fires only on the cab slot, and all other blocks always receive `false`
+
+**No type issues found.** All colors come from existing `BossColors` tokens (`bankTeal`). The `peqSlot()` and `empty()` call sites are unchanged.

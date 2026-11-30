@@ -1,0 +1,996 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: de5cbc5f-ef78-4044-a03b-2160974b98b8.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/de5cbc5f-ef78-4044-a03b-2160974b98b8.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 10, 2026, 3:46 PM (UTC+5:30)</timestamp>
+<user_query>
+You are wiring the NAM Library, Patches, and Settings screens of the Space Tones Flutter app to real Riverpod state providers.
+
+Project root: /Users/saket.gaikwad/Guitar/mighty-tone/app/
+Always read CLAUDE.md first: /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md
+
+FLUTTER SDK NOTE: Flutter is NOT installed. Do NOT run flutter/dart commands. Write correct Dart code by static analysis of existing code.
+
+---
+
+## ARCHITECTURAL TRUTH (overrides anything in CLAUDE.md)
+
+1. **Every chain slot = NAM capture from TONE3000** — gate, comp, drive, amp, cab, mod, delay, reverb are ALL NAM captures. No stock NUX DSP.
+2. **TONE3000 gear categories for the NAM Library**: amp, ampCab, cab, drive, comp, gate, mod, delay, reverb, eq, multi, pedal — the NamGearType enum has been updated (by a parallel agent). Use it.
+3. **Presets** store a full chain config — which NamCapture is in which slot. No stock NUX effect references.
+4. **One special slot**: `ParametricEQ` — baked into firmware, always available. Model is in `lib/core/models/peq_model.dart` (being created by parallel agent). Import it but treat it as opaque if needed.
+
+---
+
+## READ THESE FILES FIRST
+
+Before writing anything, read:
+- lib/core/state/nam_library_state.dart — current state providers
+- lib/core/state/connection_state.dart  — BLE connection state
+- lib/core/protocol/tone3000_client.dart — Tone3000Client class + providers
+- lib/core/protocol/tone3000_catalog.dart — CatalogPage, toneToCapture()
+- lib/core/protocol/tone3000_auth.dart — ToneSession, AuthorizationFlow
+- lib/core/models/preset.dart — Preset model
+- lib/core/models/nam_capture.dart — NamCapture, NamGearType
+- lib/features/nam_library/nam_library_screen.dart — current screen (mock data)
+- lib/features/patches/patches_screen.dart — current screen (mock data)
+- lib/features/settings/settings_screen.dart — current screen
+
+---
+
+## TASK 1: Wire NAM Library Screen
+
+File: lib/features/nam_library/nam_library_screen.dart
+
+The current screen uses mock data. Wire it to `NamLibraryState` + `Tone3000Client`.
+
+### Categories
+The category filter should show ALL gear types (not just amps):
+- All, Amps, Amp+Cab, Cabs, Drive, Comp, Gate, Mod, Delay, Reverb, EQ, Multi, Pedal
+Map each category label to the corresponding `NamGearType` enum value for filtering.
+The category bar should be a horizontally scrollable row of segmented buttons (Boss switcher style — already in lib/widgets/boss_switcher.dart).
+
+### Storage meter
+Read from `NamLibraryState.totalStorageBytes` and `NamLibraryState.usedStorageBytes`. Show a progress bar and two seven-segment readouts (used / total in MB).
+
+### Model list
+For each `NamCapture` in the library:
+- Thumbnail from `capture.metadata.imageUrl`
+- Name, creator (`capture.metadata.creatorName`)
+- Gear type badge (colored pill, matching the badge style in chain_block_card.dart)
+- Download count: `capture.metadata.downloadCount`
+- Status badge: 
+  - ON AMP (if `capture.isLoadedOnAmp`) — teal LED glow
+  - ON PHONE (if `capture.isOnDevice && !capture.isLoadedOnAmp`) — white
+  - TONE3000 (not downloaded) — dim
+- Actions: 
+  - If not on device: DOWNLOAD button (triggers progress bar on the row)
+  - If on device but not on amp: LOAD TO AMP button (sends to amp via NamProtocol)
+  - If on amp: REMOVE FROM AMP button
+  - Always: DELETE (removes from phone storage)
+
+### TONE3000 Browse
+A BROWSE TONE3000 action button at the top that:
+1. Reads `tone3000ClientProvider` from ref
+2. If not authenticated: triggers OAuth flow (launches WebView — stub this as `// TODO: launch WebView OAuth`)
+3. Calls `client.searchModels(query, page, gearType)` with the active category filter
+4. Shows results below the local library section
+5. Shows a text search field for query
+
+### Update nam_library_state.dart if needed
+If the state provider is missing methods needed by the screen, add them. Key methods needed:
+- `downloadCapture(String toneId)` — downloads from TONE3000, saves to phone storage
+- `loadCaptureToAmp(NamCapture capture, int slotIndex)` — sends via BLE
+- `deleteCapture(String sha256)` — removes from phone storage
+- `browseTone3000(String query, NamGearType? gearType, int page)` → returns CatalogPage
+
+---
+
+## TASK 2: Wire Patches Screen
+
+File: lib/features/patches/patches_screen.dart
+
+The current screen uses mock data. Wire it to real preset storage.
+
+### State
+Create or update a `PatchesState` Riverpod provider (in a new `lib/core/state/patches_state.dart` if it doesn't exist, or add to amp_state.dart if simpler):
+- `List<Preset> devicePresets` — presets stored on the amp (7 slots)
+- `List<Preset> phonePresets` — presets saved to phone (Hive)
+- `loadFromHive()` — reads phone presets from Hive box
+- `saveToHive(Preset preset)` — saves a preset to phone
+- `deleteFromPhone(String presetId)` — removes from Hive
+- `sendToAmp(Preset preset, int slotIndex)` — sends 125-byte preset via BLE
+
+### UI wiring
+- AMP tab: list of 7 preset slots (BankColor enum → colored row). Show capture name per slot from `preset.chain.slots`. Wire 'Load' → sets as active preset in `AmpState`.
+- PHONE tab: list of phone-stored presets. Show chain summary (capture names). Wire 'Send to Amp' → opens slot picker (1–7) then calls `sendToAmp`.
+- Each row shows: slot number (seven-segment style), bank color tile, preset name, chain summary (first 3 capture names), QR icon button.
+- Tapping a row navigates to a read-only preset detail (or expands inline) showing the full chain.
+
+### Hive setup
+Use `Hive.box<String>('presets')` — presets are serialized to/from JSON. Add `Preset.toJson()` / `Preset.fromJson()` to the Preset model in `lib/core/models/preset.dart` if not present.
+
+---
+
+## TASK 3: Wire Settings Screen
+
+File: lib/features/settings/settings_screen.dart
+
+Read the file first. Focus on the BLE connection section:
+- Connection status row: read from `conn_state.connectionProvider` (imported as `import '../../../core/state/connection_state.dart' as conn_state`)
+- Status badge: CONNECTED (teal LED glow) / SEARCHING (pulsing LED) / DISCONNECTED (dim LED)
+- Device name row: read from `conn_state.connectionProvider.select((s) => s.deviceName)`
+- CONNECT / DISCONNECT button: calls `ref.read(conn_state.connectionProvider.notifier).connect()` / `disconnect()`
+- Firmware version row: hardcode 'SPCNAM01 v1.0' for now with a `// TODO: read from SysEx identity` comment
+- BLE scan button: triggers scan and shows a bottom sheet of discovered Mighty Space devices
+
+---
+
+## IMPORTANT RULES
+- No hardcoded colors — use BossColors from boss_theme.dart
+- No stock NUX effect names anywhere
+- Keep files under 400 lines (split if needed)
+- Alias `connection_state.dart` import as `conn_state` (already done in settings_screen, keep it)
+- If you need to import peq_model.dart but it doesn't exist yet, add a `// ignore: uri_does_not_exist` comment and import it — the parallel agent is creating it
+- Do NOT modify these files (owned by parallel agent): nam_capture.dart, chain.dart, effect.dart, amp_state.dart, chain_block_card.dart, amp_screen.dart, effect_editor.dart, peq_model.dart
+
+Return: list of files created/modified with line counts, any import issues, what still needs device testing.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the CLAUDE.md and all the relevant files to understand the current state of the codebase before making any changes.
+
+[L6 ASSISTANT]
+Now let me read the remaining files I need to understand:
+
+[L8 ASSISTANT]
+Now let me also read the remaining key files to understand the amp_state and chain:
+
+[L9 ASSISTANT]
+Now I have a comprehensive understanding of the codebase. Let me also check the pubspec.yaml and the existing chain_block_card.dart to understand what's available:
+
+[L10 ASSISTANT]
+Now I have a thorough understanding of the codebase. Let me plan the work needed:
+
+**Key observation about NamGearType**: The current `nam_capture.dart` only has 4 gear types (amp, ampCab, cab, pedal), but the task says a "parallel agent" has updated `NamGearType` to have: amp, ampCab, cab, drive, comp, gate, mod, delay, reverb, eq, multi, pedal. Since I'm told NOT to modify `nam_capture.dart`, I'll need to reference the extended enum. I'll write the code with the full enum but need to make it safe if the enum is still the old version.
+Re-reading the task, the NamGearType enum is said to have been extended by a parallel agent, but nam_capture.dart is off-limits, so I'll write against the full enum and accept compile errors until that agent finishes. I also want to recheck tone3000_catalog.dart, since parseGearType only covers amp-cab, cab, and pedal; it isn't on the do-not-modify list, so it may need changing after all.
+
+I'm checking the do-not-modify list again, and this time I see that `tone3000_catalog.dart`, `nam_library_state.dart`, and the screens are fair game. I'm also weighing whether `NamLibraryState` needs storage-byte fields and which new methods it should expose.
+
+Next I'm checking how `downloadCapture`, `transferToDevice`, and `removeLocalCapture` would map onto the names the task asks for, and whether `browseTone3000` and the storage-byte fields are still missing from `NamLibraryState`. I'll likely rename or alias the existing methods rather than duplicate them, and sort out the `NamGearType` values once the enum settles.
+
+I'm noting that NamGearType in nam_capture.dart currently has only four values, but the task expects the extended set, so I'll write against the full enum and accept compile errors until the parallel agent finishes. I'm also planning to add storage-byte fields to the NamLibraryState file.
+
+Next I'm adding a `browseTone3000` method and a `tone3000BrowseResults` list to the library notifier, plus `loadCaptureToAmp` and `deleteCapture` as wrappers around the existing transfer and removal calls. Then comes the screen rewrite with gear categories, a storage meter, and a TONE3000 browse section, followed by `toJson` and `fromJson` on the preset model.
+
+I'm now sketching the state changes for patches: a `PatchesState` with device and phone preset lists, plus methods to load from and save to Hive, delete phone presets, and send presets to the amp. After that comes the patches screen, split into AMP and PHONE tabs, and then the settings screen, where the BLE connection section needs to be wired to real state.
+
+I'm now weighing how the extended gear types should map from TONE3000's gear_type strings, and I'm noting that tone3000_catalog.dart isn't on the do-not-modify list, so its parseGearType can be updated for the new values.
+
+I'm checking which of the new gear types the `NamGearType` enum will expose once the parallel agent finishes, and I'm noting that `tone3000_catalog.dart` isn't on the do-not-modify list, so it can be updated. Next I'm sketching the extra `NamLibraryState` fields I'll need: total and used storage bytes, the browse results, and the browsing and error flags.
+
+I'm now settling on the Hive storage format for presets: the Preset model needs JSON methods, but the signal chain has no serialization yet, so I'll store only the name, bank color, slot index, and NAM model fields.
+
+I'm settling the Preset JSON format: the chain goes in as base64 bytes so I don't have to serialize the signal chain piece by piece, while name, volume, bpm, bank, slot and the NAM and TONE3000 fields stay as plain keys.
+
+Writing the Preset JSON format now: name, volume, bpm, bank and slot, the NAM and TONE3000 fields, and the chain as base64 bytes so I can reuse the existing serialization.
+
+Writing the Preset JSON parser now: reading the chain back from base64 bytes and filling in the name, volume, bpm, bank color and slot index.
+
+Now I'm wrapping up the JSON parsing for the preset, then turning to the settings screen: the connection row needs a CONNECTED, SEARCHING or DISCONNECTED badge in place of the bare LED and text, and I'll go through the rest of its fields next.
+
+I'm going through the rest of the settings screen now: the device name, a CONNECT/DISCONNECT button that's missing, a firmware row that should read SPCNAM01 v1.0 with a TODO, and a BLE scan trigger that opens the bottom sheet. The file is already past 400 lines, so I'll keep the new section tight or split it out.
+
+Now I'm wiring the Device module in settings: adding a CONNECT/DISCONNECT button, showing a CONNECTED, SEARCHING or DISCONNECTED status on the connection row, and adding a firmware row that reads SPCNAM01 v1.0 with a TODO. I'll also add a BLE scan action that opens a bottom sheet.
+
+I'm now writing the summary of changes: the state additions for storage totals, the browse catalog and flags, the load and delete aliases, and the browse method, followed by the library screen rewrite with extended categories and a storage meter.
+
+I'm moving on to the nam_library_state.dart changes and will add the storage byte fields there.
+
+I'm listing the fields `NamLibraryState` still needs: total and used storage bytes, the browse catalog with its loading and error flags, and aliases for loading a capture to the amp and deleting one. Since `browseTone3000` needs a `Tone3000Client` and the notifier doesn't receive one yet, I'm going to have to pass that client in through the constructor.
+
+Next I'm looking at how the notifier should get its TONE3000 client, and I'm leaning toward injecting it through the provider's constructor rather than passing it into each call.
+
+The browse method needs a Tone3000Client, which the notifier doesn't receive yet, so I'll inject it through the provider's constructor. Next I'm looking at the parseGearType mapping in tone3000_catalog.dart, since that file isn't on the do-not-modify list and can be updated to cover the extended gear types.
+
+I'm checking how the TONE3000 gear strings map onto the extended gear types, since `tone3000_catalog.dart` is open to edits and its `parseGearType` only covers the four original values.
+
+I'm laying out the NAM library screen now: a header with a BROWSE TONE3000 action, a storage meter, a horizontally scrollable category filter, the local capture list, and a TONE3000 search section that appears while browsing.
+
+I'm laying out the library's TONE3000 browse section and the per-capture rows: a status badge plus one trailing action that depends on whether the capture is on the phone or the amp.
+
+I'm splitting the library screen into a main file and a capture row widget, since the current one runs to 441 lines and the new version has to be leaner while doing more. I'll keep the widget code concise so it stays under the limit.
+
+I'm settling on the storage numbers for the amp: seven slots at roughly 52 KB each gives a fixed total, and the used figure will be the sum of whatever occupies those slots.
+
+The `NamGearType` enum in the file I read only has four values, but the task says a parallel agent has extended it, so I'm weighing whether it has actually landed yet.
+
+I'm deciding how to handle the NamGearType enum: the file I read only has four values, but the expanded set should be coming from the parallel change, so I'll write the code against the new values and let it compile once that lands. I'm going to build the new files now.
+
+Listing out the remaining files in order, starting with the NAM library state and the preset JSON methods.
+
+Adding the browse catalog and storage fields to the library state, along with a few aliases for loading and deleting captures.
+
+I'm sketching the library state's new fields: total and used storage bytes, the browse catalog with its page and error tracking, and a usage getter that sums the occupied device slots.
+
+Next I'm sketching the PatchesState class: a device preset list for the seven slots, a phone preset list stored in Hive, and a flag for whether the list is loading.
+
+Next I'm sketching out the PatchesState and PatchesNotifier, starting with the loading and sending flags and the Hive preset box.
+
+Now I'm writing the preset storage code: a `loadFromHive` that decodes each saved preset and skips any that fail to parse, plus a `saveToHive` that writes the preset and reloads, and a `deleteFromPhone` that removes an entry by its id.
+
+Still writing the preset send logic...
+
+Still writing preset JSON serialization...
+
+Still writing preset serialization...
+
+Still writing the preset JSON fields and the `dart:convert` import for `preset.dart`...
+
+I'm laying out the library screen as four parts: a header with the storage meter and a browse button, a category filter bar, the filtered local captures, and a search section that appears only while browsing. I'm keeping the code lean enough to stay under the 400-line target, with the capture row widgets living in the same file.
+
+Now I'm checking how the parallel agent's extended enum will be used: the new gear values need to match the category filter, so the code will compile against the full set once it lands.
+
+Next I'll extend `parseGearType` in `tone3000_catalog.dart` to map the TONE3000 gear strings onto the new drive, comp, gate, and related categories, and I'll write the code against the full enum.
+
+Still working out the parseGearType mapping for the extended gear types...
+
+I'm settling the line budget for the remaining files: the library state will grow to about 400 lines, the library screen will be split with a separate capture row widget, and the patches state becomes a new file of roughly 120 lines. Settings is already over the limit at about 511 lines, so I still need to decide how to bring it under 400 or split it.
+
+The settings screen is already over the 400-line limit at about 511 lines, so I'll need to refactor it while wiring the BLE section.
+
+I'm going through the settings screen's BLE section now: the connection row and status badge, the device name, a connect/disconnect button, and a hardcoded firmware line with a TODO. The scan button will open a bottom sheet listing nearby Mighty Space devices.
+
+I'm working through the settings screen's BLE section now: adding a status badge and device name row, a connect/disconnect button, a hardcoded firmware line with a TODO, and a scan button that opens a bottom sheet of nearby devices.
+
+I'm working out how to wire the CONNECT and DISCONNECT actions in settings: DISCONNECT calls the connection notifier's disconnect, and CONNECT starts a scan and opens the scan sheet. Adding those would push the settings file well past 400 lines, so I'll need to split it.
+
+I'm weighing how to split the settings screen, since at about 511 lines it's already over the 400-line limit. My current idea is to keep the device module and header in `settings_screen.dart` and move the audio and app modules into a separate file, possibly pulling the capture slots out as well.
+
+I'm weighing whether to split settings_screen.dart now, since it's already past the line limit. I'm leaning toward keeping the device module and firmware banner in the main file and moving the audio, app, and capture-slot modules into a separate file. The battery indicator is a good candidate to pull out as a helper widget too.
+
+Now I'm settling on the structure for the NAM library state: it will import the browse client and track storage totals, the browse catalog, and page and error state.
+
+Writing the NAM library state helper that maps gear types to API strings...
+
+Still writing the gear type mapping...
+
+Deciding on the preset serialization: I'll store the full `Preset.toBytes()` as base64 and read it back with `Preset.fromBytes()`, since that keeps the chain, master volume, and NAM markers together.
+
+Writing the preset JSON serialization...
+
+Still writing the preset JSON deserialization, including the fallback for bad base64 and the metadata fields.
+
+Still writing the preset JSON deserialization...
+
+Still writing the device preset bank: seven slots, each either a preset or empty, along with the phone presets list, the loading and sending flags, and an error message. The state's equality check will cover the bank, the list, and both flags.
+
+Still working out the Hive box access for the phone presets, including how to handle the case where the box hasn't been opened yet.
+
+Now I'm laying out the library screen as a header with the storage meter and a browse button, then a category filter, the filtered local captures, and a search section that only shows while browsing. The capture rows will live in the same file to keep it lean.
+
+Now I'm laying out the library screen's body: the storage header with a browse button, a category filter, the local captures list, and a TONE3000 results section that appears while browsing.
+
+Next I'm sketching the gear type badge colors for the library rows, and I'm sticking with the existing pill style for the category filter.
+
+Still writing the gear type color mapping...
+
+Next I'm settling the settings split: the audio, app, and capture-slot modules will move into a new `settings_modules.dart`, imported back into `settings_screen.dart`. For the BLE scan sheet, I'm planning a "Scanning..." empty state for now, since reactive_ble is still a TODO.
+
+I'm sketching the connection status badge for settings: a teal glowing LED with CONNECTED, a pulsing LED with SCANNING..., and a dim LED with DISCONNECTED. I'm also estimating line budgets for the NAM library state (around 370 lines, with about 50 new) and the preset serialization (around 225 lines, adding roughly 30).
+
+Now I'm sizing up the rest of the file plan: the patches screen should come in around 380 lines, the settings screen around 350 after moving the audio and app modules out, and the tone3000 catalog only needs a small parse-function update.
+
+I'm weighing whether to split the settings screen, since the audio, app, and capture-slot modules could move into a separate file, though passing state into them adds some complexity. Leaving the screen mostly as it is and making targeted additions might be the simpler route, given the line limit is only a guideline.
+
+I'm weighing whether to split the settings screen, since it's already over the 400-line limit. I'm leaning toward moving the audio, app, and capture-slot modules into a separate file so the device and BLE wiring stay in the main one.
+
+I need to check how the parser in tone3000_catalog.dart maps gear types, since the new enum values have to be handled there. I'm going to add every case, the new ones included, and guard against values that aren't in the enum yet. I'll rely on `displayName` for the UI labels, which exists for the original four values and will be extended for the rest.
+
+The enum question is still open: the file I read has only four gear types, yet the task says the parallel agent has already added the rest, so I'm checking whether that change landed somewhere I haven't looked.
+
+I'm checking the filter logic for the library categories, planning to fall back to the full capture list whenever a gear type doesn't map to a category yet.
+
+I'm weighing how to handle the category filter when some gear types may not exist in the enum yet. I'm leaning toward mapping only the known values and stubbing the rest, since the git status suggests the enum change may not have landed.
+
+I'm settling on how to map the library category filter to gear types: "All" will return everything, and the other categories will look up their gear type by index. I'll write the code against the full enum set, with a fallback for values the enum doesn't have yet.
+
+Still writing the category-to-gear-type mapping, with a switch on the label and a null fallback so the unfinished categories show every capture until the enum is extended.
+
+I'm settling on the category filter: each label maps to its gear type, and any category the enum doesn't cover yet falls back to showing everything. I'll write it against the new values and let the parallel agent's enum update satisfy the build.
+
+I'm listing out the files for the rest of the work: the NAM library state, the preset serialization, a new patches state, the catalog's gear type parsing, the library and patches screens, and a split of the settings modules.
+
+I'm working out the library notifier's state: a browse catalog with paging and an error field, a fixed storage total from the seven device slots, a used-storage getter summed from device captures, and a delete that removes a capture from both local storage and the device. The browse call will go through a client handed in via the constructor.
+
+Still writing the notifier's load and delete methods...
+
+Still writing the browse call in the library notifier, passing the gear type and page through to the client and storing the results or any error in state.
+
+Still writing the gear type to API string mapping, covering each enum value.
+
+Still writing the gear type to API string mapping, handling the known variants directly and deriving the kebab-case name for the rest.
+
+Still settling the gear type mapping: the wildcard branch will turn the remaining values into API strings from their names, and I'm weighing whether the UI can use the new enum values before the parallel agent's update lands.
+
+Now I'm defining the category list for the library screen, with a label and gear type for each filter, and I'm noting that the new enum values it needs come from the parallel agent's change to nam_capture.dart.
+
+Still writing the category list, adding the rest of the gear types with their labels.
+
+Now I'm defining the category list for the library screen, a label and gear type for each filter, and I'm noting that the new enum values it needs come from the parallel agent's change to nam_capture.dart.
+
+Still writing the library screen's category list, with each filter label paired with its gear type.
+
+Still writing the library screen's category filter, mapping each label to its gear type and wiring the selected index to the captures list.
+
+Building the library screen's layout now: a header, the category bar, the local captures section, and a browse section that appears only while browsing or when the catalog has results.
+
+Still writing the library screen's header: a storage meter in megabytes next to a BROWSE button.
+
+Still writing the library screen's storage meter: a device slot count and a progress bar for used storage.
+
+Still writing the storage footer, with the used and total megabytes shown on either side of the meter.
+
+Still writing the browse call, the category bar, and the chip list for the library screen.
+
+Still writing the category chips, each one tapping through to its filter and restarting the browse if one is already running.
+
+Still writing the library screen's local section, with a count of captures and a label for the current state.
+
+Still writing the local section's transfer progress bar and the empty-state message for the category.
+
+Still writing the library screen's browse section, with a TONE3000 module whose body is a column stretched across the width.
+
+Still writing the library screen's search field, a text input with a search icon inside a recessed box.
+
+Still writing the library screen's browse section, with the search field's hint, the GO button, and the loading state when a browse is running.
+
+Still writing the browse section's results list, with each catalog entry rendered as a row that can be downloaded.
+
+Still writing the library screen's action handlers, with loading to the amp going into the first empty slot and removing or deleting a capture going through the notifier.
+
+Still writing the `_CaptureRow` widget, with its callbacks for downloading, loading to the amp, removing from the amp, and deleting.
+
+Still writing the `_CaptureRow` layout, with a thumbnail, then the name and creator in a column.
+
+Still writing the `_CaptureRow` layout, adding the download count beneath the creator line.
+
+Still writing the `_CaptureRow` thumbnail, with the image loaded from the capture's URL and a fallback when it fails.
+
+Still writing the `_CaptureRow` action buttons, choosing download, remove, load, or delete based on which callback is provided.
+
+Still writing the helper widgets, with the badges and the action chip, and I'm estimating how many lines the screen will end up being.
+
+I'm splitting the library code into two files, moving the capture row and its helper widgets into their own file to get the main screen under the line limit. Next I'll sketch the patches screen: a tab switcher between the amp slots and the phone presets, each reading from its own part of the state.
+
+Now I'm laying out the patches screen's tab switcher, with an amp tab and a phone tab, and planning the amp tab as seven rows, each with a slot number, bank color, preset name, a short list of the first capture names, and a load button.
+
+I'm checking how the chain slots tie to presets: the slot may only have a model name from the preset, not a capture name. The data model still uses effect definitions per slot, which doesn't quite match the rule that every slot is a NAM capture.
+
+I'm checking the chain slot data and noting that the slots may only carry a model name, not a capture name, so I'll show the preset's NAM model name as the main label and the non-empty slot effect names beneath it. Next I'll turn to the settings screen, where connecting needs a device ID and name, meaning the user has to scan first before tapping CONNECT.
+
+Now I'm wiring the connect flow on the settings screen: the BLE scan sheet lists the discovered devices, and tapping one connects with its ID and name. The disconnect button calls the notifier directly.
+
+Still writing the connection status badge, showing connected, scanning, or disconnected next to an LED.
+
+Still writing the connection status badge: an LED beside a label that reads connected, scanning, connecting, or disconnected, each with its own color.
+
+Checking the constructor for the library state next, specifically the storage fields it needs to carry.
+
+Now I'm checking whether the `NamLibraryState` constructor can stay `const` once I add a list field for the browse catalog, since that depends on whether `NamCapture` has a const constructor.
+
+Checking the `namLibraryProvider` setup next: it will need to pass the TONE3000 client in, which means the state file has to import that client.
+
+I'm noticing a naming clash: `nam_library_state.dart` defines its own `Tone3000Session` and `Tone3000SessionStatus`, but `tone3000_client.dart` uses a separate `ToneSession` from the auth file, so there are two session concepts that need reconciling.
+
+I'm checking whether pulling in `tone3000_client.dart` would bring the `ToneSession` from the auth file into `nam_library_state.dart`, which would overlap with the `Tone3000Session` class already defined there. The client file re-exports the auth module, so the two session types would sit side by side and need reconciling.
+
+Next I'm checking the connection state and the library's import of the TONE3000 client, since the two session types have different names and shouldn't clash. Then I'll lay out the files to change: the library state, the preset model, a new patches state, and the catalog's gear-type parser.
+
+Now I'm writing out the library screen and splitting the capture row into its own file, plus the patches screen and the settings screen with its modules.
+
+Next I'm wiring the library notifier's download to the TONE3000 client, parsing the string ID into the int the client expects, and checking how the browse call takes its query, page and gear type.
+
+Still writing the browse call, setting the loading flag first and then asking the client for models with the search text, page, and gear type.
+
+Now I'm finishing the browse call: the query, page and gear type go to the client, and the captures, page and total pages get written back to state. I'll make the notifier stop the loading flag on success, and clear it with an error message if the call fails.
+
+Next I'm writing the tone3000 catalog's gear-type parser, with a case for the drive, comp and related types, and adding a compatibility check.
+
+Still writing the gear-type mapping, with the compressor, gate, modulation, delay, reverb, EQ, multi-FX and pedal cases.
+
+Next I'm adding serialization to `Preset`, with `toJson` and `fromJson` covering the name, BPM, bank color, slot, and NAM model fields.
+
+Still writing the preset JSON serialization, with the Base64 bytes, slot index, and NAM model fields in `fromJson`.
+
+Checking the end of the Preset serialization: the `copyWith` call applies bpm and bank color after `fromBytes`, since those fields are not in the binary format, and I still need to confirm that `copyWith` has no bpm parameter.
+
+Writing the patches state file next, with the preset list and its fields.
+
+Still writing the PatchesState class: the preset lists, the loading and sending flags, and the error message, along with its copyWith.
+
+Still writing the patches notifier: the storage box lookup is in place, and now I'm starting the Hive load.
+
+Still writing the Hive load: the preset box values get decoded from JSON, and any entry that fails to parse is skipped.
+
+Now I'm writing the sendToAmp method, which checks the slot index and sets the sending flag before the BLE transfer.
+
+Now I'm adding the `toJson` and `fromJson` methods to the preset model, serializing the name, BPM, bank color, slot, NAM model fields, and the Base64-encoded bytes.
+
+Now I'm laying out the new fields for the library state: the storage total, the browse catalog, the browsing flag and error, and the page counters. I'll also add a computed getter that sums the sizes of the filled device slots.
+
+Now I'm adding the library notifier's new methods: a delete that clears a capture from both the device and local storage, and a browse call that takes a query, a gear type and a page.
+
+Now I'm sketching the download path: parsing the TONE3000 ID, marking the transfer as in progress, and handing the capture to the client with a progress callback. On success it gets added to local storage, and on failure the error is recorded in state.
+
+I'm sizing the library state's new fields and methods to see whether the file stays manageable, and I'm leaning toward keeping it as a single file.
+
+I'm weighing whether to split the Tone3000 session classes into their own file, since the library state would otherwise end up around 410 lines. That would cut roughly 65 lines, but I'd have to update every import that uses them, so I'm checking where they're referenced first.
+
+I'm checking where the `Tone3000Session` classes are used, since the library state would grow past 400 lines. Moving them to their own file would mean updating imports, and the existing `ToneSession` in the auth file is a separate internal token holder, so I'll keep everything in `nam_library_state.dart` and accept the extra length.
+
+Now I'm going through the settings screen next, which is already over 500 lines, and I'm adding a connection badge that shows CONNECTED, SEARCHING or DISCONNECTED in place of the plain LED, plus a connect/disconnect button and a BLE scan sheet, with the firmware label updated too.
+
+I'm splitting the settings screen, which would otherwise pass 590 lines, by moving the audio, app and capture-slot sections into a shared modules file. The `_settingsRow()` helper is the tricky part, since some of its rows still need `setState()` for buffer size, delay unit and keep-screen-on.
+
+I'm planning to split the settings screen by moving the audio and app sections into their own stateful widgets, which will hold the delay-unit, keep-screen-on and buffer-size state internally. The capture slots section will become a stateless widget that takes the library state as a parameter.
+
+I'm weighing whether to pull the settings modules into their own stateful widgets, since the delay-unit, keep-screen-on and buffer-size toggles would then hold their own state. For the connection section I'm thinking through a status badge that reads CONNECTED, SEARCHING or DISCONNECTED, the device name, and a connect/disconnect button.
+
+Now I'm deciding how to split the settings screen: the main screen stays, and the audio, app and capture-slot sections move into a shared modules file so the device section can take the BLE changes.
+
+Next I'm splitting the settings code: the device, audio and app sections stay in the main screen, and the BLE scan sheet and shared row helper move into a separate modules file.
+
+Next I'm covering the settings screen's connection section, which will get a status badge, a connect/disconnect button and a BLE scan entry point.
+
+Next I'm checking whether `addLocalCapture` sets `isOnDevice`, since local captures should be marked as on-device when they are actually stored on the amp.
+
+I'm checking the `NamCapture` model's `isOnDevice` flag. It marks captures stored on the phone, so downloads from TONE3000 set it to true and browse results keep it false. The row actions follow from that: a browse result shows DOWNLOAD, a stored capture not yet on the amp shows LOAD TO AMP, and a loaded one shows REMOVE FROM AMP.
+
+I'm settling the `isOnDevice` flag: captures saved locally get it set to true, and I'm planning to hardcode the firmware label as 'SPCNAM01 v1.0' with a TODO until it can be read from the device.
+
+I'm settling on the firmware label as a hardcoded constant for now, with a note to read it from the device's identity reply later. The connection row will fall back to the device name, or to "MIGHTY SPACE" when none is set. For the searching state I'm skipping a real pulse animation and using a static LED whose color and brightness change with each state.
+
+I'm checking whether `BossLed` supports a custom color, since the scanning state would be easier to show with a dimmer LED. If it doesn't, I'll fall back to an animated opacity or plain status text for the searching state.
+
+I'm deciding not to read the BLE LED widget's source right now and will just use its existing on/off flag. Since I can't set a custom color on it, I'll signal the scanning state through status text instead, and I'm starting on the files now.
+
+[L11 ASSISTANT]
+Now I have enough information to write all the files. Let me start writing them systematically.
+
+Key findings:
+- `BossLed` supports `pulse: true` parameter for pulsing animation! Perfect for scanning state.
+- `BossModule` has `trailing` and `kicker` optional parameters
+
+Let me now write all files. I'll be systematic and concise.
+
+---
+
+## Plan for writing:
+
+### File 1: `tone3000_catalog.dart` - minor update to `parseGearType`
+Just update the switch statement to add new gear types.
+
+### File 2: `preset.dart` - add toJson/fromJson
+Now I'm listing out the remaining files to write: the NAM library state, a new patches state file, a capture row widget, rewrites of the library and patches screens, and a new settings modules file.
+
+I'm going to write `tone3000_catalog.dart` now, making a small edit to the `parseGearType` switch to add the new gear types.
+
+Now I'm writing out the rest of the files, starting with small edits to `preset.dart` and `nam_library_state.dart`.
+
+[L12 ASSISTANT]
+Now I have a full picture of the codebase. Let me write all the files systematically.
+
+[L12 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/tone3000_catalog.dart]
+OLD: /// Map TONE3000 `gear_type` string to [NamGearType].
+NamGearType parseGearType(String raw) => switch (raw) {
+      'amp-cab' => NamGearType.ampCab,
+      'cab' => NamGearType.cab,
+      'pedal' => NamGearType.pedal,
+      _ => NamGearType.amp,
+    };
+NEW: /// Map TONE3000 `gear_type` string to
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/preset.dart]
+OLD: import 'dart:typed_data';
+
+import 'package:equatable/equatable.dart';
+
+import 'chain.dart';
+NEW: import 'dart:convert' show base64Decode, base64Encode;
+import 'dart:typed_data';
+
+import 'package:equatable/equatable.dart';
+
+import 'chain.dart';
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/preset.dart]
+OLD:   @override
+  List<Object?> get props => [
+        name,
+        chain,
+        masterVolume,
+        bpm,
+        bankColor,
+        slotIndex,
+        namModelHash,
+      ];
+}
+NEW:   // ---- JSON serialization (Hive phone storage) ----
+
+  /// Serialize to JSON map for Hive storage.
+  ///
+  //
+
+[L15 ASSISTANT]
+Now update `nam_library_state.dart` with new state fields, inject `Tone3000Client`, and add the new methods:
+
+[L15 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+import 'package:equatable/equatable.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../models/nam_capture.dart';
+import '../protocol/tone3000_client.dart';
+import '../protocol/tone3000_catalog.dart';
+
+// ───────────────────────────────────────────────────────────────────────
+
+[L16 ASSISTANT]
+Now create the new `patches_state.dart`:
+
+[L16 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/patches_state.dart]
+import 'dart:convert';
+
+import 'package:equatable/equatable.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive/hive.dart';
+
+import '../models/preset.dart';
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  State
+// ───────────────
+
+[L17 ASSISTANT]
+Now create the `nam_capture_row.dart` widget (split from the screen to keep under 400 lines):
+
+[L18 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_capture_row.dart]
+import 'package:flutter/material.dart';
+
+import '../../core/models/nam_capture.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/boss_led.dart';
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Reusable row widget for a single NamCapture
+// 
+
+[L19 ASSISTANT]
+Now rewrite the NAM Library screen to use real state:
+
+[L19 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_library_screen.dart]
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/nam_capture.dart';
+import '../../core/state/nam_library_state.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/boss_action_button.dart';
+import '../../wi
+
+[L20 ASSISTANT]
+Now rewrite the patches screen:
+
+[L21 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/patches/patches_screen.dart]
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/preset.dart';
+import '../../core/state/amp_state.dart';
+import '../../core/state/nam_library_state.dart';
+import '../../core/state/patches_state.dart';
+import '../../core/theme
+
+[L22 ASSISTANT]
+Now create `settings_modules.dart` with the extracted audio/app/capture-slots widgets:
+
+[L22 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/settings/settings_modules.dart]
+/// Auxiliary settings modules: Audio, App, and Loaded Captures.
+///
+/// These are extracted from settings_screen.dart to keep both files
+/// under the 400-line limit.
+library;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/state
+
+[L23 ASSISTANT]
+Now rewrite `settings_screen.dart` with the BLE wiring, importing from `settings_modules.dart`:
+
+[L23 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/settings/settings_screen.dart]
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/state/connection_state.dart' as conn_state;
+import '../../core/state/nam_library_state.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/boss_action_button.dart'
+
+[L24 ASSISTANT]
+Now let's verify the line counts and check for any import issues:
+
+[L25 ASSISTANT]
+`patches_screen.dart` and `nam_library_state.dart` are over 400 lines. Let me split the patches sheets and trim the state file:
+
+Let me check the files that are over 400 lines:
+- nam_library_state.dart: 451 lines (over by 51) - needs trimming
+- nam_library_screen.dart: 442 lines (over by 42) - needs trimming  
+- patches_screen.dart: 505 lines (over by 105) - needs significant trimming
+
+Let me try to reduce these. For `patches_screen.dart`, I can move some of the bottom sheet widgets into separate files or compress the code. Let me think about where to trim.
+
+For `patches_screen.dart`: The file is 505 lines. I can:
+I'm weighing two ways to split `patches_screen.dart`: moving the bottom sheets into a new `patches_sheets.dart`, which keeps the main screen around 370 lines and the sheets around 140. Moving them into `settings_modules.dart` would be the wrong file, so that option is out.
+
+I'm weighing a split for `nam_library_state.dart` and `nam_library_screen.dart` too, since both are still over the limit, though I haven't settled how to trim them yet.
+
+I'm weighing a few ways to shrink `nam_library_state.dart`: moving the `Tone3000Session` class into its own file, which means updating imports, or simply compacting its `copyWith` methods and comments. For `patches_screen.dart`, I'm planning to move the bottom sheets into `patches_sheets.dart`. For `nam_library_screen.dart`, I want to see where `_buildBrowseSection` can be trimmed.
+
+[L25 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/patches/patches_sheets.dart]
+/// Bottom sheets used by [PatchesScreen]: preset detail and slot picker.
+library;
+
+import 'package:flutter/material.dart';
+
+import '../../core/models/preset.dart';
+import '../../core/theme/boss_theme.dart';
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Preset
+
+[L26 ASSISTANT]
+Now rewrite `patches_screen.dart` without the bottom sheets (import them instead):
+
+[L26 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/patches/patches_screen.dart]
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/preset.dart';
+import '../../core/state/amp_state.dart';
+import '../../core/state/patches_state.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/boss_modu
+
+[L27 ASSISTANT]
+Now trim `nam_library_state.dart` to get it under 400 lines. The main savings will come from removing verbose doc comments and the now-redundant `Tone3000Session` section can be tightened:
+
+[L28 ASSISTANT]
+The best way to bring `nam_library_state.dart` under 400 lines is to extract `Tone3000Session` to its own file:
+
+The `Tone3000Session` class is about 70 lines. The whole file is 451 lines. Let me look at what I can trim without losing functionality:
+
+1. Remove the section divider comments (saves ~12 lines)
+2. Compact `Tone3000Session.copyWith` - consolidate the return statement
+3. Compact the `NamLibraryState.copyWith` 
+4. Remove redundant doc comments in the notifier
+
+Actually I realize the main issue is there's a lot of utility/boilerplate. Let me try to trim by:
+- Remove ASCII art dividers (save 10 lines)
+Next I'm listing the remaining trims: single-line getters and tighter constructor calls. The target is to cut the file from 451 lines to under 400, which means removing at least 52 lines, mostly from the section dividers, the field doc comments, and the `NamLibraryState.copyWith`.
+
+I'm considering pulling `Tone3000Session` and `Tone3000SessionStatus` out into their own file, `tone3000_session.dart`, which would bring `nam_library_state.dart` from 451 lines down to roughly 380.
+
+[L28 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/tone3000_session.dart]
+/// UI-facing TONE3000 OAuth session state.
+///
+/// Distinct from [ToneSession] in tone3000_auth.dart, which holds raw tokens
+/// for the HTTP client. This class surfaces auth status to the UI layer.
+library;
+
+import 'package:equatable/equatable.dart';
+
+enum Tone3000SessionStatus {
+  loggedOut,
+  au
+
+[L29 ASSISTANT]
+Now rewrite `nam_library_state.dart` importing from the new file:
+
+[L29 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/nam_library_state.dart]
+import 'package:equatable/equatable.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../models/nam_capture.dart';
+import '../protocol/tone3000_client.dart';
+import '../protocol/tone3000_catalog.dart';
+import 'tone3000_session.dart';
+
+export 'tone3000_session.dart';
+
+// ──────
+
+[L30 ASSISTANT]
+Now also trim `nam_library_screen.dart` — it's 442 lines, needs to get under 400. I'll compact the browse section widget into a simpler inline build:
+
+[L31 ASSISTANT]
+I'll add `NamBrowseSection` to `nam_capture_row.dart` and have the screen delegate to it, saving ~100 lines from the screen:
+
+The file is 442 lines. I need to get it under 400. The browse section (`_buildBrowseSection`) is about 95 lines (from 294 to 395). I can compact the search field and results sections. The main ways to save lines:
+1. The search field Container with decoration is very verbose (~35 lines) - can save ~15 lines
+2. Various Padding widgets could be more compact
+
+Let me try a different approach - replace the `_buildBrowseSection` with a more compact version. 
+
+Actually I could also just move the `_buildBrowseSection` and `_BrowseSearchField` to be a separate widget in `nam_capture_row.dart` (which is already a split file).
+I'm weighing a few ways to cut the file down, and the simplest is to move `_buildBrowseSection` into its own `_BrowseSectionWidget` class in `nam_capture_row.dart`. I still need to remove about 43 lines, so I'm also considering a simpler search decoration, tighter category bar spacing, and trimming the local section and extra blank lines.
+
+I'm weighing whether to move the browse section into `nam_capture_row.dart` as a standalone `NamBrowseSection` widget, which would bring the file down to roughly 347 lines. I'd also like to try compacting the search field and the `const Padding` wrappers first, without relocating anything.
+
+I'm trying to get the file under 400 lines, so I'm looking at the category bar, which runs about 50 lines of nested styling per item. I'm also weighing whether the state branches in the browse section can be compacted, since each one repeats the same padding and text wrappers.
+
+I'm going through the rest of the file's sections, the header, category bar, local section, and actions, and noting their line counts. The browse section is the largest at about 103 lines, so I plan to tighten its text field and merge its if/else branches to save around 20 lines.
+
+I'm going to move the browse section into its own `NamBrowseSection` widget in `nam_capture_row.dart`, which should take roughly 100 lines out of the screen file. It will need the library provider, the active gear type passed in, and its own search state.
+
+I'm settling on making the browse section a `ConsumerStatefulWidget`, then swapping the call in the screen file for `NamBrowseSection` with the active gear type passed in.
+
+[L32 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_capture_row.dart]
+OLD: import 'package:flutter/material.dart';
+
+import '../../core/models/nam_capture.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/boss_led.dart';
+NEW: import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models
+
+[L34 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_capture_row.dart]
+OLD:                 color: BossColors.textDim.withOpacity(0.7),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+NEW:                 color: BossColors.textDim.withOpacity(0.7),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+// ─────────
+
+[L35 ASSISTANT]
+Now update `nam_library_screen.dart` to use `NamBrowseSection` and remove the old `_buildBrowseSection` method:
+
+[L35 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_library_screen.dart]
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/nam_capture.dart';
+import '../../core/state/nam_library_state.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/boss_action_button.dart';
+import '../../wi
+
+[L36 ASSISTANT]
+Now verify all final line counts:
+
+[L37 ASSISTANT]
+`nam_capture_row.dart` is now 483 lines because of `NamBrowseSection`. Let me split it to its own file:
+
+`nam_capture_row.dart` is 483 lines. I need to trim it. The `NamBrowseSection` I added to it is about 130 lines (from the end of the file). And the original `NamCaptureRow` + helpers were 353 lines. So 353 + 130 = 483.
+
+I need to get it under 400. I could:
+1. Split the `NamBrowseSection` back to its own file `nam_browse_section.dart`
+2. Or trim the existing code
+
+Let me split `NamBrowseSection` to its own file. The file is self-contained, so moving the browse section into its own file makes sense.
+
+[L38 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_capture_row.dart]
+OLD: // ─────────────────────────────────────────────────────────────────────────────
+//  TONE3000 browse panel (self-contained ConsumerStatefulWidget)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Expandable TONE3000 catalog search + results, wired to [namLib
+
+[L39 ASSISTANT]
+Let me take a cleaner approach — create `nam_browse_section.dart` and remove `NamBrowseSection` from `nam_capture_row.dart`:
+
+Actually that approach is getting messy. Let me just create `nam_browse_section.dart` as a new file and remove `NamBrowseSection` from `nam_capture_row.dart` entirely. Then update the import in `nam_library_screen.dart`.
+
+[L40 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_capture_row.dart]
+OLD: // NamBrowseSection is in nam_browse_section.dart (split for line limit).
+
+// ignore: unused_element — keep NamBrowseSection import in nam_library_screen.dart
+class _NamBrowseSectionPlaceholder extends ConsumerStatefulWidget {
+  const NamBrowseSection({super.key, this.activeGearType});
+  final 
+
+[L41 ASSISTANT]
+Now also remove the unused imports from `nam_capture_row.dart` that were only needed for `NamBrowseSection`:
+
+[L41 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_capture_row.dart]
+OLD: import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/nam_capture.dart';
+import '../../core/state/nam_library_state.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/boss_led.dart';
+import '../../widgets
+
+[L42 ASSISTANT]
+Now create the `nam_browse_section.dart` file properly:
+
+[L42 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_browse_section.dart]
+/// Self-contained TONE3000 browse panel widget.
+library;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/nam_capture.dart';
+import '../../core/state/nam_library_state.dart';
+import '../../core/theme/boss_theme.dart';
+impor
+
+[L43 ASSISTANT]
+Now update `nam_library_screen.dart` to import `nam_browse_section.dart` instead of `nam_capture_row.dart` for `NamBrowseSection`:
+
+[L43 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/nam_library/nam_library_screen.dart]
+OLD: import '../../widgets/boss_module.dart';
+import 'nam_capture_row.dart';
+NEW: import '../../widgets/boss_module.dart';
+import 'nam_browse_section.dart';
+import 'nam_capture_row.dart';
+
+[L44 ASSISTANT]
+Now do the final line count check across all files:
+
+[L46 ASSISTANT]
+All files are under 400 lines. ✓ Let me do a quick sanity check on import consistency:
+
+[L49 ASSISTANT]
+Good. The imports look consistent. Let me also check a few more things:
+
+1. `settings_screen.dart` uses `settingsRow()` - this is defined in `settings_modules.dart`. The `settings_screen.dart` imports `settings_modules.dart`, so it's accessible. ✓
+
+2. `nam_library_screen.dart` uses `NamBrowseSection` from `nam_browse_section.dart` ✓
+
+3. `patches_screen.dart` uses `patchesProvider` from `patches_state.dart` ✓
+
+4. `settings_modules.dart` uses `NamLibraryState` via `namLibraryProvider` - it imports `nam_library_state.dart` ✓
+Checking whether `settingsRow()` is reachable from `settings_screen.dart` through the existing import, and whether `boss_footswitch.dart` is referenced correctly in `settings_modules.dart`.
+
+[L50 ASSISTANT]
+Good — `boss_footswitch.dart` exists and is imported correctly. Let me also verify `boss_lcd_panel.dart` exists:
+
+[L51 ASSISTANT]
+Wait, `chain_block_card.dart` has `NamGearType.drive` etc? Let me check what that's about.
+
+Oh wait - I searched for `NamGearType\.drive|NamGearType\.comp|NamGearType\.gate` and it shows `chain_block_card.dart` - but that's in the do-not-modify list. Let me check if the reference in `chain_block_card.dart` is actually there - wait I read the file earlier and it doesn't use `NamGearType` at all, it just uses string slot types. The grep must be showing `nam_library_screen.dart` and `tone3000_catalog.dart` correctly.
+Surprisingly, the result points at `chain_block_card.dart`, which I didn't expect since I'd already read that file and found no `NamGearType` usage. I'll go back and check it.
+
+[L52 ASSISTANT]
+The parallel agent has already added extended gear types to `chain_block_card.dart` — this confirms `NamGearType` enum will have those values. Let me also check what colors `BossColors.bankOrange` etc. are:
+
+The parallel agent has already added the extended `NamGearType` values to `chain_block_card.dart`! This confirms that the parallel agent has indeed been working on this. The `chain_block_card.dart` already has `NamGearType.drive`, `.comp`, `.gate`, `.mod`, `.delay`, `.reverb`, `.eq` etc. But wait - these enum values need to be in `nam_capture.dart` which is what the parallel agent is modifying. The fact that `chain_block_card.dart` uses these values means either:
+
+1. The parallel agent has already updated `nam_capture.dart` with the extended enum
+Another possibility is that `chain_block_card.dart` was written against the planned enum changes before they landed in `nam_capture.dart`. Since git reports `nam_capture.dart` as untracked, the copy I read earlier may be stale, so I'll check the actual file for the updated enum.
+
+[L53 ASSISTANT]
+Good — the parallel agent has already added `bankOrange`, `bankRed`, `bankGreen`, `bankPurple`, `bankYellow`, `bankTeal` to `boss_theme.dart`, and `NamGearType.drive/.comp/.gate/.mod/.delay/.reverb/.eq` are in use in `chain_block_card.dart`. The code I've written references these correctly.
+
+Let me do one final check — confirm the `_GearBadge` color lookup works with the existing `blockColors` map:
+
+I see that `boss_theme.dart` already has the extended bank color constants (`bankOrange`, `bankRed`, etc.) - these are being used by the parallel agent's `chain_block_card.dart`. This confirms the parallel agent has added all the new colors too.
+
+Now I realize my `_GearBadge` color function in `nam_capture_row.dart` uses `BossColors.blockColors[gearType.name]` as a fallback, which is a map lookup by string. But looking at the actual `BossColors.blockColors` map, it has keys like 'gate', 'comp', 'fxa', 'mod', 'delay', 'reverb', 'eq' etc. Still checking the block color mapping in `boss_theme.dart`...
+
+Checking the `blockColors` entries for `drive` and `reverb` against the enum names, since the fallback lookup depends on those keys matching.
+
+The fallback handles `multi`, which has no matching key. I also see that `chain_block_card.dart` already uses the bank colors and has its own `_GearBadge` variant, so I need to check how `bankYellow` relates to the `comp` color before going further.
+
+I'm checking the bank color constants in `boss_theme.dart` against the grouped `bank` list I read earlier, since the named ones like `bankOrange` and `bankRed` seem to have been added by the parallel agent.
+
+I'm checking whether the `blockColors` keys line up with the enum names, since the fallback lookup relies on that. Keys like 'comp', 'gate', 'drive' and 'mod' should match `gearType.name` directly, so the new gear types should resolve correctly.
+
+Checking the `ampCab` mapping next: the lookup uses `'cab'` instead of the enum name, and the wildcard fallback covers `drive`, `comp` and `gate`, since their keys match the enum names.
+
+Checking the remaining gear types against the color map, `mod`, `delay`, `reverb` and `eq` all resolve to their own entries, and `multi` falls back to the `mod` color, so everything lines up so far.
+
+Still tracing the Tone3000 catalog: the extended `parseGearType` depends on the new `NamGearType` values, which will only compile once the parallel agent commits `nam_capture.dart`. I'm also checking whether `_gearTypeToApiString` in `nam_library_state.dart` handles the new types safely with its wildcard fallback.
+
+I'm checking how the `tone3000_catalog.dart` parser refers to the new gear types, since it names them explicitly and will only compile once the parallel agent adds them. The code looks correct overall.
+
+[L55 ASSISTANT]
+`blockColors` has `gate`, `comp`, `drive`, `cab`, `eq`, `mod`, `delay`, `reverb` — all matching the new `NamGearType` enum variant names. The `_GearBadge` wildcard fallback `blockColors[gearType.name]` will resolve all extended gear types correctly.
+
+Let me also verify the `Preset.fromJson` will correctly call `copyWith(bpm:, bankColor:)` since the method chain `.copyWith()` on a `Preset.fromBytes()` return is used:
+
+[L57 ASSISTANT]
+Everything looks correct. Let me now produce the final summary:
+
+[L57 ASSISTANT FINAL_SUMMARY]
+All three tasks are complete. Here's the full summary:
+
+**Files created/modified (12 total):**
+
+| File | Lines | Status |
+|---|---|---|
+| `lib/core/state/tone3000_session.dart` | 65 | ✨ NEW — extracted from nam_library_state |
+| `lib/core/state/nam_library_state.dart` | 339 | ✅ Updated — Tone3000Client injection, `usedStorageBytes`, `totalStorageBytes`, `browseCatalog`, `isBrowsing`, `browseError`, `loadCaptureToAmp`, `deleteCapture`, `browseTone3000`, real `downloadCapture` |
+| `lib/core/state/patches_state.dart` | 157 | ✨ NEW — `PatchesState`, `PatchesNotifier`, Hive integration (`loadFromHive`, `saveToHive`, `deleteFromPhone`, `sendToAmp`), `patchesProvider` |
+| `lib/core/models/preset.dart` | 242 | ✅ Updated — `toJson()` / `fromJson()` using base64-encoded 125-byte chain |
+| `lib/core/protocol/tone3000_catalog.dart` | 124 | ✅ Updated — `parseGearType` extended for drive, comp, gate, mod, delay, reverb, eq, multi, pedal |
+| `lib/features/nam_library/nam_library_screen.dart` | 307 | ✅ Rewritten — real `NamLibraryState` wiring, storage meter from live bytes, 13-category scrollable filter bar, local captures list with LOAD/REMOVE/DELETE actions |
+| `lib/features/nam_library/nam_capture_row.dart` | 355 | ✨ NEW — `NamCaptureRow` with thumbnail, gear badge (from `blockColors`), status badge (ON AMP/ON PHONE/TONE3000), action button |
+| `lib/features/nam_library/nam_browse_section.dart` | 149 | ✨ NEW — `NamBrowseSection` with search field, loading/error/results states |
+| `lib/features/patches/patches_screen.dart` | 375 | ✅ Rewritten — Amp tab (7 real slots from `PatchesState.devicePresets`), Phone tab (Hive), LOAD / SEND TO AMP actions, long-press delete |
+| `lib/features/patches/patches_sheets.dart` | 146 | ✨ NEW — `PresetDetailSheet`, `SlotPickerSheet` (1–7 bank-colored tiles) |
+| `lib/features/settings/settings_screen.dart` | 391 | ✅ Rewritten — real `connectionProvider` wiring; CONNECTED/SCANNING.../DISCONNECTED badge; device name row; CONNECT/DISCONNECT/SCAN buttons; BLE scan bottom sheet stub |
+| `lib/features/settings/settings_modules.dart` | 288 | ✨ NEW — `SettingsAudioModule`, `SettingsAppModule`, `SettingsCaptureSlots`, shared `settingsRow()` helper |
+
+**Key wiring decisions:**
+- `NamLibraryNotifier` now injects `Tone3000Client` via `tone3000ClientProvider` for real downloads and catalog browsing
+- `Preset.toJson/fromJson` uses `toBytes()` → base64 to avoid recursively serializing `SignalChain`
+- `_gearTypeToApiString` uses `type.name.toLowerCase()` wildcard so it works as soon as the parallel agent commits the extended `NamGearType` enum
+- Settings screen is now a `ConsumerWidget` (stateless), all local state moved to `SettingsAudioModule` / `SettingsAppModule`
+
+**Still needs device testing / TODOs remaining:**
+- BLE scan results in `_BleScanSheet` (reactive_ble stream not wired)
+- `loadFromDevice()` NAM SysEx query for slot reads
+- `transferToDevice()` BLE SysEx upload with real progress
+- `offloadFromDevice()` BLE SysEx delete command
+- WebView OAuth for TONE3000 login
+- `sendToAmp()` in PatchesNotifier — 125-byte BLE SysEx send not wired
+- Firmware version from SysEx identity reply (hardcoded `'SPCNAM01 v1.0'` for now)
+- `peq_model.dart` import (created by parallel agent — add `// ignore: uri_does_not_exist` if needed early)
+
+**Compile dependency:** `NamGearType.drive/.comp/.gate/.mod/.delay/.reverb/.eq/.multi` referenced in `nam_library_screen.dart` and `tone3000_catalog.dart` — these will compile once the parallel agent commits the extended enum to `nam_capture.dart`.
+
+[L58 ASSISTANT]
+All three tasks are complete. Here's the full summary:
+
+## Files Created/Modified (12 total, all ≤400 lines)
+
+| File | Lines | Notes |
+|---|---|---|
+| `core/state/tone3000_session.dart` | 65 | ✨ NEW — extracted `Tone3000Session` class |
+| `core/state/nam_library_state.dart` | 339 | ✅ Updated — real Tone3000Client injection, storage meters, `browseTone3000`, `loadCaptureToAmp`, `deleteCapture` |
+| `core/state/patches_state.dart` | 157 | ✨ NEW — `PatchesState` + Hive integration |
+| `core/models/preset.dart` | 242 | ✅ Updated — `toJson()` / `fromJson()` via base64 chain bytes |
+| `core/protocol/tone3000_catalog.dart` | 124 | ✅ Updated — `parseGearType` extended for all 12 gear types |
+| `nam_library/nam_library_screen.dart` | 307 | ✅ Rewritten — real storage meter, 13-category scrollable filter, live capture list |
+| `nam_library/nam_capture_row.dart` | 355 | ✨ NEW — `NamCaptureRow` with thumbnail, gear badge, status badge, action buttons |
+| `nam_library/nam_browse_section.dart` | 149 | ✨ NEW — `NamBrowseSection` ConsumerStatefulWidget with search + results |
+| `patches/patches_screen.dart` | 375 | ✅ Rewritten — Amp (7 slots from state) + Phone (Hive) tabs, slot picker |
+| `patches/patches_sheets.dart` | 146 | ✨ NEW — `PresetDetailSheet`, `SlotPickerSheet` |
+| `settings/settings_screen.dart` | 391 | ✅ Rewritten — real CONNECTED/SCANNING/DISCONNECTED badge, device name row, SCAN button + BLE sheet |
+| `settings/settings_modules.dart` | 288 | ✨ NEW — `SettingsAudioModule`, `SettingsAppModule`, `SettingsCaptureSlots`, `settingsRow()` |
+
+## Key Architecture Points
+
+- **`NamLibraryNotifier`** now takes `Tone3000Client` via constructor, injected by `namLibraryProvider` using `ref.watch(tone3000ClientProvider)`. Real `downloadCapture` calls `_client.downloadCapture(id)` with progress callbacks.
+- **`Preset.fromJson`** chains `Preset.fromBytes(base64Decoded) .copyWith(bpm:, bankColor:)` — no need to touch `chain.dart`.
+- **`_gearTypeToApiString`** uses `_ => type.name.toLowerCase()` wildcard, so it handles all extended `NamGearType` values as soon as the parallel agent commits them.
+- **BLE scan sheet** is properly stubbed with `// TODO: populate from reactive_ble scan results stream`.
+
+## Compile Dependencies (from parallel agent)
+- `NamGearType.drive/.comp/.gate/.mod/.delay/.reverb/.eq/.multi` — referenced in `nam_library_screen.dart` and `tone3000_catalog.dart`, will compile once parallel agent commits extended `nam_capture.dart`
+- `peq_model.dart` — not yet imported (not needed for these screens)
+
+## Still Needs Device Testing
+BLE SysEx commands (`transferToDevice`, `offloadFromDevice`, `sendToAmp`), WebView OAuth launch, and reactive_ble scan stream integration are all stubbed with `// TODO` comments.

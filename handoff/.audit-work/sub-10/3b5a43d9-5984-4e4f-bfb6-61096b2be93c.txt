@@ -1,0 +1,504 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: 3b5a43d9-5984-4e4f-bfb6-61096b2be93c.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/3b5a43d9-5984-4e4f-bfb6-61096b2be93c.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 10, 2026, 3:56 PM (UTC+5:30)</timestamp>
+<user_query>
+You are updating the project context documents for the Space Tones Flutter app to reflect the current architectural state. Overwrite CLAUDE.md and STATUS.md with accurate, current information.
+
+Project root: /Users/saket.gaikwad/Guitar/mighty-tone/app/
+
+---
+
+## STEP 1: Read current state of all key files
+
+Read these to understand what's actually in the codebase right now:
+- `CLAUDE.md` (current version to update)
+- `STATUS.md` (current version to update)
+- `lib/core/models/nam_capture.dart`
+- `lib/core/models/chain.dart`
+- `lib/core/models/effect.dart`
+- `lib/core/models/preset.dart`
+- `lib/core/state/amp_state.dart`
+- `lib/core/state/nam_library_state.dart`
+- `lib/core/state/connection_state.dart`
+- `lib/core/protocol/ble_midi_service.dart`
+- `lib/core/protocol/midi_protocol.dart`
+- `lib/core/protocol/nam_protocol.dart`
+- `lib/core/protocol/tone3000_client.dart`
+- `lib/core/protocol/tone3000_auth.dart`
+- `lib/core/protocol/tone3000_catalog.dart`
+- `pubspec.yaml`
+- List `lib/features/` and `lib/widgets/` to know what screens/widgets exist
+- Check if `lib/core/models/peq_model.dart` exists yet
+- Check if `lib/core/state/patches_state.dart` exists yet
+
+---
+
+## STEP 2: Overwrite CLAUDE.md
+
+Write a complete, accurate CLAUDE.md at `/Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md`. This is the primary context file for any AI agent working on this project. It must be complete and self-contained.
+
+Include ALL of the following sections:
+
+### Project
+Space Tones — Flutter controller app for NUX Mighty Space guitar amp running custom firmware SPCNAM01 (Neural Amp Modeler support). Boss AE design language, dark-only.
+
+### Architecture
+- State: Riverpod (flutter_riverpod)
+- Nav: GoRouter with ShellRoute
+- BLE: flutter_reactive_ble (NOT flutter_blue_plus — commercial license issue)
+- Storage: Hive (presets + NAM capture metadata)
+- Theme: BossTheme.dark (all tokens in boss_theme.dart)
+
+### Signal Chain Architecture (CRITICAL — read carefully)
+- 11 slot positions: gate, comp, fxa, fxb, drive, nam, cab, eq, mod, delay, reverb
+- **ALL slots use NAM captures from TONE3000** — no stock NUX DSP effects at all
+- **CPU constraint**: Each A2-Lite NAM model consumes ~44.5% Cortex-M7 CPU. Max 2–3 simultaneously active NAM slots. The app must enforce a CPU budget: show a live CPU meter, warn when approaching limit, prevent activating a slot that would exceed ~90% CPU.
+- **One special slot — Parametric EQ**: Always available in the chain. Firmware-baked DSP (NOT a NAM capture). 4-band AND 10-band variants. Per band: centerFreqHz (20–20000), gainDb (-18 to +18), Q (0.3–10.0), enabled. Model: `ParametricEQ` in `lib/core/models/peq_model.dart`.
+- **7 firmware default captures**: Baked into SPCNAM01.bin. These are defaults only — user can swap any slot with any TONE3000 capture.
+- **Slots start EMPTY** (blank). User loads captures from TONE3000 library.
+- **Add block flow**: Tap + in chain → opens TONE3000 live browse (filtered by gear category) → pick capture → downloads if needed → loads into slot.
+- **Optimize chain**: App sends slot reorder command (SysEx `moduleLink`) to put slots in canonical order: gate → comp → drive → amp → cab → eq → mod → delay → reverb. Protocol already implemented in both firmware and app.
+
+### NAM Block Controls
+- Parameters are **hardcoded per NamGearType** (not fetched from TONE3000 API or .nam file headers)
+- Use `gear_type` field from TONE3000 to select a parameter set from `defaultParamsForGearType(NamGearType)`
+- Standard sets: amp=[Gain,Bass,Mid,Treble,Level,Presence], drive=[Drive,Tone,Level], comp=[Threshold,Ratio,Attack,Release,Level], gate=[Sensitivity,Decay], mod=[Rate,Depth,Mix], delay=[Time,Feedback,Mix], reverb=[Decay,Pre-Delay,Mix], cab=[Level,Low Cut,High Cut]
+- Parameter values sent as MIDI CC# 0–100 via 128-byte snapshot; NAM tone values via SysEx `F0 43 58 70 04 02 4E 47 01 …`
+
+### Protocol
+- BLE MIDI service UUID: `03B80E5A-EDE8-4B33-A751-6CE34EC4C700`
+- NUX SysEx prefix: `0xF0 0x43 0x58`
+- NAM SysEx prefixes: NL, NG, NF, NS, NA, NU, NO, NB, NP
+- 125-byte preset format, MIDI CC 0–123 fully mapped
+- Chain reorder: `moduleLink` SysEx + 11 LINK bytes — already implemented in firmware + app
+- TONE3000 OAuth PKCE API at `https://www.tone3000.com/api/v1/`
+
+### Key Directories
+- `lib/core/` — theme, router, protocol, models, state
+- `lib/features/{amp,patches,nam_library,drums,settings}/` — screens
+- `lib/widgets/` — Boss-style widgets
+
+### Design Rules
+- ALL colors from BossColors (boss_theme.dart). No hardcoded colors.
+- Labels: uppercase, 8–9px, letterSpacing 1.4, weight 600
+- Mono font: ShareTechMono for seven-segment displays and readouts
+- LED color: 0xFF04FDBF (teal). LED off: 0xFF2C2D33
+- Module widget = rounded card with enclosure gradient + noise texture + inset shadow
+
+### Reference Codebases (READ ONLY)
+- Mightier Amp: `~/Guitar/.research/mightier_amp/` — BLE MIDI handler, SysEx protocol, graphic EQ widget
+- mighty-nam: `~/Guitar/.research/mighty-nam/` — NAM protocol, TONE3000 client, chain model, hardcoded parameter sets
+- Protocol specs: `~/Guitar/.research/mighty-nam/app/packages/nam_link/`
+- Firmware docs: `~/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md`
+- TONE3000 API spec: `~/Guitar/mighty-tone/docs/TONE3000-API.md`
+
+### Flutter SDK Note
+Flutter SDK may not be installed on the development machine. Write correct Dart code by static analysis of reference codebases. Do NOT run flutter/dart commands unless you verify Flutter is installed first.
+
+---
+
+## STEP 3: Overwrite STATUS.md
+
+Write a complete STATUS.md at `/Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md`.
+
+Include:
+
+### Build State
+- Compile status: 3 static errors were fixed (connection_state import aliases). No flutter analyze run (SDK not installed). Code is structurally sound per static review.
+- pubspec.yaml: All deps declared. ShareTechMono-Regular.ttf present in assets/fonts/. Fonts section uncommented.
+
+### What's Complete (list actual files with line counts from what you read)
+List each file that exists and is fully implemented. Be accurate — only list files you actually read and confirmed are non-stub.
+
+### What's In Progress
+Note that Wire-1 (models + amp screen wiring) and Wire-2 (NAM library + patches + settings wiring) agents were running as of the last status update. List what they're expected to produce.
+
+### What's Pending
+Based on research findings, list these as upcoming tasks:
+1. CPU budget enforcement in AmpState (warn/block when >~90% CPU from active NAM slots)
+2. `defaultParamsForGearType(NamGearType)` function — hardcoded parameter sets per gear type
+3. 4-band + 10-band PEQ variant support in ParametricEQ model
+4. PEQ widget — canvas-based CustomPainter with draggable band handles (X=freq, Y=gain, pinch=Q) + biquad frequency response curve
+5. Stereo split signal chain — deferred pending firmware support confirmation
+6. Chain reorder (optimize) — protocol already in firmware, needs hardware validation
+7. Device testing — requires physical NUX Mighty Space + SPCNAM01.bin flashed
+
+### Firmware State
+- Binary: `mighty-tone/firmware/NGA30W_SPCNAM01.bin` — built, 34/34 verification checks, 97% confidence
+- CPU constraint: Each A2-Lite NAM = ~44.5% CPU → max 2–3 active NAM slots
+- BANKCODE RAM: ~327 bytes free — PEQ DSP code requires space audit/reclamation pass first
+- Chain reorder (moduleLink SysEx): Already implemented in firmware, just needs hardware test
+- Stereo split: Not yet confirmed feasible in firmware
+- Drums/Looper: Need to verify SPCNAM01 still passes through stock NUX drum machine
+
+### P0 (must for V1)
+List the minimum viable set of features needed to ship V1.
+
+### P1 (nice for V1)
+### P2 (post-V1)
+
+---
+
+Return: confirm both files were written and their line counts.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all the key files to understand the current state of the codebase, then write accurate CLAUDE.md and STATUS.md files.
+
+[L11 ASSISTANT]
+Now I have a comprehensive view of the codebase. Let me also check if `lib/features/tuner/` exists and what's in it, and check the patches_state.dart existence.
+
+[L12 ASSISTANT]
+Now I have all the information I need. Let me write both files.
+
+Now I have all the information I need to write accurate CLAUDE.md and STATUS.md. Let me compile what I know:
+
+**Current state:**
+1. `peq_model.dart` - EXISTS (135 lines) - 4-band PEQ, fully implemented
+2. `patches_state.dart` - DOES NOT exist
+3. `lib/features/tuner/` - directory exists but empty (no tuner_screen.dart)
+
+**File sizes:**
+- `nam_capture.dart`: 213 lines
+- `chain.dart`: 313 lines
+- `effect.dart`: 139 lines
+I'm going through the rest of the file sizes now: the preset, PEQ, amp state, NAM library state, and connection state files, followed by the BLE MIDI service (which includes the already-implemented `ReactiveBleAdapter`), the MIDI and NAM protocol files, and the Tone3000 client and auth files.
+
+Now I'm checking the line counts for the screens, widgets, and shell files, from the amp screen through the BOSS module components.
+
+Now I'm checking the remaining files, which are the Boss-style widgets, the theme, and the router and main entry points, along with the line counts for the chain block card and the rest of the UI.
+
+The font section in pubspec.yaml is active now, so the earlier "commented out" note was outdated. The font file is in assets/fonts, which suggests it was added after the last STATUS.md. I also see that STATUS.md calls BleAdapter abstract, but ble_midi_service.dart includes a concrete ReactiveBleAdapter, so that entry needs correcting. One item still open is the TODO in ConnectionNotifier.startScan() for the reactive_ble scan.
+
+Next I'm listing the TODOs still open in the codebase: the BLE command for `loadCapture()`, the slot order SysEx in `optimizeChain()`, and the device load, WebView login, capture download and SysEx transfer in the NAM library notifier.
+
+I also want to confirm `defaultParamsForGearType(NamGearType)` exists anywhere. It doesn't appear in `nam_capture.dart`, so for now only the `effectParams` field on `NamCapture` is there.
+
+Next I'm pulling together the models that are fully implemented and confirmed non-stub for the STATUS.md "What's Complete" section: the NAM capture, signal chain, effect, and preset files, each with its line count.
+
+Now I'm listing the state files and the protocol file with their status: the amp and NAM library state notifiers are structurally complete with their BLE TODOs still open, and the MIDI protocol is fully implemented.
+
+Now I'm going through the protocol and service files, which are the NAM SysEx and MPL1 transfer code, the BLE MIDI service with its concrete ReactiveBleAdapter, and the Tone3000 client, auth, and catalog pieces. Next up are the screens, which look mostly stubbed with mock data.
+
+Now I'm going through the screens and widgets, noting which ones use mock data or local state, and the line counts for the app shell and the Boss-style widgets.
+
+Now I'm listing the remaining widget files with their line counts, from the footswitch through the chain block card. I'm also noting the theme and router files at the end.
+
+Next I'm checking the last entry, `lib/main.dart`, and then I'll write up CLAUDE.md and STATUS.md. The old STATUS.md got two things wrong: the font file is in place and the fonts section in pubspec.yaml is active, and `ReactiveBleAdapter` is a full implementation in `ble_midi_service.dart`, not a stub.
+
+Now I'm going to write both files, with CLAUDE.md structured in the order the spec asks for. For STATUS.md, the key fix is that `ReactiveBleAdapter` is already implemented, while the connection state still has TODO comments where it needs to be wired up.
+
+Checking whether `defaultParamsForGearType` exists anywhere: it doesn't. NamCapture only has the single Level fader default, so the per-gear-type parameter sets are still pending. For the "What's In Progress" section of STATUS.md, Wire-1 looks finished since the models and amp screen wiring are in place. Wire-2's NAM library, patches, and settings screens exist but still run on mock data, so that work is only partly done.
+
+The git status shows all these files as untracked, so previous agents created them without committing, and I'm about to write up the docs now.
+
+[L13 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+# Space Tones — Flutter App
+
+## Project
+
+Space Tones — Flutter controller app for NUX Mighty Space guitar amp running
+custom firmware **SPCNAM01** (Neural Amp Modeler support). Boss AE design
+language, dark-only.
+
+---
+
+## Architecture
+
+- **State**: Riverpod (`flutter_riverpod`) — `StateNotifierProvider` pattern
+- **Nav**: GoRouter with `ShellRoute`
+- **BLE**: `flutter_reactive_ble` (NOT `flutter_blue_plus` — commercial license issue)
+- **Storage**: Hive (presets + NAM capture metadata)
+- **Theme**: `BossTheme.dark` (all tokens in `boss_theme.dart`)
+
+---
+
+## Signal Chain Architecture (CRITICAL — read carefully)
+
+### Slot layout
+11 slot positions: `gate · comp · fxa · fxb · drive · nam · cab · eq · mod · delay · reverb`
+
+### All-NAM signal path
+**ALL slots use NAM captures from TONE3000** — no stock NUX DSP effects anywhere
+in the signal path.
+
+### CPU constraint
+Each A2-Lite NAM model consumes **~44.5% Cortex-M7 CPU**. Max 2–3 simultaneously
+active NAM slots. The app must enforce a CPU budget:
+- Show a live CPU meter in the amp screen
+- Warn when approaching ~90% limit
+- Block activating a slot that would exceed the budget
+
+### Parametric EQ (special slot — not a NAM capture)
+The `eq` slot is **firmware-baked DSP**, not a NAM capture. It is always present
+regardless of which captures are loaded.
+- **Currently implemented**: 4-band (`ParametricEQ` in `lib/core/models/peq_model.dart`)
+- **Pending**: 10-band variant
+- Per band: `centerFreqHz` (20–20 000), `gainDb` (-18 to +18), `Q` (0.3–10.0), `enabled`
+- State lives in `SignalChain.peq`, **never** in `ChainSlot.loadedCapture`
+
+### 7 firmware default captures
+Baked into SPCNAM01.bin as defaults only — user can swap any slot with any
+TONE3000 capture.
+
+### Slot lifecycle
+Slots start **EMPTY** (blank). User loads captures from the TONE3000 library.
+
+**Add block flow**: Tap + in chain → opens TONE3000 live browse (filtered by
+gear category) → pick capture → downloads if needed → loads into slot.
+
+### Chain optimization
+`AmpNotifier.optimizeChain()` / the Optimize button sends a `moduleLink` SysEx
+to put slots in canonical order:
+
+```
+gate → comp → drive → nam (amp) → cab → eq (PEQ) → mod → delay → reverb → fxa → fxb
+```
+
+Protocol already implemented in both firmware and app (the app sends
+`MidiProtocol.setSlotOrder()`); just needs hardware validation.
+
+---
+
+## NAM Block Controls
+
+Parameters are **hardcoded per `NamGearType`** — not fetched from TONE3000 API
+or `.nam` file headers. Use the `gear_type` field from TONE3000 to select a
+parameter set from `defaultParamsForGearType(NamGearType)`.
+
+> **⚠️ PENDING**: `defaultParamsForGearType()` is not yet implemented.
+> Currently `NamCapture.effectParams` defaults to a single `Level` fader.
+
+Standard parameter sets (to implement):
+- `amp` → [Gain, Bass, Mid, Treble, Level, Presence]
+- `drive` → [Drive, Tone, Level]
+- `comp` → [Threshold, Ratio, Attack, Release, Level]
+- `gate` → [Sensitivity, Decay]
+- `mod` → [Rate, Depth, Mix]
+- `delay` → [Time, Feedback, Mix]
+- `reverb` → [Decay, Pre-Delay, Mix]
+- `cab` → [Level, Low Cut, High Cut]
+
+Parameter values sent as MIDI CC# 0–100 via 128-byte snapshot; NAM tone values
+via SysEx `F0 43 58 70 04 02 4E 47 01 …`
+
+---
+
+## Protocol
+
+| Item | Value |
+|------|-------|
+| BLE MIDI service UUID | `03B80E5A-EDE8-4B33-A751-6CE34EC4C700` |
+| BLE MIDI characteristic UUID | `7772E5DB-3868-4112-A1A9-F2669D106BF3` |
+| NUX SysEx prefix | `0xF0 0x43 0x58` |
+| NAM SysEx families | `NL, NG, NF, NS, NA, NU, NO, NB, NP` |
+| Preset binary format | 125 bytes, MIDI CC 0–123 fully mapped |
+| Chain reorder | `moduleLink` SysEx + 11 LINK bytes — implemented in firmware + app |
+| TONE3000 API | OAuth PKCE at `https://www.tone3000.com/api/v1/` |
+| MPL1 transfer | `HELLO / BEGIN / DATA / COMMIT / ABORT / STATUS` with CRC32 |
+
+BLE transport stack:
+- `BleAdapter` (abstract) ← `ReactiveBleAdapter` (concrete, in `ble_midi_service.dart`)
+- `BleMidiService` wraps the adapter for scan/connect/send/receive
+- `ConnectionNotifier` (in `connection_state.dart`) manages app-visible state
+- **Gap**: `ConnectionNotifier.startScan()` still has a TODO to call `BleMidiService`
+
+---
+
+## Key Directories
+
+```
+lib/
+  core/
+    theme/boss_theme.dart       — all BossColors, BossTextStyles, BossTheme
+    router.dart                 — GoRouter + ShellRoute
+    models/
+      nam_capture.dart          — NamCapture, NamGearType, NamCaptureMetadata
+      chain.dart                — ChainSlot, SignalChain (11-slot + PEQ)
+      effect.dart               — EffectSlotType, EffectParameter, namToneParameters
+      preset.dart               — Preset (125-byte binary round-trip)
+      peq_model.dart            — PeqBand, ParametricEQ (4-band)
+    state/
+      amp_state.dart            — AmpState + AmpNotifier (undo/redo, chain ops)
+      nam_library_state.dart    — NamLibraryState + NamLibraryNotifier
+      connection_state.dart     — ConnectionState + ConnectionNotifier
+    protocol/
+      midi_protocol.dart        — MidiProtocol, CC map, 125-byte parse/serialize
+      nam_protocol.dart         — NamProtocol, MPL1 transfer, SimulatedTransport
+      ble_midi_service.dart     — BleMidiService + ReactiveBleAdapter (concrete)
+      tone3000_client.dart      — Tone3000Client (OAuth PKCE + catalog + download)
+      tone3000_auth.dart        — ToneSession, AuthorizationFlow, ToneApiException
+      tone3000_catalog.dart     — toneToCapture(), parseGearType(), CRC32
+  features/
+    amp/                        — amp_screen.dart, chain_strip.dart, effect_editor.dart
+    patches/                    — patches_screen.dart (mock data)
+    nam_library/                — nam_library_screen.dart (mock data)
+    drums/                      — drums_screen.dart (local state only)
+    settings/                   — settings_screen.dart
+    tuner/                      — directory exists, EMPTY
+  widgets/                      — 11 Boss-style reusable widgets
+  main.dart
+```
+
+---
+
+## Design Rules
+
+- **ALL colors** from `BossColors` (`boss_theme.dart`)
+
+[L14 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md]
+# Space Tones App — Build Status
+
+_Last updated: Nov 10, 2026 (static analysis pass; Flutter SDK not installed on this machine)_
+
+---
+
+## Build State
+
+| Step | Result |
+|------|--------|
+| `flutter pub get` | **Cannot run** — Flutter SDK not installed (`which flutter` returns nothing) |
+| `flutter analyze` | **Cannot run** — see above |
+| `flutter build apk --debug` | **Cannot run** — see above |
+| Static code review | ✅ Complete — 3 connection_state import alias errors previously fixed |
+
+**pubspec.yaml**: All dependencies declared. `ShareTechMono-Regular.ttf` is present in `assets/fonts/`; the `fonts:` section in pubspec.yaml is **active** (not commented out). Font is ready.
+
+---
+
+## Errors Fixed (3 total — historical)
+
+`settings_screen.dart` imported `connection_state.dart` with alias `as conn_state` to
+avoid collision with Flutter's built-in `ConnectionState` enum. Three usages were
+missing the `conn_state.` prefix (lines 27, 56, 98). All three are fixed.
+
+---
+
+## What's Complete
+
+All files below were read and confirmed as non-stub implementations.
+
+### Core Models
+
+| File | Lines | Notes |
+|------|-------|-------|
+| `lib/core/models/nam_capture.dart` | 213 | `NamCapture`, `NamGearType` (11 cases), `NamCaptureMetadata`, `NamModelType` |
+| `lib/core/models/chain.dart` | 313 | `ChainSlot`, `SignalChain` (11-slot + PEQ), full 125-byte binary serialize/parse |
+| `lib/core/models/effect.dart` | 139 | `EffectSlotType`, `EffectParameter`, `namToneParameters` (6 fixed NAM tone knobs) |
+| `lib/core/models/preset.dart` | 242 | `Preset` with full 125-byte `toBytes()` / `fromBytes()` round-trip |
+| `lib/core/models/peq_model.dart` | 135 | `PeqBand`, `ParametricEQ` (4-band), `toBytes()` / `fromBytes()` |
+
+### State Providers
+
+| File | Lines | Notes |
+|------|-------|-------|
+| `lib/core/state/amp_state.dart` | 320 | `AmpState` + `AmpNotifier` — full chain ops, PEQ, undo/redo (depth 50), preset I/O; BLE send TODOs remain |
+| `lib/core/state/nam_library_state.dart` | 320 | `NamLibraryState` + `NamLibraryNotifier` — device slots, local captures, TONE3000 session; BLE transfer TODOs remain |
+| `lib/core/state/connection_state.dart` | 167 | `ConnectionState` + `ConnectionNotifier` — full state machine; BLE wiring TODO in `startScan()` / `connect()` |
+
+### Protocol Layer
+
+| File | Lines | Notes |
+|------|-------|-------|
+| `lib/core/protocol/midi_protocol.dart` | 817 | `MidiProtocol` builders, full CC map (CC 0–123), 125-byte `ParsedPreset` parse+serialize, SysEx helpers |
+| `lib/core/protocol/nam_protocol.dart` | 655 | `NamProtocol` SysEx families (NL/NG/NF/NS/NA/NU/NO/NB/NP), MPL1 `ModelTransferClient` + `SimulatedTransport` |
+| `lib/core/protocol/ble_midi_service.dart` | 423 | `BleMidiService` + abstract `BleAdapter` + **concrete `ReactiveBleAdapter`** (flutter_reactive_ble) — all implemented |
+| `lib/core/protocol/tone3000_client.dart` | 499 | `Tone3000Client` — OAuth PKCE, catalog browse, model search, `downloadCapture()` with progress |
+| `lib/core/protocol/tone3000_auth.dart` | 92 | `AuthorizationFlow`, `ToneSession`, `ToneApiException`, `ToneSessionStore` abstract |
+| `lib/core/protocol/tone3000_catalog.dart` | 124 | `toneToCapture()`, `parseGearType()`, `CRC32`, `validateRedirect()` |
+
+### Screens
+
+| File | Lines | State | Notes |
+|------|-------|-------|-------|
+| `lib/features/amp/amp_screen.dart` | 770 | ✅ Real Riverpod (`ampProvider`) | Signal chain, slot selection, undo/redo, master volume, BPM |
+| `lib/features/amp/chain_strip.dart` | 300 | ✅ Real Riverpod (`ampProvider`) | Live chain slots, slot selection, bypass toggle |
+| `lib/features/amp/effect_editor.dart` | 492 | ✅ Real Riverpod (`ampProvider`) | Dynamic faders/switches bound to `AmpNotifier.setParameter` |
+| `lib/features/patches/patches_screen.dart` | 313 | ⚠️ Mock data | 7 hardcoded preset names; does not load from device |
+| `lib/features/nam_library/nam_library_screen.dart` | 442 | ⚠️ Mock data | Amps/Cabs/Pedals lists are hardcoded strings |
+| `lib/features/drums/drums_screen.dart` | 513 | ⚠️ Local state | BPM, drum style, looper state are `setState` local — not synced to `ampProvider` |
+| `lib/features/settings/settings_screen.dart` | 512 | ✅ Real Riverpod (read-only) | Displays connection/battery/firmware from `connectionProvider`; capture list from `namLibraryProvider` |
+
+### Widgets
+
+| File | Lines |
+|------|-------|
+| `lib/widgets/app_shell.dart` | 124 |
+| `lib/widgets/boss_action_button.dart` | 119 |
+| `lib/widgets/boss_fader.dart` | 309 |
+| `lib/widgets/boss_footswitch.dart` | 131 |
+| `lib/widgets/boss_lcd_panel.dart` | 45 |
+| `lib/widgets/boss_led.dart` | 108 |
+| `lib/widgets/boss_module.dart` | 212 |
+| `lib/widgets/boss_seven_segment.dart` | 140 |
+| `lib/widgets/boss_stomp_pad.dart` | 124 |
+| `lib/widgets/boss_switcher.dart` | 199 |
+| `lib/widgets/chain_block_card.dart` | 674 |
+
+### Infrastructure
+
+| File | Lines | Notes |
+|------|-------|-------|
+| `lib/core/theme/boss_theme.dart` | 136 | All `BossColors`, `BossTextStyles`, `BossTheme.dark` |
+| `lib/core/router.dart` | 30 | GoRouter + ShellRoute |
+| `lib/main.dart` | 26 | Riverpod `ProviderScope` entry point |
+
+---
+
+## What's In Progress
+
+**Wire-1** (models + amp screen wiring) and **Wire-2** (NAM library + patches + settings
+wiring) agents were active as of the last session.
+
+Wire-1 deliverables (expected complete):
+- All 5 model files, protocol layer, `amp_state.dart`, amp screen trio
+- `ReactiveBleAdapter` (confirmed present and implemented in `ble_midi_service.dart`)
+
+Wire-2 deliverables (screens present, BLE wiring partial):
+- `nam_library_screen.dart`, `patches_screen.dart`, `settings_screen.dart` — scaffolded but use mock data
+- `NamLibraryNotifier` BLE methods still have TODO stubs
+- `ConnectionNotifier.startScan()` calls `_setState` only; actual `BleMidiService` scan not wired
+
+---
+
+## What's Pending
+
+### Must-fix before any device testing (P0)
+
+1. **Wire `ConnectionNotifier` to `BleMidiService`** — `startScan()` / `connect()` / `disconnect()` methods have
+
+[L16 ASSISTANT FINAL_SUMMARY]
+Both files written and verified:
+
+- **CLAUDE.md** — 181 lines. Fully rewritten with accurate architecture sections: all-NAM signal chain, CPU budget constraint (44.5%/slot), PEQ as firmware-baked 4-band DSP, the `defaultParamsForGearType` gap, complete protocol table, key directories, design rules, and reference codebases.
+- **STATUS.md** — 195 lines. Reflects current reality: `ReactiveBleAdapter` is **fully implemented** (the old STATUS.md incorrectly said it was a stub), `ShareTechMono` font file is present and pubspec is active, 3 historical errors are logged, and all 35 Dart files are listed with accurate line counts. The gap between `ConnectionNotifier` and `BleMidiService` (the actual BLE wiring TODO) is clearly called out as P0.
+
+Key corrections from the previous STATUS.md:
+1. `ReactiveBleAdapter` is **not** a stub — it's a complete concrete implementation in `ble_midi_service.dart` (423 lines)
+2. The font is already present and wired; the old "font missing" blocker is resolved
+3. `lib/core/state/patches_state.dart` does not exist
+4. `lib/features/tuner/` directory exists but is empty
+
+[L17 ASSISTANT]
+Both files are written and verified:
+
+**`CLAUDE.md`** — 181 lines. Fully rewritten with:
+- All-NAM signal chain architecture with the CPU budget constraint (44.5% per A2-Lite slot)
+- PEQ correctly described as firmware-baked 4-band DSP (not a NAM capture)
+- The `defaultParamsForGearType(NamGearType)` function called out as **not yet implemented** (currently just a single `Level` fader)
+- Complete protocol table (UUIDs, SysEx families, MPL1)
+- Accurate directory tree with per-file descriptions
+- Flutter SDK caveat
+
+**`STATUS.md`** — 195 lines. Reflects the actual current state with key corrections from the previous version:
+
+| Correction | Old (wrong) | New (accurate) |
+|---|---|---|
+| `ReactiveBleAdapter` | "abstract class, must write a concrete adapter" | **Fully implemented** in `ble_midi_service.dart` (423 lines) |
+| Font | "commented out / missing" | File present, pubspec `fonts:` block **active** |
+| `patches_state.dart` | (not mentioned) | **Does not exist** (noted as pending) |
+| Actual BLE wiring gap | vague "TODO" | Specifically: `ConnectionNotifier.startScan()` calls `_setState` only — `BleMidiService` not wired |
+
+All 35 Dart files are listed with accurate line counts sourced directly from `wc -l`.

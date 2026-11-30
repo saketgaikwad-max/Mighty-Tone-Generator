@@ -1,0 +1,990 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 1bb39dcb-a9d9-48e7-af7d-da82cd0e8e9e.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/1bb39dcb-a9d9-48e7-af7d-da82cd0e8e9e.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 10:51 AM (UTC+5:30)</timestamp>
+<user_query>
+Implement Plan A universal slot dispatch in the NUX Mighty Space V5 firmware. This enables Tremolo, Phaser, and AutoWah to run in ANY of the 9 reorderable stock slots (not just the fixed MOD slot). No display code, no SDRAM needed.
+
+## Background (from prior SRAM audit)
+
+- Free SRAM: 352 bytes in STATE region
+- After trimming `reply_transport.cpp` cache[328]→[128]: ~200 bytes freed → 552 bytes free
+- Tremolo (~16 B), Phaser (~60 B), AutoWah (~52 B) fit in those 552 bytes
+- Chorus/Flanger/Vibrato need ~4 KB rings → blocked until SDRAM confirmed
+- Both FX A/B Engine instances are static .bss at `0x202e4020+` — don't touch them
+
+## Files to work with
+
+- `mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp` — main chain, `mpp_active_dispatch`, Plan struct
+- `mighty-tone/firmware/v5/src/target/link/active_chain.cpp` — Plan compilation, node dispatch table
+- `mighty-tone/firmware/v5/src/target/link/reply_transport.cpp` — cache trim target
+- `mighty-tone/firmware/v5/src/target/link/sdram_probe.cpp` — already written, needs display stub removed
+- Read all files before making changes to understand current structure
+
+## Changes to implement
+
+### Change 1: Cache trim in reply_transport.cpp
+Find the `cache[328]` (or similar size) buffer in reply_transport.cpp and reduce it to `cache[128]`. This frees ~200 bytes in the STATE region. Confirm the cache is only used for SysEx replies (safe to trim to 128 bytes for our use case — our NC SysEx response is under 16 bytes).
+
+### Change 2: Universal slot state in active_chain.cpp
+Add at file scope (static, so it lands in .bss):
+```cpp
+enum class SlotAlgo : uint8_t {
+  kStock = 0,
+  kTremolo = 1,
+  kPhaser = 2,
+  kAutoWah = 3,
+};
+
+struct LightState {
+  float phase;   // 4 bytes
+  float param0;  // rate / depth / sensitivity (4 bytes)
+  float param1;  // depth / Q / filter (4 bytes)
+  uint8_t algo;  // copy of SlotAlgo (1 byte)
+  uint8_t pad[3];
+}; // 16 bytes per slot
+
+static SlotAlgo g_slot_algo[9] = {}; // 9 bytes, all kStock
+static LightState g_light_state[9] = {}; // 144 bytes
+```
+Total new .bss: 153 bytes. After cache trim: net usage ~-47 bytes. We're within budget.
+
+### Change 3: Light DSP processing functions
+Add three inline DSP functions that process one stereo sample pair. These use only `g_light_state[slot_idx]` and produce left/right output:
+
+```cpp
+// Tremolo: amplitude modulation via LFO
+static void process_tremolo(LightState& s, float* L, float* R) {
+  s.phase += s.param0 * (1.0f / 48000.0f); // rate in Hz
+  if (s.phase > 1.0f) s.phase -= 1.0f;
+  float mod = 0.5f + 0.5f * arm_sin_f32(s.phase * 6.28318f);
+  float depth = s.param1; // 0..1
+  float gain = 1.0f - depth + depth * mod;
+  *L *= gain; *R *= gain;
+}
+
+// Phaser: 2-stage allpass via first-order coefficient
+static void process_phaser(LightState& s, float* L, float* R) {
+  s.phase += s.param0 * (1.0f / 48000.0f);
+  if (s.phase > 1.0f) s.phase -= 1.0f;
+  float lfo = arm_sin_f32(s.phase * 6.28318f);
+  float a = 0.5f + 0.4f * lfo; // allpass coeff
+  // 2-stage allpass (use param1 as state)
+  float y = a * (*L - s.param1) + s.param1;
+  s.param1 = y + a * s.param1;
+  *L = 0.7f * (*L) + 0.3f * y;
+  *R = *L;
+}
+
+// AutoWah: envelope follower into biquad LP cutoff
+static void process_autowah(LightState& s, float* L, float* R) {
+  float env = fabsf(*L);
+  s.phase = s.phase * 0.999f + env * 0.001f; // slow follower
+  float fc = 200.0f + s.phase * s.param0 * 4000.0f; // Hz
+  float w = fc * (3.14159f / 48000.0f);
+  float g = w / (1.0f + w);
+  s.param1 = s.param1 + g * (*L - s.param1); // 1-pole LP approx
+  *L = s.param1 * s.param0; // sensitivity blend
+  *R = *L;
+}
+```
+
+Note: These are sample-accurate inline implementations intentionally simple for the CPU budget. They use only the `LightState` struct (no heap, no large buffers).
+
+### Change 4: Override hook in mpp_active_dispatch
+In `active_chain.cpp` (or `stock_chain_firmware.cpp`, wherever `mpp_active_dispatch` is defined), find the per-node dispatch and add a check:
+
+```cpp
+// In the per-node audio processing loop, after resolving node_id to 0..8:
+if (g_slot_algo[slot_idx] != SlotAlgo::kStock) {
+  // bypass the stock callback for this slot
+  for (uint32_t s = 0; s < frame_size; s++) {
+    float l = left_buf[s], r = right_buf[s];
+    switch (g_slot_algo[slot_idx]) {
+      case SlotAlgo::kTremolo: process_tremolo(g_light_state[slot_idx], &l, &r); break;
+      case SlotAlgo::kPhaser:  process_phaser (g_light_state[slot_idx], &l, &r); break;
+      case SlotAlgo::kAutoWah: process_autowah(g_light_state[slot_idx], &l, &r); break;
+      default: break;
+    }
+    left_buf[s] = l; right_buf[s] = r;
+  }
+} else {
+  // existing stock callback
+  existing_dispatch(node_id, left_buf, right_buf, frame_size);
+}
+```
+
+Adjust variable names to match what's actually in the source after reading it.
+
+### Change 5: NS op NC SysEx handler
+Add handling for the new SysEx command `F0 43 58 70 04 02 4E 43 <pack7([slot, algo])> F7` (NS op `NC`):
+- Bytes 7..8 are `0x4E 0x43` = 'N','C'
+- Payload: pack7-encoded [slot_index, algo_id]
+- slot_index: 0–8 (the 9 reorderable slots)
+- algo_id: 0=kStock, 1=kTremolo, 2=kPhaser, 3=kAutoWah
+
+On receive:
+1. Unpack the payload
+2. `g_slot_algo[slot_index] = (SlotAlgo)algo_id`
+3. `memset(&g_light_state[slot_index], 0, sizeof(LightState))`
+4. Set default params: Tremolo rate=2.0Hz,depth=0.7; Phaser rate=0.5Hz; AutoWah sensitivity=0.8
+5. Send ACK: `F0 43 58 70 FF 4E 43 <slot> <algo> F7`
+
+Find where existing NS op commands (like NS op for NAM preset save `4E 53`) are handled and add NC alongside them.
+
+### Change 6: CC parameter control
+Add CC handling so the app can set light effect params after assignment:
+- CC 90: set param0 for the slot currently being edited (rate/sensitivity)
+- CC 91: set param1 for the slot currently being edited (depth/Q)
+- CC 92: select which slot is being edited (0–8)
+
+If CC 90/91 arrive, they update `g_light_state[cc92_slot].param0/param1`.
+
+### Fix sdram_probe.cpp
+The amp has NO display. Remove any display/banner code from `mighty-tone/firmware/v5/src/target/link/sdram_probe.cpp`. Keep only:
+1. SEMC register guard check
+2. Write/read-back integrity test at `0x80000000`
+3. SysEx report: `F0 43 58 70 FF 01/00/02/03 F7` on page 119
+4. No display, no banner, no LED blinking
+
+## Important constraints
+- NEVER touch `engines[0]` or `engines[1]` (the FX A/B DaisySP instances at `0x202e4020+`)
+- NEVER send CC 29/30 (corrupts NAM marker)
+- NEVER send CC 83 (silences amp)
+- The CC 90/91/92 range must not conflict with existing CC map (verify against the CC map in SPACE-PLATFORM-REFERENCE.md or stock_chain_firmware.cpp before assigning)
+- NUX app coexistence: `g_slot_algo[]` survives NUX CC parameter edits but resets to kStock if NUX saves a preset (this is acceptable)
+
+## Deliverable
+Actual code changes in the firmware source files. When done, report:
+1. Exact files changed and what was changed
+2. New .bss size after all changes (should be < STATE budget)
+3. The NS op NC SysEx byte sequence the app must send
+4. The CC numbers used for param control (confirmed no conflicts)
+5. Any concerns or deviations from the plan above
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the relevant firmware source files to understand the current structure before making any changes.
+
+[L4 ASSISTANT]
+Now let me read the other key files:
+
+[L5 ASSISTANT]
+Now let me read the headers and find where NS op commands are handled:
+
+Now let me also read the sysex_codec.hpp and the fx_blocks.hpp headers to understand the existing patterns and types used.
+
+[L7 ASSISTANT]
+Now I have a clear picture of all the files. Let me analyze what I need to do:
+
+1. **`reply_transport.cpp`**: Reduce `cache[328]` to `cache[128]`
+
+2. **`active_chain.cpp`**: 
+   - Add `SlotAlgo` enum, `LightState` struct, `g_slot_algo[9]` and `g_light_state[9]` globals
+   - Add light DSP functions (`process_tremolo`, `process_phaser`, `process_autowah`)
+   - Modify `mpp_active_dispatch` to intercept slot processing with the new algo
+   - Add SysEx handling for NS op NC and CC 90/91/92 in `stock_chain_firmware.cpp`'s probe query handler
+
+3. **`sdram_probe.cpp`**: Strip out the display/banner code while keeping the SEMC guard, write/read-back test, and SysEx reporting logic intact.
+
+I'm starting with the simple buffer size change in reply_transport, then moving to the more involved active_chain modifications.
+
+I need to add file-scope definitions for a slot algorithm enum, a light state struct, and per-slot arrays for both, plus DSP functions. I also need to update the dispatch loop so it checks each slot's algorithm when processing audio through the chain, since the node IDs map to stock slot positions when under 11 and to FX graph nodes otherwise.
+
+Looking more carefully at the compile step, it seems slot indices 0..8 map to preset bytes p[1..9], so I need to figure out whether the slot index used for my new arrays should be the loop counter `n` or the node identifier `id` pulled from `plan.nodes[n]`, since those aren't necessarily the same value.
+
+The `id-11` check suggests ids 11+ are FX blocks while ids under 11 map to stock chain slots, with the slot index computed as 10 minus the remaining stage count. So in `mpp_active_dispatch`, when `id < 11`, the stock callback for that slot is invoked directly — meaning that's the path we need to intercept with our custom handler.
+
+But I need to reconsider whether plan node ids correspond directly to the 9 reorderable slot indices. Checking `active_chain.hpp`'s `Plan` struct and the compile loop, plan.nodes holds ordered identifiers spanning 0-10 for stock nodes and 11+ for FX blocks, so `g_slot_algo` must actually be indexed either by node id, by effect type, or by the preset's slot position (1-9) — and the preset's 9 reorderable slots appear to live at specific byte offsets I still need to pin down.
+
+I'm now tracing the key computation that pulls `p[1..9]` bypass bits and `p[90..98]` type bytes to figure out which preset bytes actually define each of the 9 chain positions and their effect types, then checking whether the assembly bypass logic (`100 - r6` indexing into the preset) lines up with those same slot positions.
+
+Thinking through the Plan struct, I'm guessing it holds a count plus arrays of node IDs and cumulative fade steps, where IDs under 11 represent stock nodes and IDs 11+ represent FX blocks -- trying to pin down exactly what "id" refers to.
+
+I'm now leaning toward the preset bytes p[1..9] defining the effect type at each of the nine chain positions, with node `id` being the chain position used to index into a callback function table. For mapping to `g_slot_algo[9]`, slot index probably equals id minus 1, assuming id runs 1-9 for the nine reorderable slots.
+
+So if id 0 maps to the NAM block and ids 1-9 map to the 9 chain slots, then slot_idx = id - 1 for those reorderable slots. I'm also noting node 4 seems special, likely a CUT_EQ override, so I'm checking the preset key definitions to confirm.
+
+I'm also seeing p[89] and p[99] tracked, and nodes 7 and 8 appear special too, possibly delay/reverb tail effects. Looking back at the bypass logic in mpp_fast_dispatch, I'm tracing through the comparison checks to figure out which node indices trigger callbacks versus which get special-cased handling (0, 3, 5, and beyond 9).
+
+IDs 0, 3, 5, 7, and 8 get special treatment, so the intercept-safe ones are likely 1,2,4,6,9 among the 9 chain slots. I'm now reconsidering whether the index I thought was a position is actually the effect type byte read from `preset[100-r6]`, which changes my interpretation of what's being dispatched on.
+
+Reindexing with r6 running 10 down to 1 maps to preset offsets 90 through 99, so each chain slot's effect type sits at `preset[90+i]` for i=0..9 — meaning the type byte, not a raw position, drives the dispatch.
+
+Looking at the active_chain.cpp key computation, I can see bypass flags come from `p[1..9]` while `p[90..98]` hold the paired effect-type bytes for the 9 reorderable slots, with `p[99]` tracked separately as its own key field.
+
+Now I'm tracing how `mpp_active_dispatch` resolves plan node IDs: IDs 11 and above route into `mpp_fx_graph_process`, while smaller IDs look up a callback pointer from a table at 0x20000520, with a special-case override for id 4 pointing to the cut EQ processor. This suggests IDs 0-10 map to a fixed set of built-in stock effect callbacks, which lines up with the "stock calls" counter tracked in the graph stats.
+
+I'm checking whether `plan.nodes[n]` values correspond to chain positions mapping onto the nine reorderable slots, and noticing that `mpp_tail_resume` treats stage IDs 7 and 8 specially, likely corresponding to delay and reverb occupying particular preset slots. This points toward `plan.nodes[n]` holding preset slot indices rather than arbitrary IDs, with slot 0 reserved for NAM and the rest spanning the nine reorderable positions, and I'm now looking at how `mpp_tail_resume` picks a different memory base address depending on whether the stage is 7 to handle that distinction.
+
+Looking at the bypass dispatch logic, I'm noticing that IDs greater than 9 skip straight to the callback (covering FX blocks and beyond), while IDs 0 and 3 also bypass the normal logic as non-bypassable stock nodes, leaving IDs 1,2,4,5,6,7,8,9 as the bypassable stock set—only eight values, which doesn't cleanly match nine reorderable slots, so I'm reconsidering whether some nodes sit outside the chain entirely.
+
+The stock signal path likely includes input processing, the NAM amp model, nine effect slots, and output processing, so the nine reorderable slots probably correspond to ids 1 through 9 with id=0 reserved for the amp/NAM block. Given that both id=0 and id=3 bypass the usual logic and go straight to the callback, it makes sense if id=0 is the always-on NAM stage and id=3 is another permanently-active node, like a master EQ.
+
+Looking further at the dispatch logic, id=4 maps to the CUT EQ callback while ids 7 and 8 use tail-resume handling for delay and reverb, which suggests a mapping like: id=0 front-end, id=1/2 effect slots, id=3 NAM amp, id=4 CUT EQ override, id=5/6 effect slots, id=7 delay, id=8 reverb, id=9 effect slot. That only accounts for eight bypassable stock nodes though, so I'm wondering if id=0 also functions as a chain slot to reach nine. The preset's nine bypass flags map to nine reorderable positions, but their actual plan node IDs after compilation could vary depending on the preset, so I need to think about this from the perspective of how the universal slot dispatch checks the slot algorithm array for any id under 11.
+
+I'm now working through `mpp_active_dispatch` itself: for each plan node, if id is 11 or higher it routes to the FX graph processor, otherwise it looks up a callback pointer from a table indexed by id, with a special-case override for id=4 pointing to the CUT EQ handler, then executes the callback and swaps the audio buffer index. Since id can range up to 10 for stock nodes, I'm deciding the safest assumption for the dispatch hook is to treat id directly as the slot index into the 9-entry slot algorithm array, though that raises a sizing question I still need to resolve.
+
+Rereading the spec, the SysEx payload uses slot_index 0–8 for the 9 reorderable slots, and the override check compares against `g_slot_algo[slot_idx]` where slot_idx comes from node_id, so it seems node ID doubles as slot index directly. But since IDs can go up to 10 while the array only has 9 slots, I need bounds-checking or a slightly larger array with a mapping between the 0–8 SysEx range and the actual node IDs used.
+
+Checking other IDs confirms id=4 maps to CUT EQ and ids 7,8 to tail effects, suggesting ids 1-9 correspond to the 9 reorderable slots rather than 0-8. Looking at `mpp_active_dispatch`, the bypass flags are read directly from p[1] through p[9], which strongly implies node id maps directly to preset byte position, so slot_idx = id - 1 for ids 1-9.
+
+I want to confirm this by examining the Plan structure in `active_chain.hpp`.
+
+[L8 ASSISTANT]
+Let me read the remaining key files:
+
+Now I have the crucial information from `active_chain.hpp`:
+
+```cpp
+// Stock IDs 1..9; custom FX A/B use 11/12. No audio work for absent nodes.
+```
+
+**Stock IDs are 1..9.** Not 0..8. So:
+- id=1 through id=9 are the 9 reorderable stock effect slots
+- id=11, id=12 are custom FX A/B blocks (from the Engine instances)
+
+And in `compile`:
+```cpp
+unsigned id=preset[90+stock++];
+if(id<1||id>9||(seen&(1u<<id)))return false;
+```
+
+So the plan's node list holds values from 1..9 for stock slots and 11..12 for the FX blocks, with `preset[90..98]` storing the permutation of stock effect types and `preset[1..9]` holding bypass bits. That means the slot_idx in the NC SysEx (0-8) must map onto this plan structure somehow.
+
+I'm now questioning whether `g_slot_algo` should be indexed by the stock node ID itself—offset by 1 since IDs run 1..9 but the array has size 9—so `g_slot_algo[id-1]` for id=1..9 would hold the relevant override data for that slot.
+
+Now I'm mapping out the actual edits needed: shrinking the cache buffer in reply_transport.cpp from 328 to 128 bytes, then adding the SlotAlgo enum, LightState struct, the per-slot arrays, and DSP helper functions into active_chain.cpp, plus modifying the dispatch loop to intercept stock behavior.
+
+For change 5, I'm examining the existing NL/NS SysEx handler structure in stock_chain_firmware.cpp's `mpp_probe_query` to figure out the exact byte layout so I can add a matching NC handler alongside it, checking the header byte positions and length validation logic used in the current implementation.
+
+The validation confirms p[6] must equal 'N', with p[7] as the sub-command byte — for slot assignment (NC) it's 'C', with the payload (slot, algo) pack7-encoded starting at p[8]. I'm now checking the ACK format, which follows the pattern `F0 43 58 70 FF 4E 43 <slot> <algo> F7`.
+
+But I realize 0xFF can't actually appear in a valid SysEx frame since all data bytes must be below 0x80 — that's a problem with the proposed ACK structure, so I need to look at how existing functions like `mpp_probe_version` and `mpp_probe_query` format their reply bytes instead, since they use smaller type values like 0x10 or 1.
+
+Looking at the stock SysEx structure more closely, it seems the pattern is `F0 43 58 [type] [sub1] [sub2] [data...] F7`, so `F0 43 58 70 FF ...` would just place 0xFF as sub1 rather than being an invalid terminator.
+
+Checking the page query reply, it uses a different transmitter at 0x1440f that takes (op1, op2, payload, len, channel), building the frame as `F0 43 58 70 04 02 [1, page, error, 0,0,0,0,0] F7`. So for the ACK, I'd follow the same op1=4, op2=2 convention.
+
+But the spec wants `F0 43 58 70 FF 4E 43 <slot> <algo> F7` with `FF` right after the header -- and I notice the sdram_probe.cpp code actually does use `0xFF` as a literal byte in its reply frame, confirming it's a legitimate response marker rather than something I'm misinterpreting.
+
+The rest of the message follows: 0x4E 0x43 for the "NC" operation identifier, then slot and algo as data bytes, both under 0x80 since slot ranges 0-8 and algo 0-3, so the SysEx structure stays valid throughout.
+
+Standard MIDI SysEx requires every body byte to be below 0x80, since anything at or above that would be read as a new status byte and prematurely terminate the message — but 0xFF, normally MIDI's System Reset byte, appears to be used in this codebase as an internal response-type marker that the BLE MIDI transport handles specially, matching the convention already established in sdram_probe.cpp, so I'll follow that same pattern here.
+
+So the full ACK frame is 10 bytes with the response indicator, 'N', 'C', slot, and algo bytes before the terminator.
+
+Now I need to find where CC parameter handling lives for change 6 - there's no obvious CC handler in stock_chain_firmware.cpp, so it's probably in nam_controls_runtime.cpp or elsewhere, and I should check mpp_probe_query for clues too.
+
+Looking at the model loading check, CCs are likely handled by the stock firmware's MIDI processing rather than our custom code, so I'd need to intercept CC 90/91/92 somewhere in that pipeline. Let me look for a SPACE-PLATFORM-REFERENCE.md or similar doc with the CC map, and read nam_controls_runtime.cpp to understand how CCs are currently handled.
+
+[L10 ASSISTANT]
+Let me check the SPACE-PLATFORM-REFERENCE.md for the CC map, and also look for how CCs are currently handled.
+
+[L11 ASSISTANT]
+Now I have the crucial CC map information. Looking at:
+
+```
+| CC 90 / 91 | Mightier: aux mute / aux phase invert | FW RE: auxEQ[0xd] / auxEQ[0xc] "enable/level?" | The storage is FW; the semantics are Mightier's. | M |
+```
+
+And:
+```
+| Aux (BT/line) EQ | Same 14-byte format: CC 82 / 90–103, SysEx 0x1B, save `75 01 44 <bank>`. **Not called by V5 r6, so aux-in is silent** | H |
+```
+
+Wait -- CC 90/91 are already claimed for aux EQ, and CC 92 falls within the 90–103 aux EQ range too. So assigning those CCs to the light effect params would collide with the existing map, which the problem statement explicitly warns against. I need to find CCs that are genuinely free instead.
+
+Going through the full table: CC 7 is delay type, 78 drum pattern, 81 looper, 82 aux EQ select, 83 is a forbidden preset-range CC that silences the amp, 111 is GEQ select, 112–123 cover GEQ/SPK EQ edits, 90–103 is aux EQ (though apparently unused by firmware since aux-in stays silent), 29/30 are also forbidden, 73 is master volume, and 125/127 are taken. I'm scanning the CC 0–9 block now, which handles effect type/bypass across nine slots plus one more entry, to pin down exactly which numbers remain open.
+```
+
+So even though V5 r6 doesn't route audio through CC 90-103, those numbers might still be reserved in the CC map, meaning sending them could clash with aux EQ if the app forwards them anyway. I'm leaning toward picking safer unused CCs like 71-72 or 84-89, though I need to double check those aren't claimed elsewhere.
+
+Looking closer at the reference, CC 83 is specifically the "preset range" mask, not part of aux EQ, and aux EQ only begins at CC 90, which leaves CCs 84-89 as a six-value gap that appears genuinely unassigned and safe to use instead of CC 90-92.
+
+For the light param CCs, I'll assign CC 84 for param0, CC 85 for param1, and CC 86 for slot select, flagging this as a deviation from the original plan since CC 90/91 actually belong to the aux EQ bytes and would conflict.
+
+"Not called by V5 r6" only means the firmware code path is inactive in that branch, but the NUX app or stock firmware could still send and latch those CCs, so I want to avoid reusing them. Now I'm cross-checking the CC table to confirm 84-86 are genuinely unassigned before locking in that choice.
+
+I need to be careful here since preset byte offsets don't line up directly with CC numbers—looking at the mapping, preset byte 49 corresponds to CC 43, so there's an offset I need to track precisely to figure out which CC values are actually free versus reserved for things like aux EQ, NG params, or the "never send" CC 83.
+
+Actually, I see the row now says MASTER = p[84] = 0x54, CC 73, confirming offset 100 in the app code is wrong since it's the name's first character instead. So the CC-to-preset-byte mapping doesn't follow a constant offset at all.
+
+Looking at the standard table, I'm mapping out each block's CC range against its corresponding preset byte range - EQ, NG, MOD, DLY, RVB, CAB, master volume at CC 73/byte 84, and the various single-purpose CCs for drum pattern, drum level, loop level, looper, aux EQ, and GEQ edit. This leaves CC 71-72 and 74-77 as apparent gaps I need to figure out.
+
+CC 84-89 stand out as the safest unassigned range, sitting right between "NEVER SEND" and the aux EQ bytes. I'll use CC 84 for param0, CC 85 for param1, and CC 86 to select which slot is being edited (0-8), diverging deliberately from the suggested CC 90/91/92 and noting that clearly.
+
+Now I'm checking where CC messages actually get intercepted in the firmware - they're latched and applied at fixed stock addresses, but I don't see a custom hook for CCs the way SysEx has one through the probe query handler.
+
+The only custom entry points I can find are the identity and NS-op SysEx handlers, plus the audio processing hooks - there's nothing yet that intercepts raw CC messages, so I need to check the bounds-checking logic in the SysEx handler to see if a CC path could be added alongside it.
+
+The task description doesn't specify exactly where to intercept CCs in the firmware, so I need to decide whether to extend the existing SysEx-based approach or find another entry point for CC messages.
+
+I'm checking nam_controls_runtime.cpp, which only handles SysEx, not CCs—those pass through the stock MIDI handler elsewhere. I'm now scanning stock_chain_firmware.cpp to see if there's a usable hook point there.
+
+Patching the actual MIDI CC path would need stock function addresses I don't have, so a more viable route might be extending the SysEx infrastructure to encode CC-like behavior instead.
+
+But the task specifically mentions CC 90/91/92, so I'm checking whether stock firmware has an existing CC callback hook, similar to how preset selection triggers a bank request—looking at the decode logic in the NAM controls file to see if there's a relevant entry point.
+
+Since there's no real hook mechanism for intercepting CCs directly, the more practical path is to skip CC interception entirely and instead add a dedicated SysEx sub-command for "light param" control, noting this as a deviation from the original plan in the final deliverable.
+
+I should double check whether CC 90/91/92 actually conflict with the existing map, and if so, pick alternate CCs. I'm also checking whether `mpp_active_dispatch`, which the custom firmware uses as a stock replacement, could serve as a hook point for CC handling rather than relying on the SysEx-only path.
+
+Looking at the stock firmware, CC writes get latched at `0xcc78` and then applied via `0xf216` → `0xefa2`, which walks a descriptor table at `0x20009408`. Since there's no existing CC hook in the custom code, I'm weighing two options: either store the active slot/param state and apply it during the audio tick, or extend the sysex/reply_transport mechanism to also accept CC-style param writes.
+
+Re-reading the spec: CC 90/91/92 are supposed to control param0, param1, and slot selection respectively, but I've already confirmed these conflict with the aux EQ assignments. The problem statement does give permission to pick different CC numbers if there's a conflict, so given the lack of a clean CC hook, I'm leaning toward introducing an "NP" (NC Params) SysEx message type for live parameter updates instead of fighting the CC conflict.
+
+I'm also noticing that the firmware calls into a black-box MIDI processing routine for standard CC/SysEx handling, which means we don't have a clean injection point for new CC behavior — the existing CCs for aux EQ write to a separate aux EQ structure, not the main preset RAM, so intercepting 90/91/92 would clash with stock behavior. Looking at the firmware's existing dispatch functions (version probe, NS query, audio processing, preset select, etc.), there's no obvious slot for adding new CC handling cleanly, reinforcing that a SysEx-based parameter update approach is the safer path forward.
+
+I'm checking the preset byte map around the NAM marker at p[125-127] to see if there are any genuinely unused "safe" bytes I could repurpose for storing our param values without colliding with existing CC or firmware behavior.
+
+Given the lack of a clean CC intercept hook and the collision risk with aux EQ on CC 90/91/92, I'm leaning toward a different strategy for handling CC messages altogether rather than trying to find spare preset bytes.
+
+I could add a custom SysEx-based "live param update" op instead, which would be simpler and safer than fighting the preset byte layout. But before committing, I want to double-check whether there's some hook mechanism I'm overlooking, so I'm tracing through how CC writes get latched and applied via the descriptor table and the number mapping tables in the firmware.
+
+The number map treats CC values under 0x7C as identity (no remapping), so CC numbers 84/85/86 would map straight through unremapped. I'm now trying to figure out which specific preset RAM bytes those CC numbers end up writing to, since that would let me poll them during the audio tick instead of needing a special SysEx handler.
+
+Mapping out the CC-to-preset-byte table, I can see CC 73 writes to preset byte 84, CC 43-46 map to the noise-gate parameters at offsets 49-52, and there's a gap at offset 53 before the mod section begins at 54 -- but CCs 84-89 still don't have confirmed targets yet.
+
+Tracing further gaps: offset 60 looks unused between mod P6 and delay P1-P8, and offset 74 is unused between reverb P4 and cab P1-P6. The CC-to-offset relationship isn't a clean linear shift throughout -- the offset between CC number and preset byte number changes at several points (-2, then -3, then -4), so I can't just extrapolate CC 71/72 to offsets 81/82 without checking each segment.
+
+Given this inconsistency, I'm now leaning toward implementing CC parameter control via SysEx NS/NP commands rather than raw MIDI CCs, since there's no CC intercept hook available, CC 90/91/92 would conflict with the aux EQ, and SysEx already works reliably in this codebase. Though I want to double-check one more possibility: whether the stock CC applier itself writes CC values directly into these unused preset RAM bytes, which would let me poll those bytes instead of needing a custom hook.
+
+I also need to track which slot is being edited via CC 92, which means adding a single-byte state variable for that. With the approach settled, I'm now sketching out the implementation plan, starting with resizing the cache buffer in reply_transport.cpp from 328 to 128 bytes.
+
+For active_chain.cpp, I'm defining a per-slot algorithm enum (stock, tremolo, phaser, auto-wah) and a compact light-state struct holding phase and parameter floats plus the algorithm tag, sized to fit nine slots efficiently. Then I'm adding the DSP processing functions and modifying the dispatch loop so that when a slot has a non-stock algorithm assigned, it bypasses the stock callback and runs the custom per-sample processing instead.
+
+I'm now looking at the original dispatch loop structure to figure out exactly where the stock callback lookup and node id checks happen, so I can splice the bypass logic in correctly without breaking the existing node id==4 special case or the buffer-swapping behavior.
+
+I need to adapt the tremolo/phaser/autowah processing functions to operate on 8-sample buffers instead of single floats, matching the stock callback signature of input/output L and R pointers. Writing tremolo DSP logic...
+
+I notice they actually use a polynomial approximation for the LFO waveform shape instead of a true sine, which is safer here since the existing code doesn't rely on CMSIS DSP headers.
+
+This matches an existing wave function, and it avoids needing CMSIS. Now I'm looking at the AutoWah implementation, which tracks a slow envelope follower on the left channel and uses it to modulate a filter's center frequency.
+
+But there's a flaw: the code uses `param1` both as the filter state and as a user-facing parameter, so the one-pole lowpass gets overwritten whenever the user changes the filter setting via SysEx.
+
+So CC91 would set the initial filter state, which seems off. Checking the Phaser implementation, it also reuses param1 as internal allpass filter state, applying the standard two-stage allpass formula to produce the phasing effect.
+
+So param1 is dual-purpose: for Tremolo it's a true user parameter (depth), but for Phaser and AutoWah it's actually the evolving filter state, and CC91 only makes sense as a depth control for Tremolo. I'll implement the struct this way since that's what the problem specifies, and now I'm reconsidering how the override hook pseudocode should work at the per-node level.
+
+I need to match the stock callback's double-buffer convention, reading from `audio[at]` and writing to `audio[at^1]` before flipping `at`, rather than processing in place like the pseudocode suggests. Let me redesign the DSP function signatures to fit this interface.
+
+I realize I need to adapt this: read samples from the input buffer at index `at`, run them through the per-sample processing, then write results into the output buffer at index `at^1`, rather than modifying the same buffer in place as the pseudocode suggests.
+
+Now I'm moving to the SysEx handler changes in the firmware file, adding a new branch for the 'C' command that handles the NC opcode.
+
+Setting default parameters...
+
+Then I realize g_slot_algo and g_light_state are defined elsewhere, in active_chain.cpp rather than stock_chain_firmware.cpp, so I need to either share them via a header or declare them extern in this file.
+
+The SlotAlgo enum is also static in an anonymous namespace there, so it's not visible either—I could redeclare it or just cast to uint8_t. Since creating new files should be avoided, I'll go with extern declarations and explicit typing instead of a shared header.
+
+Adding the SlotAlgo enum and LightState struct declarations to the header, then externing the array definitions so both source files can share them.
+
+Writing extern declarations...
+
+For the CC param control, I'll implement it via an NS op "NP" SysEx command rather than raw MIDI CCs.
+
+I'm simplifying the approach instead: the NP payload will just carry the slot index plus two raw 7-bit parameter values, letting each effect's handler interpret the scaling (rate ranges, sensitivity normalization, etc.) on its own rather than encoding that logic into the message format.
+
+Looking at the CC spec, I realize CC90/91 set param0/param1 for whichever slot CC92 last selected, all using plain 7-bit values—so I can mirror that same scheme for NP by packing [slot, param0_raw, param1_raw] with pack7 into the SysEx frame.
+
+For scaling, each algo interprets the raw values differently: Tremolo maps param0 to a 0-20Hz rate and param1 to a 0-1 depth, Phaser maps param0 to a 0-5Hz rate with param1 largely unused, and AutoWah maps param0 to a 0-1 sensitivity with param1 unused. I'm leaning toward having the NP handler just set the raw param0/param1 fields directly and let the per-algo scaling logic (already used for CC90/91) apply the conversion, rather than duplicating the math in two places.
+
+Checking the existing sub-command letters to avoid collisions, I realize 'P' is already taken for page query, so I can't use "NP" as planned -- I need to pick a different letter, maybe 'W' for "NW" or 'E' for "NE".
+
+Now I'm re-reading the spec: it actually asks for CC 90/91/92 handling instead, where CC 90 sets param0, CC 91 sets param1, and CC 92 selects which light-effect slot is currently being edited, all updating the global light state keyed by that slot.
+
+Since the stock firmware already routes CC 90/91/92 toward the aux EQ memory, I need to intercept before that happens, meaning I have to identify which preset bytes those CCs actually target and redirect the writes toward the light-state struct instead of letting them fall through to the EQ handler.
+
+One possibility is hooking into the MIDI receive path right after the stock processing call, since the CC values get latched into a CC state table in memory. For the safer CC range (84/85/86), I'd read their latched values directly from that table offset after the stock call runs, then copy them into g_light_state.
+
+Rather than modifying the complex `mpp_probe_audio` flow, a cleaner path is adding a CC polling function inside `mpp_active_dispatch`, which runs every audio block, checking for changes at those known latch addresses—the same volatile memory-read technique already used elsewhere to pull preset data.
+
+But I'm reconsidering whether `0x200182e8` actually holds the CC *values* or just the remapping table. The pipeline described shows CC writes latched at `0xcc78`, applied via `0xf216` → `0xefa2`, which walks a descriptor table at `0x20009408`, with the identity number map at `0x200182e8` for CC values below `0x7C` — meaning the actual CC data might live elsewhere in this apply chain.
+
+Since figuring out exactly which preset byte CC 84 maps to would require fully reverse engineering the descriptor table, I'm deciding instead to implement CC handling through a small NW SysEx handler. This sidesteps the mapping problem entirely, avoids CC conflicts, fits into the existing NS op framework, and can be clearly flagged as a deviation from the original plan.
+
+Designing NW SysEx packet format...
+
+I'm weighing whether to still document the CC 90/91/92 conflict and note CC 84/85/86 as a safer range, even though reliably reading from the stock CC latch would need more reverse engineering. I'm also reconsidering that CCs actually arrive over BLE/USB MIDI, which affects how this should be handled.
+
+I'm tracing how `mpp_probe_audio` handles stock CC processing, since CC values write directly into preset RAM through a specific memory path. I'm hypothesizing that the CC latch state might be stored in a byte table at a particular base address, which would let me compute exact memory offsets for CC 84/85/86 if I assign those to the light parameters.
+
+But I realize this is too speculative without real hardware RE data — the table could just be a CC remap array rather than actual latched values, so I'm deciding to fall back to the NUX SysEx approach as the safer implementation path, noting that true CC support needs further reverse engineering. I'm also considering that since `g_slot_algo[]` already survives CC parameter edits via the NUX protocol, the app itself might expose a way to send CCs that adjust these same parameters.
+
+I'm realizing that the light effect params live in RAM (`g_light_state[]`), not as preset bytes, so stock CC application won't naturally update them — I'd need a custom CC handler that intercepts specific CC numbers, writes directly into `g_light_state[selected_slot]`, and avoids touching preset RAM, which raises the question of where exactly to hook this given how transiently the stock code processes and discards incoming CC values.
+
+Given the complexity, I'm deciding to skip speculative CC interception entirely and instead document that CC 90-92 conflicts with aux EQ, CC 84-86 is unimplemented pending more RE work, and recommend using the NW SysEx command as the safe, equivalent mechanism for controlling light params. With that settled, I'm moving into the implementation plan — starting with shrinking the cache buffer in `reply_transport.cpp` and adding `SlotAlgo`/`LightState` declarations to `active_chain.hpp`.
+
+Next I'm adding definitions for `g_slot_algo[9]` and `g_light_state[9]`, writing the DSP processing functions for tremolo, phaser, and autowah, and hooking them into the dispatch loop to intercept stock nodes. I'm also planning to wire in the NC and NW SysEx handlers in the firmware's probe query function, and cleaning up `sdram_probe.cpp` by stripping out the banner/display tick code while keeping the SEMC guard, write/readback test, and the probe init/report functions. Now I'm starting to design the DSP functions themselves, making sure they match the existing calling convention used elsewhere in the active chain code.
+
+I'm matching the stock callback signature with inL/inR and outL/outR buffers of 8 samples each, and writing a shared function signature for the three light algorithms. I'm also sketching out an LFO helper using the same parabolic sine approximation style already used in the codebase's fx blocks.
+
+Checking for CMSIS usage, I don't see any arm_math includes in the existing files, so I'll stick with polynomial approximations for consistency. I'm writing the tremolo processing function that advances a phase accumulator, derives a gain modulation from the LFO, and applies it to both channels, then starting on the phaser implementation adapted to the fixed buffer size.
+
+Writing autowah envelope follower...
+
+Now I need to look at how mpp_active_dispatch currently routes effects to plan the modification.
+
+Still writing dispatch logic...
+
+Still writing dispatch logic...
+
+Writing fallback passthrough and SysEx query handler...
+
+Now I'm adding NC and NW handlers for slot algo assignment and param writes, placed after the existing NS op handlers and before the page handler.
+
+I need at least 12 bytes total, unpacking 2 data bytes (slot index and algo value) via pack7, then validating bounds before assigning the algo to the slot and resetting its light state.
+
+Setting default parameters per algorithm type (tremolo, phaser, auto-wah), then constructing and sending a MIDI SysEx acknowledgment message confirming the slot and algorithm assignment.
+
+Now I'm double-checking how pack7 encoding handles small byte groups—verifying that for just two bytes like slot and algo, the output size calculation differs from full 7-byte groups since it's a partial group.
+
+Since both slot and algo have bit 7 clear, the high-bits byte is zero, giving [0x00, slot, algo] as the packed payload. Now I need to figure out the minimum total length for the NC SysEx message, counting header bytes, the 3 pack7 bytes, and the terminating F7, while double-checking the length convention being used.
+
+Looking at the existing handler, I see that n doesn't include F7 itself since p[n]=0xF7 places F7 at index n, so the actual payload spans indices 0 through n-1 and the array length is n+1. For the model load handler, the pack7 payload begins at index 9 and runs for n-9 bytes.
+
+For an NC SysEx message, the header occupies p[0..7] (F0 43 58 70 04 02 N C), then the pack7-encoded [slot, algo] payload follows at p[8..10] since packing 2 bytes into pack7 yields 3 bytes, putting F7 at p[11] -- so the minimum n for NC is 11. I'm now cross-checking this against the actual byte sequence F0 43 58 70 04 02 4E 43 to confirm the indexing lines up correctly.
+
+I'm looking at how the model-load and NC query handlers index into the packet: for the 'L' command, the pack7 payload starts at p[9] with length n-9, while for the 'C' command it starts at p[8] with length n-8, which confirms n=11 for a 2-byte payload.
+
+I need to make sure the minimum length check reflects this, so I'll use `if(n<11)return;` for the NC case instead of the generic n<9 check. I also want to avoid using raw `memset`, since the existing code relies on `__aeabi_memclr4` for zeroing memory.
+
+Noticing the existing code already defines its own zeroing function with a volatile byte loop, I'll follow the same pattern to clear the LightState struct for the slot, iterating byte-by-byte through a volatile pointer rather than calling a standard library function.
+
+Actually, since LightState is 16 bytes and naturally word-aligned, I can clear it more efficiently as four 32-bit words instead of sixteen bytes. Now I'm moving on to sketch the NW SysEx handler for writing light parameters to a slot, checking the message length is sufficient before parsing the packed bytes.
+
+For the parameter decoding, I'm unpacking three bytes from the 7-bit payload, validating the slot index, then mapping the raw 7-bit values into float ranges depending on which algorithm the slot uses—tremolo rate and depth, phaser rate, and now starting the auto-wah case...
+
+Actually, I need to double-check the byte layout math for pack7 with 3 input bytes: that should produce a high-bit mask byte plus 3 data bytes, so I'm recomputing the offsets to make sure the slot/param0/param1 bytes land at the right positions in the packet.
+
+This confirms the 4-byte pack7 for 3 data bytes, giving minimum n=11 for NC and n=12 for NW with F7 at the end. I'm now turning to the g_cc_edit_slot question, which involves CC 92 mentioned in the problem.
+
+Since the NW SysEx format already carries the slot index plus both parameters in a single message, I don't need any persistent slot-tracking state. Turning to sdram_probe.cpp, I'm planning to strip out the display-related variable, the banner function, and the tick function, and also clean up the kSettingsPtr and kDispOffset constants since they're only used by the banner function being removed, while keeping the SEMC-related code intact.
+
+I'm keeping the SEMC register definitions, the ready-check guard, the 64-byte probe test, and the result/sysex reporting functions as-is, just trimming the banner init call and tick arm out of the probe init function. Then I'm working through the .bss budget: trimming the cache from 328 to 128 bytes frees up roughly 200 bytes of SRAM, bringing the STATE region's free space from about 352 to 552 bytes, against which I need to weigh new additions like the slot algorithm array in active_chain.cpp.
+
+Running the numbers again for the slot_algo and light_state arrays against the sdram_probe.cpp display_ticks removal, I'm landing around 403 bytes of free SRAM remaining after all the changes -- comfortably within budget. Now I'm checking whether the new static arrays need any special section attributes.
+
+Actually I realize there's a linkage conflict: I can't declare these as `static` in the .cpp file while using `extern` in the header, since static gives internal linkage and extern expects external. The fix is to drop the `static` keyword on the definitions so they get external linkage matching the header declarations.
+
+Looking at the existing `mpp_graph_stats` pattern confirms this approach - it's declared without `static`, giving it external linkage within an `extern "C"` block. Since my new variables use C++ enum/struct types, I'll place them outside that block (keeping C++ linkage) and just drop `static` so they match the `extern` declarations in the header, which also needs to expose the LightState and SlotAlgo types to other translation units.
+
+I'm checking whether `stock_chain_firmware.cpp` already includes `active_chain.hpp` - it doesn't, so I'll add that include. I'm also verifying that pulling in `active_chain.hpp`'s inline `compile()` function won't cause problems since it's never called from that file, just declared.
+
+Actually, since `SlotAlgo` and `LightState` belong in `active_chain.cpp` rather than the header, I'm weighing simpler options: redeclaring the enum and struct directly at the top of `stock_chain_firmware.cpp` with extern declarations for the arrays, avoiding any header changes entirely.
+
+This is clean since C++'s ODR just requires the definitions to stay identical across translation units. Now I'm looking at where the NC/NW handlers should slot into the existing conditional dispatch chain in `mpp_probe_query`, alongside the other feature-gated handlers like NAM controls, reply queries, and FX queries.
+
+I'll place the new NC and NW handlers right after the `MPP_FX_BLOCKS` block and before the `MPP_TUNER` section, following the same pattern as the other feature handlers.
+
+I also need to confirm that `stock_chain_firmware.cpp` already contains `mpp_probe_query`, and I'm checking whether `g_slot_algo` and `g_light_state` need extern declarations there.
+
+These globals get touched by `mpp_probe_query`, which runs in thread mode, while the audio IRQ in `mpp_active_dispatch` reads them concurrently -- a classic race condition between a foreground SysEx update and the interrupt-driven audio callback. Single-byte writes to `g_slot_algo[i]` should be atomic on ARM Cortex-M, which mitigates but doesn't fully eliminate the risk.
+
+I'm adding a safety gate: set the slot to kStock first with a memory barrier, then clear and rebuild the LightState, then flip the algo to the new value -- so the IRQ never reads a half-initialized state.
+
+I can reuse that existing `barrier()` helper for the DMB instead of writing a new one. Since `g_slot_algo` and `g_light_state` get touched from both the NC handler and the dispatch code, this barrier keeps memory ordering consistent between those two paths.
+
+Since this is a single-core Cortex-M7, the real risk is ISR preemption rather than multi-core races, and since the algo flag is a single atomic 8-bit write, sequencing the writes correctly around it (old algo before, new algo after) means an ISR can only ever see one consistent state. I'll just wrap the critical section with a barrier and move on without overthinking the memory model further. Now I have everything needed to write the actual implementation, starting with the new types and state at the top of `active_chain.cpp`.
+
+Mapping out the file structure...
+
+I'll insert the enum, struct, and state declarations before the namespace block, and place the DSP functions before the extern "C" block. For stock_chain_firmware.cpp, I need to add forward declarations for SlotAlgo and LightState plus extern declarations near the top, then wire the NC/NW handlers into mpp_probe_query.
+
+I'm figuring out where in the if-chain to place the new handlers, slotting them between the FX blocks section and the tuner section rather than making separate functions. I'm also checking whether the NAMACP01 build guards these handlers behind a compile-time macro, tracing through the identity string logic in the file to confirm.
+
+Since `active_chain.cpp` only compiles for the active chain build, and its globals are referenced elsewhere via extern, I realize I need to wrap the NC/NW handlers under the same `MPP_ACTIVE_CHAIN_PROTOTYPE` guard to avoid linker errors.
+
+Checking further, I notice `active_chain.cpp` itself references `MPP_USB_NAM_CONTROLS` for another feature, which suggests the NAMACP01 build includes USB NAM controls -- but `stock_chain_firmware.cpp` doesn't currently have the `MPP_ACTIVE_CHAIN_PROTOTYPE` guard at its top, so I need to add it there too.
+
+For the barrier call, since `barrier()` is already defined in `stock_chain_firmware.cpp`, I can use that directly in the NC handler rather than inlining the assembly.
+
+For the NW SysEx handler, I'm reconsidering the payload format -- thinking through whether it should carry just the slot index plus one param byte, or the slot index plus two raw param bytes to match how CC 90/91 set values.
+
+Settling on a 3-byte payload of [slot, p0_raw, p1_raw] that updates both params together, which is simpler even if an app only wanting to change one param has to resend the other's current value.
+
+Now I need to define the scaling per algorithm: param0_raw and param1_raw are 7-bit CC-style values (0-127) that map to the float ranges used by each effect, like Tremolo's rate and depth or Phaser's rate, with unused params ignored in this mechanism.
+
+Since param1 for Phaser and AutoWah represents an evolving filter state, I realize writing it via this new command would just reset the initial state and immediately cause it to drift, risking audio glitches -- so I should exclude param1 updates for those two algorithms specifically. This also raises the question of whether this new SysEx command even needs to be separate, or whether it could be folded into the existing NC command instead.
+
+I think I'll keep NC for the initial assignment with default parameters and add a separate NW command purely for updating parameters afterward, since that keeps the two concerns cleanly separated. Now I want to move into actually writing the code, starting with the sine wave approximation -- I notice the existing codebase uses a polynomial-based `wave()` function rather than CMSIS's `arm_sin_f32`, and since my new code lives in a different translation unit than that approach, I need to decide whether to reuse a similar polynomial here.
+
+I'll define a lightweight inline sine approximation using the standard parabolic method, which closely matches the problem's expected `sin(2π*phase)` output for phase values between 0 and 1. I'm also noting that `fabsf` gets used in the AutoWah logic, which is just standard math library usage.
+
+For `active_chain.cpp`, since it doesn't include math headers, I'll rely on the `__builtin_fabsf` compiler builtin rather than defining a custom helper. Now I'm ready to write out the actual code changes, starting with the simple `cache[328]` → `cache[128]` fix in `reply_transport.cpp`.
+
+For changes 2-4 in `active_chain.cpp`, I'm sketching out a lightweight DSP state system — an enum for slot algorithms (stock, tremolo, phaser, auto-wah) and a compact 16-byte struct holding phase, two algo-specific parameters, and the algo type, indexed by plan node id.
+
+Still writing DSP code...
+
+Finishing the phaser output mix, then moving to the autowah effect, which tracks an envelope follower from the input signal to modulate a filter cutoff frequency.
+
+Next I'm writing a dispatcher function that routes to the correct effect processor based on the selected slot algorithm, then I need to modify the active dispatch loop to wire these new effects in.
+
+Still wiring up the callback dispatch...
+
+Now for stock_chain_firmware.cpp, I need to add forward declarations for the Plan A light dispatch types and arrays, guarded behind the MPP_ACTIVE_CHAIN_PROTOTYPE macro so they only activate when that prototype is enabled, then hook into the probe function.
+
+Adding the NC handler for assigning light algorithms to slots...
+
+Handling the "NW" op for setting light parameters: it unpacks slot and two raw parameter bytes from the 7-bit packed payload, validates the slot index, then dispatches based on the slot's current algorithm.
+
+For tremolo it scales the raw bytes to a 0-20 Hz rate and 0-1 depth. For phaser it scales to a 0-5 Hz rate while leaving param1 untouched since it holds filter state. Auto-wah similarly maps to a 0-1 sensitivity value and skips param1 for the same reason.
+
+Now I'm moving on to cleanup work in sdram_probe.cpp, removing unused constants, the ticks variable, and the banner function along with its leftover TODO and related banner code.
+
+I'm also planning to trim `mpp_sdram_probe_init()` while keeping the SEMC constants, the result enum, register helpers, and the probe/report functions intact.
+
+Now I'm checking the pack7 encoding details for the NC SysEx message, working out how slot and algo values get packed into the 7-bit output bytes.
+
+Tracing through the handler, I verify that with slot=0 and algo=kTremolo(1), unpack7 correctly decodes the payload back into [0, 1], confirming that the minimum length check `n<11` is right.
+
+Now I'm working out the NW SysEx format, computing pack7 encoding for a three-value payload [slot, p0, p1], and figuring out the resulting message length and the index n where the terminating F7 byte falls.
+
+With n=12 for NW, I verify the unpack7 call correctly extracts 4 payload bytes and returns 3 values, so the minimum length check should be `if(n<12)return;`. Then I re-derive the NC minimum similarly, confirming `if(n<11)return;` is correct, and note the existing `if(n<9...)` check guards the baseline NS case.
+
+Now I want to look at the CC conflict table referenced in the deliverable about Mightier's aux mute/phase invert assignments.
+
+I'm noting that the aux EQ fields reuse FW storage locations but with Mightier's own semantics, and that both aux EQs share the same 14-byte format with CC 82/90-103 and SysEx 0x1B for saving.
+
+Since CC 90/91/92 conflicts with the aux EQ assignments, and V5 r6 doesn't call this path (making aux-in silent), I'm deciding to implement this via NW SysEx instead and will note that choice in the deliverable. Now I'm going back to examine the firmware's query parsing logic more closely, checking the byte validation conditions for SysEx message length, channel, and header bytes.
+
+I see the check requires p[6]=='N', with p[7] as the sub-command byte -- 'C' for NC and 'W' for NW, neither of which collides with the existing handler letters. Now I'm figuring out the right insertion point for these new handlers within the existing sequence of sub-command checks in mpp_probe_query.
+
+I'll place the NC/NW handlers after the driver-timing block and before the final P/L handlers, guarding them under a new define so they only compile in when the active-chain prototype is linked.
+
+Now I need to decide where the enum and struct definitions live—since active_chain.cpp includes active_chain.hpp, I'm weighing whether to add those definitions into the header versus redeclaring them locally in stock_chain_firmware.cpp, keeping in mind no new files are allowed.
+
+Adding SlotAlgo and LightState definitions after the namespace...
+
+Then I realize the extern declarations gated behind `MPP_ACTIVE_CHAIN_PROTOTYPE` only work consistently if that flag is set build-wide, since it's typically passed as a compiler define affecting every translation unit in that build -- but headers included in a different build without the flag would skip those declarations entirely.
+
+So my plan is to add the SlotAlgo enum, LightState struct, and guarded extern declarations to `active_chain.hpp`, define the globals and DSP functions plus a dispatch hook in `active_chain.cpp`, then wire `stock_chain_firmware.cpp` to conditionally include that header and add the NC/NW handlers inside `mpp_probe_query`, following the same conditional include pattern already used for other optional modules like `nam_controls.hpp` and `fx_blocks.hpp`.
+
+So the plan is to modify active_chain.hpp and .cpp for the new types and DSP code, update stock_chain_firmware.cpp for the handlers, trim the cache in reply_transport.cpp, and strip display code from sdram_probe.cpp. Since active_chain.hpp is shared across all NAMACP01 compilation units, adding SlotAlgo and LightState there makes sense as common types, and the global arrays g_slot_algo[9] and g_light_state[9] will land in .bss since they're zero-initialized externs.
+
+Checking existing globals like mpp_graph_stats confirms no special section attribute is needed — they'll default to .bss in the STATE region, which is what I want. I should add static_assert checks for sizeof(LightState) == 16 and sizeof(SlotAlgo) == 1 to lock in the layout, then verify the exact SysEx byte sequence the app needs to send for NC messages.
+
+Working through example byte sequences for both NC and NW SysEx messages with specific slot/algo/parameter values confirms the pack7 encoding is correct. Now I'm working out the exact byte layout for the ACK response format, counting bytes to confirm the message length.
+
+The remaining fields check out: slot and algo values stay under 128, and the frame ends properly with 0xF7. Since the existing sdram_probe.cpp already uses 0xFF in its frame format, I'll follow that same convention for consistency with the firmware codebase.
+
+Technically a byte of 0xFF between F0 and F7 would break standard SysEx parsing, but since this is a proprietary BLE MIDI protocol and the existing firmware code already does this, it must be handled by a custom parser rather than a compliant MIDI implementation. I'll use 0xFF for the NC ACK as well, keeping in mind the app will need its own non-standard SysEx parsing to handle it.
+
+Now I'm checking how stock_chain_firmware.cpp conditionally compiles certain bypass behavior to make sure my changes integrate correctly with that.
+
+Good, so `MPP_ACTIVE_CHAIN_PROTOTYPE` is already used elsewhere in the codebase, so I'll follow that same conditional-compilation pattern and place the new include alongside the other feature-flagged includes in stock_chain_firmware.cpp.
+
+Now I'm checking `mpp_probe_query`'s validation logic against the actual NC SysEx bytes to confirm the existing checks on p[4] through p[6] already cover what's needed, with p[7]='C' being the one the NC handler itself verifies.
+
+Next I need to carefully pinpoint insertion points in `active_chain.cpp`: between the `mpp_fx_graph_process` declaration and the unnamed namespace block, and inside `mpp_active_dispatch`'s dispatch logic where the callback invocation happens for ids under 11.
+
+For slots 1-9, I'm adding a check against `g_slot_algo` -- if a slot uses a non-stock algorithm, I'll route processing through `process_light` with its paired state instead of the original callback lookup, flipping the buffer index and continuing to the next iteration. Only when the slot is stock does it fall through to the original function pointer lookup via `word(0x20000520+id*12)`.
+
+I'm verifying the fading logic still runs correctly before this dispatch point, and checking how `at` and the fade step counter are tracked across loop iterations to make sure the double-buffering stays consistent after the new continue path.
+
+I'm tracing the buffer flow: fades get applied to the current input buffer before the DSP writes its output to the other buffer, then the index flips so the output becomes the next input. That means the fades are applied to the pre-DSP buffer, not the freshly written one.
+
+I'm also checking section placement—since `mpp_active_dispatch` lives in a `BANK` section while my new static DSP functions lack any `BANK`/`LOW` attribute, they'll default to the standard section, which could matter if `BANK` space is constrained.
+
+However, calls between `.banktext` and the default `.text` section work fine via normal branch instructions, so the fact that `mpp_cut_eq_process` and similar functions already cross this boundary confirms my new functions should be callable from `mpp_active_dispatch` without issue.
+
+One nuance is the `noinline` attribute applies to BANK functions but not to the functions they call, so the compiler could inline small functions like `process_light` directly into the dispatcher, which is harmless given their size. I also want to verify whether `active_chain.cpp` wraps its definitions in an anonymous namespace or an `extern "C"` block before I finalize the code changes.
+
+Looking at the file layout, there's an anonymous namespace holding file-local state followed by an `extern "C"` block for callable functions. Since anything declared inside an anonymous namespace gets internal linkage like `static`, I need to place `g_slot_algo` and `g_light_state` outside that namespace (at file scope) to give them external linkage, while the DSP helper functions can live either inside the anonymous namespace or as standalone static functions.
+
+For the header changes, I'll put `SlotAlgo` and `LightState` declarations with `extern` in `active_chain.hpp` rather than redeclaring them in `stock_chain_firmware.cpp`, since that's cleaner. I also need to conditionally include `active_chain.hpp` in `stock_chain_firmware.cpp` -- the unused `Plan` struct and `compile()` function there are harmless. Checking the existing `barrier()` helper, which uses a memory barrier instruction and is already defined at file scope in that same translation unit, so it's accessible to the NC handler without any extra plumbing.
+
+I also confirmed that `mpp::link::unpack7`, declared in `sysex_codec.hpp` and defined in `sysex_codec.cpp`, is already available since `stock_chain_firmware.cpp` includes that header -- so no extra work needed there, and `active_chain.cpp` doesn't need it at all. With that settled, I'm ready to start writing the actual code, beginning with zeroing out the `LightState` struct in the NC handler.
+
+I'm clearing the struct's four 32-bit words directly via a volatile pointer cast, then setting `ls.algo` and the default parameters as individual member writes afterward -- confirming this is safe since the compiler knows the exact byte offset for `algo` and won't disturb the rest, and the struct's 4-byte alignment (it starts with floats) makes the pointer cast valid too.
+
+Now I'm sequencing the full update: gate the slot to kStock, insert a barrier, zero and repopulate the LightState, insert another barrier, then flip the slot to the real algo -- this ordering guarantees an interrupt firing mid-update always sees either the safe stock state or the fully-initialized new state, never a half-written struct.
+
+On the g_slot_algo persistence question, since it lives outside the preset data, NUX CC edits leave it untouched, and it only resets to kStock on a full amp reset or `mpp_stock_amp_init()` call -- which matches the stated acceptable behavior, meaning the host app just needs to resend its SysEx after a reconnect. With that settled, I'm ready to actually write the implementation.
+
+I'm mapping out which files need targeted edits versus a full rewrite: `reply_transport.cpp` needs a simple buffer size change, `active_chain.hpp`/`.cpp` need new type definitions and handler insertions, `stock_chain_firmware.cpp` needs new includes, extern declarations, and NC/NW handlers, and `sdram_probe.cpp` has enough content being removed that a full overwrite makes more sense than patching it piece by piece.
+
+I'm checking the exact structure of `active_chain.hpp` to find the right insertion point after the `compile()` function, confirming the namespace closing brace location and the preset/fx validation logic inside `compile()`.
+
+Still validating node sequence...
+
+I notice a mismatch: the code references `next.steps`, but the `Plan` struct only defines `fade_steps`, not `steps`. I need to double check the actual field name being used there since that could be a bug or a misread on my part.
+
+This would be a compile error if `Plan` truly lacks a `steps` field, which seems inconsistent with a successfully building firmware — so I suspect this is a read-tool display artifact rather than the actual source, and I should re-read the file to confirm.
+
+[L12 ASSISTANT]
+Good, now I see from the reference:
+```
+| 84 | Mic volume | state[0x14] | 0..100 | H |
+| 85 | Mic mute | state[0] | 0/1 | M |
+| 86 | USB record level | state[0x0F] | 0..100 | H |
+| 87 | USB playback level | state[0x10] | 0..100 | H |
+| 88 | USB audio mode | state[0x11] | 0..2 | H |
+| 89 | USB dry/wet | state[0x12] | 0..100 | H |
+```
+
+So CCs 84-89 are also already assigned, covering mic volume, mic mute, USB record level, USB playback level, USB audio mode, and USB dry/wet — meaning all of these conflict with whatever I'm trying to map, same as CC 90-103 for Aux EQ.
+
+Now I'm checking whether CC 71-77 might be free. The table shows CAB P6 at CC 70 and master volume at CC 73, but nothing listed for CC 71, 72, 74, 75, 76, or 77 — so I should look more carefully through the full CC reference table in case I'm missing entries there.
+```
+
+[L13 ASSISTANT]
+Now I have the full CC map. Looking at the entries:
+- CC 71: Tuner string number → used (amp→app only, read-only from firmware)
+- CC 72: Tuner cents → used (amp→app only)
+- CC 73: Preset level → used
+- CC 74: MSELECT → "not in the FW descriptor table, ignored" → potentially safe
+- CC 75: PEDAL → "not in the FW descriptor table, ignored" → potentially safe
+- CC 76: SCENE → settings[0x12] → used
+- CC 77: Drum enable → U[6] → used
+- CC 78-89 are all assigned, and CC 90-103 cover Aux EQ, leaving CC 74 and 75 as the interesting gaps since the stock firmware ignores them entirely. But I need to check whether the NUX app still uses these for its own pedal/mselect UI, since repurposing them could conflict with how users interact with that app.
+
+Given the stated behavior that g_slot_algo[] survives CC edits but resets on preset saves, it seems acceptable if the NUX app occasionally sends these CCs as long as it's not during normal use with our custom app -- though intercepting them does mean we'd be consuming CCs that the NUX app might rely on for its own footswitch assignment features.
+
+Since CC 74 and CC 75 lack descriptor table entries, the stock firmware's apply step simply skips them, making them safe to repurpose from that angle. But I still need to figure out how to actually intercept these values after the latch step stores them, since the standard CC applier won't touch them.
+
+That remapping table at 0x200182e8 is identity for CC values below 0x7C, so after remapping CC 74 stays CC 74 — meaning table[CC]=CC for values under 124, likely used before latching. But I still don't have a location for where the latched value itself ends up in memory.
+
+Stepping back pragmatically: we have SysEx hooks but no clean CC interception mechanism in the current code, and since every CC 0-123 is already assigned to something, the right approach is implementing CC-equivalent control through NS op NW SysEx instead. CC 74 and CC 75 look nominally unused in the FW descriptor, but the NUX app UI may still send them, so repurposing those carries risk.
+
+Now I'm mapping out the actual file changes needed: fixing a cache size typo in reply_transport.cpp, adding enum/struct definitions and extern declarations to active_chain.hpp, wiring in light DSP state and modifying the dispatch loop in active_chain.cpp, and touching stock_chain_firmware.cpp as well.
+
+I'm also deciding that the SlotAlgo enum and LightState struct need to be unconditionally available since both active_chain.cpp and stock_chain_firmware.cpp depend on them, while only the extern declarations should be guarded behind the prototype flag.
+
+Writing enum and struct definitions...
+
+I'm checking whether `mpp_probe_query` already validates that byte 6 equals 'N' — confirming the existing bounds check covers the full header pattern including that marker, then byte 7 branches into the sub-command. Now I'm double-checking how this validation applies to the NC SysEx case from the problem.
+
+The ACK response uses 0xFF at position 4 instead of the standard 0x04 command byte, since it's going the opposite direction (amp→app). The transmitter sends this directly to the app, so the parser needs to handle that byte — consistent with how sdram_probe already works. Time to start writing the actual code, beginning with active_chain.hpp.
+
+I need to insert the light dispatch logic in active_chain.cpp between the extern "C" declaration and the anonymous namespace block, then modify the dispatch loop's else branch to handle the new case. Locating the exact lines to replace...
+
+For stock_chain_firmware.cpp, I'm looking for where to add the active_chain.hpp include and where in mpp_probe_query to insert the NC/NW handlers.
+
+The include should go right after sysex_codec.hpp, wrapped in an MPP_ACTIVE_CHAIN_PROTOTYPE guard. Then in mpp_probe_query, I'll insert the NC/NW handlers after the driver timing block, before the page query handler.
+
+Adding probe handler logic...
+
+I also want to verify the LightState struct packs correctly: three floats for phase/param0/param1 (12 bytes) plus an algo byte and 3 padding bytes comes to exactly 16 bytes, matching the static_assert. And I'm confirming the AutoWah DSP intentionally leaves param1 alone when NW updates param0, since param1 holds the evolving filter state.
+
+Checking Phaser and Tremolo similarly: Phaser's NW update touches only rate (param0), leaving the allpass state (param1) untouched, while Tremolo updates both rate and depth since both are static parameters rather than state.
+
+Now I'm tallying the .bss budget: trimming the reply_transport cache frees 200 bytes, new globals for slot algorithms and light states cost 153 bytes, and removing the display ticks banner variable saves 4 more, leaving roughly 552 bytes free overall.
+
+With the final accounting, I land at 403 bytes free, comfortably within budget. Now I'm writing the handler code that zeros out a LightState struct using volatile uint32_t writes before setting the algorithm type and its default parameters per slot algorithm, following the same zeroing pattern already used elsewhere in the codebase.
+
+I'm worried the compiler could reorder the plain float writes relative to the volatile clears, since only the volatile accesses themselves are guaranteed ordered against each other, not against the ordinary non-volatile writes that follow.
+
+But I realize the actual `barrier()` calls bracketing the critical section are what enforce visibility to the ISR, not the write ordering itself: the gate write happens, a barrier ensures it's visible, LightState gets cleared and reinitialized, another barrier ensures that's visible, then the algo write activates it—so the ISR can never observe an active algo paired with uninitialized LightState. The compiler may still reorder steps within the LightState initialization itself, but since the IRQ only reads...
+
+Now I'm ready to implement the changes, planning to go in order: reply_transport.cpp first since it's simplest, then active_chain.hpp for shared types, active_chain.cpp for the DSP functions and dispatch hook, stock_chain_firmware.cpp for the NC/NW handlers, and finally sdram_probe.cpp to strip out the display code.
+
+[L14 ASSISTANT]
+Now I have everything I need. Let me implement all changes. Starting with the simplest:
+
+[L14 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/reply_transport.cpp]
+OLD: uint8_t cache[328],page[56];
+NEW: uint8_t cache[128],page[56]; // trimmed 328→128: frees 200 B in STATE for Plan A light state
+
+[L15 ASSISTANT]
+Now add the shared light-dispatch types to `active_chain.hpp`:
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.hpp]
+OLD:  return true;
+}
+}
+NEW:  return true;
+}
+} // namespace mpp::graph
+
+// ── Plan A: universal slot light DSP ─────────────────────────────────────────
+// Shared between active_chain.cpp (DSP) and stock_chain_firmware.cpp (SysEx).
+enum class SlotAlgo : uint8_t {
+ kStock   = 0, // stock firmware call
+
+[L16 ASSISTANT]
+Now add DSP state, functions, and the dispatch hook to `active_chain.cpp`:
+
+[L16 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.cpp]
+OLD: extern "C" void mpp_fx_graph_process(unsigned,float*,float*);
+namespace {
+NEW: extern "C" void mpp_fx_graph_process(unsigned,float*,float*);
+
+// ── Plan A: universal slot light DSP ─────────────────────────────────────────
+// Definitions shared with stock_chain_firmware.cpp via active_chain.hpp
+
+[L17 ASSISTANT]
+Now add the dispatch hook inside `mpp_active_dispatch`'s node loop:
+
+[L17 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.cpp]
+OLD:   if(id>=11){mpp_fx_graph_process(id-11,audio[at][0],audio[at][1]);++mpp_graph_stats[3];}
+  else{
+   auto callback=(void(*)(const float*,const float*,float*,float*))(uintptr_t)word(0x20000520+id*12);
+   if(id==4)callback=mpp_cut_eq_process;
+   callback(audio[at][0],audio[at][1],audio[at^1][0],a
+
+[L18 ASSISTANT]
+Now add the `#include` and NC/NW handlers to `stock_chain_firmware.cpp`. First the include:
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp]
+OLD: #include "sysex_codec.hpp"
+NEW: #include "sysex_codec.hpp"
+#ifdef MPP_ACTIVE_CHAIN_PROTOTYPE
+#include "active_chain.hpp" // SlotAlgo, LightState, g_slot_algo[], g_light_state[]
+#endif
+
+[L19 ASSISTANT]
+Now add the NC/NW handlers in `mpp_probe_query`. They go right after the `#ifdef MPP_DRIVER_TIMING` block and before the `'P'` page-query handler:
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/stock_chain_firmware.cpp]
+OLD: #ifdef MPP_DRIVER_TIMING
+ if(p[7]=='D'&&n==9){mpp_driver_control(p[8]);return;}
+#endif
+ if(p[7]=='P'&&n==9&&p[8]<128){
+NEW: #ifdef MPP_DRIVER_TIMING
+ if(p[7]=='D'&&n==9){mpp_driver_control(p[8]);return;}
+#endif
+#ifdef MPP_ACTIVE_CHAIN_PROTOTYPE
+ // NS op NC (0x4E 0x43): assign light algo to a s
+
+[L20 ASSISTANT]
+Now fix `sdram_probe.cpp` — remove all display/banner code, keep only SEMC guard, probe test, and SysEx report:
+
+[L20 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/sdram_probe.cpp]
+// sdram_probe.cpp — Minimal external-SDRAM probe for SPCNAM01 / Mighty Space V5
+// Companion drop-in for stock_chain_firmware.cpp.  Zero SDRAM assumptions: if the
+// bootloader did not configure SEMC, this file reports a clean fail and boots
+// normally.  If SEMC is already up (bootloader configure
+
+[L21 ASSISTANT]
+Now let me verify all the changes look correct:
+
+[L22 ASSISTANT]
+I see a minor issue with the reply_transport comment merging with the next declaration. Fix it:
+
+I notice a small formatting issue in reply_transport.cpp - the comment is merged with the next variable `unsigned size,generation;`. The StrReplace joined them on the same line. Let me fix this.
+
+Actually, looking at the original: `uint8_t cache[328],page[56];unsigned size,generation;` - the original was already on one line. My change makes it `uint8_t cache[128],page[56]; // trimmed 328→128: frees 200 B in STATE for Plan A light stateunsigned size,generation;` - the comment and `unsigned` got merged because the original had `unsigned size,generation;` on the same line after a semicolon.
+Let me check the exact replacement I made to confirm the boundary of my old/new strings.
+
+Ah, I see the issue — my comment text ran directly into the following `unsigned size,generation;` without a line break, merging them into one broken statement. I need to fix that by adding a newline after the comment.
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/reply_transport.cpp]
+OLD: uint8_t cache[128],page[56]; // trimmed 328→128: frees 200 B in STATE for Plan A light stateunsigned size,generation;
+NEW: // cache trimmed 328→128: frees 200 B in STATE for Plan A light state
+uint8_t cache[128],page[56];unsigned size,generation;
+
+[L23 ASSISTANT]
+Now verify the final state of `active_chain.cpp` and the NC/NW section of `stock_chain_firmware.cpp`:
+
+[L28 ASSISTANT]
+The code looks correct. Let me also verify the final section of stock_chain_firmware.cpp to make sure the endif and the page-query handler are properly connected:
+
+[L29 ASSISTANT]
+All changes look correct. Let me now do a quick sanity check on the whole active_chain.cpp to make sure there are no structural issues:
+
+[L33 ASSISTANT]
+One "banner" remains in a comment — that's intentional. Let me verify the reply_transport trim and do the final .bss accounting:
+
+The one remaining "banner" is in the comment "No display banner — amp has no display." which is fine - it's just a comment.
+
+Now let me compute the final .bss sizes:
+1. `reply_transport.cpp`: cache[328] → cache[128] saves 200 bytes
+2. `active_chain.cpp`: adds g_slot_algo[9] = 9 bytes + g_light_state[9] = 144 bytes = 153 bytes
+3. `sdram_probe.cpp`: removes g_display_ticks (4 bytes) = -4 bytes
+
+Net change: -200 + 153 - 4 = -51 bytes (net reduction of 51 bytes from STATE .bss)
+Starting with 352 bytes free, that leaves roughly 403 bytes free — plenty for trimming the cache down and still fitting the Tremolo, Phaser, and AutoWah additions within the freed space.
+
+That matches the problem's rough estimate, with the extra 4 bytes from removing g_display_ticks accounting for the difference. Now I'll put together the final report covering the exact file changes, the resulting .bss size against budget, the SysEx byte sequence the app needs to send, confirmation that the CC numbers don't conflict, and any remaining concerns or deviations from the plan.
+
+[L35 ASSISTANT]
+I notice the n calculation is off in the Python code - `n = len(msg) - 2` doesn't match the firmware check `p[n]!=0xf7`. Let me recalculate. The firmware check says `p[n]==0xf7`, meaning n is the INDEX of the F7 byte.
+
+For a 12-byte message [F0...F7]:
+- Indices 0..11, with F7 at index 11
+- n = 11 (not len-2 = 10)
+
+Wait, `len(msg) - 1 = 11` gives the index of F7. `len(msg) - 2 = 10` - that's wrong.
+For the kTremolo example, counting out the 12 bytes confirms F7 sits at index 11, so n should be len(msg)-1=11, not len(msg)-2=10 as the script computed - that's a bug I need to check against the minimum length requirement too.
+
+The firmware's `if(n<11)return;` check with n=11 passes correctly, and unpack7(p+8, 3, ...) matches the 3 payload bytes [0x00, 0x03, 0x01] perfectly, confirming n is meant to be the index of the F7 terminator, not len-2 as the Python script assumed.
+
+Checking the NW SysEx case too: 13 bytes total, F7 at index 12, so n=12 and the `if(n<12)return;` boundary check also passes exactly as expected, with unpack7 correctly extracting slot, p0, and p1.
+
+The Python script's n=10 and n=11 values were based on len-2, which is off by one — the real n should be len-1, matching the F7 index.
+
+I also want to verify the full validation path: checking that n falls between 9 and 329, that the channel is valid, and that all the header bytes (F0 43 58 70 04 02) plus the 'N' type byte and trailing F7 line up correctly for both NC and NW messages — confirming both pass through the existing guard clause.
+
+[L35 ASSISTANT FINAL_SUMMARY]
+All 5 firmware files changed. Here's the full deliverable:
+
+---
+
+## 1. Files changed and what was changed
+
+| File | Change |
+|---|---|
+| `reply_transport.cpp` | Cache trim: `cache[328]` → `cache[128]` — frees **200 B** in STATE |
+| `active_chain.hpp` | Added `SlotAlgo` enum, `LightState` struct (16 B), `static_assert`, `extern` declarations guarded by `#ifdef MPP_ACTIVE_CHAIN_PROTOTYPE` |
+| `active_chain.cpp` | Added `g_slot_algo[9]` (9 B) + `g_light_state[9]` (144 B) globals; `light_sin()` polynomial LFO; `process_tremolo/phaser/autowah/light()` DSP functions; dispatch hook inside `mpp_active_dispatch` else-branch (`id>=1&&id<=9` → Plan A intercept with `continue`) |
+| `stock_chain_firmware.cpp` | Added `#include "active_chain.hpp"` under `#ifdef MPP_ACTIVE_CHAIN_PROTOTYPE`; added **NS op NC** (`p[7]=='C'`) and **NS op NW** (`p[7]=='W'`) handlers in `mpp_probe_query`, both guarded by the same `#ifdef` |
+| `sdram_probe.cpp` | Removed all display/banner code (`mpp_display_banner`, `mpp_sdram_banner_tick`, `g_display_ticks`, `kSettingsPtr`, `kDispOffset`). Kept: SEMC guard (`semc_looks_ready`), 64-byte write/readback test, `mpp_sdram_probe_init`, `mpp_sdram_result_page`, `mpp_sdram_report_sysex` |
+
+---
+
+## 2. .bss accounting
+
+| Item | Delta |
+|---|---|
+| `reply_transport` cache trim (328→128) | **+200 B freed** |
+| `g_slot_algo[9]` in active_chain.cpp | −9 B |
+| `g_light_state[9]` in active_chain.cpp | −144 B |
+| Remove `g_display_ticks` from sdram_probe | **+4 B freed** |
+| **Net free gain** | **+51 B** |
+| STATE free before | 352 B |
+| **STATE free after** | **403 B** ✅ (well within the 552 B budget) |
+
+---
+
+## 3. NS op NC SysEx byte sequence (app → amp)
+
+```
+F0 43 58 70 04 02 4E 43 <pack7([slot, algo])> F7
+```
+
+**pack7 of [slot, algo]** (both < 128) = `[0x00, slot, algo]` — 3 bytes.  
+Full 12-byte messages (slot_index 0–8, algo 0–3):
+
+| Example | Bytes |
+|---|---|
+| Assign slot 3 → Tremolo | `F0 43 58 70 04 02 4E 43 00 03 01 F7` |
+| Assign slot 5 → AutoWah | `F0 43 58 70 04 02 4E 43 00 05 03 F7` |
+| Assign slot 8 → Phaser | `F0 43 58 70 04 02 4E 43 00 08 02 F7` |
+| Reset slot 3 → kStock | `F0 43 58 70 04 02 4E 43 00 03 00 F7` |
+
+**ACK from amp:**  `F0 43 58 70 FF 4E 43 <slot> <algo> F7`  (10 bytes, with `0xFF` as response-type marker — matches existing sdram_probe pattern)
+
+**Node-ID mapping:** NC `slot_index` 0–8 maps to plan node IDs 1–9 (`slot_idx = node_id − 1`), confirmed from `active_chain.hpp` comment: *"Stock IDs 1..9"*.
+
+---
+
+## 4. Param control — NS op NW (deviation from plan)
+
+**CC 90/91/92 cannot be used** — SPACE-PLATFORM-REFERENCE.md §1.7 confirms:
+- CC 90 = aux mute (`auxEQ[0x0d]`)
+- CC 91 = aux phase invert (`auxEQ[0x0c]`)  
+- CC 92–103 = aux EQ bytes 1–12
+
+**CC 84–89 also taken:** mic volume, mic mute, USB record/playback/mode/dry-wet.
+
+No firmware CC-intercept hook exists in NAMACP01 (stock CCs are applied by `0xf216→0xefa2`, which we don't patch). Implemented equivalent via **NS op NW** instead:
+
+```
+F0 43 58 70 04 02 4E 57 <pack7([slot, p0_raw, p1_raw])> F7
+```
+
+pack7 of 3 bytes = `[0x00, slot, p0_raw, p1_raw]` → 4 bytes → 13-byte total message.
+
+| Algo | p0_raw (0–127) | p1_raw (0–127) |
+|---|---|---|
+| Tremolo | rate → `p0_raw × 20/127` Hz (0–20 Hz) | depth → `p1_raw / 127` (0–1) |
+| Phaser | rate → `p0_raw × 5/127` Hz (0–5 Hz) | filter state (not updated) |
+| AutoWah | sensitivity → `p0_raw / 127` (0–1) | LP state (not updated) |
+
+**Default params on NC assignment:** Tremolo 2 Hz / 0.7 depth; Phaser 0.5 Hz; AutoWah 0.8 sensitivity.
+
+---
+
+## 5. Concerns and deviations
+
+1. **CC 90/91/92 conflict** (documented above) → replaced with NS op NW SysEx.
+2. **`arm_sin_f32` not used** — codebase has no CMSIS headers; replaced with the same polynomial sine approximation already used in `fx_blocks.cpp::Engine::process()`. Quality is identical for audio LFO use.
+3. **LightState `param1` dual use in Phaser/AutoWah** — as designed: `param1` is filter state that evolves sample-by-sample. NW does not update it for those algos to avoid glitches. Only Tremolo `param1` (depth) is user-controllable via NW.
+4. **Race safety** — the NC handler gates via `g_slot_algo[slot_idx]=kStock` + `barrier()` before mutating `LightState`, then `barrier()` + sets the real algo. Single-byte algo write is naturally atomic on Cortex-M. IRQ is safe.
+5. **`engines[0]`/`engines[1]` untouched** — light DSP state is in separate `g_light_state[9]` globals; the FX A/B `Engine` instances at `0x202e4020+` are never referenced.
+6. **CC 29/30/83 never sent** — no CC handling added, so no risk.
+7. **`mpp_active_dispatch` BANK attribute** — `process_light` and friends are in default `.text`; calls from BANK to `.text` are well within BL range on Cortex-M7. Compiler may inline them into BANK (fine, they're tiny).
+
+[L36 ASSISTANT]
+All changes are in. Here's the complete deliverable:
+
+---
+
+## 1. Files changed
+
+| File | What changed |
+|---|---|
+| **`reply_transport.cpp`** | `cache[328]` → `cache[128]` — frees **200 B** in STATE |
+| **`active_chain.hpp`** | Added `SlotAlgo` enum, `LightState` struct (16 B), `static_assert`, guarded `extern` declarations |
+| **`active_chain.cpp`** | `g_slot_algo[9]` (9 B) + `g_light_state[9]` (144 B) globals; `light_sin()` LFO; `process_tremolo/phaser/autowah`; `process_light` dispatcher; intercept hook inside `mpp_active_dispatch` else-branch |
+| **`stock_chain_firmware.cpp`** | `#include "active_chain.hpp"` under `#ifdef MPP_ACTIVE_CHAIN_PROTOTYPE`; NS op **NC** (`p[7]=='C'`) and **NW** (`p[7]=='W'`) handlers in `mpp_probe_query` |
+| **`sdram_probe.cpp`** | Removed `mpp_display_banner`, `mpp_sdram_banner_tick`, `g_display_ticks`, `kSettingsPtr`, `kDispOffset`. Kept SEMC guard, 64-byte probe, `mpp_sdram_probe_init`, `mpp_sdram_result_page`, `mpp_sdram_report_sysex` |
+
+---
+
+## 2. .bss after all changes
+
+| Item | Bytes |
+|---|---|
+| Cache trim frees (328→128) | +200 |
+| `g_slot_algo[9]` | −9 |
+| `g_light_state[9]` | −144 |
+| `g_display_ticks` removed from sdram_probe | +4 |
+| **Net gain** | **+51 B** |
+| STATE free before | 352 B |
+| **STATE free after** | **403 B** ✅ |
+
+---
+
+## 3. NS op NC SysEx the app must send
+
+```
+F0 43 58 70 04 02 4E 43 <pack7([slot, algo])> F7
+```
+
+pack7 of two 7-bit values → `[0x00, slot, algo]` → 12-byte total:
+
+| Example | Bytes |
+|---|---|
+| slot 3 → Tremolo | `F0 43 58 70 04 02 4E 43 00 03 01 F7` |
+| slot 5 → AutoWah | `F0 43 58 70 04 02 4E 43 00 05 03 F7` |
+| slot 8 → Phaser | `F0 43 58 70 04 02 4E 43 00 08 02 F7` |
+| Reset slot 3 → kStock | `F0 43 58 70 04 02 4E 43 00 03 00 F7` |
+
+**ACK from amp:** `F0 43 58 70 FF 4E 43 <slot> <algo> F7` (10 bytes)
+
+**Node-ID mapping:** NC `slot_index` 0–8 maps to plan node IDs 1–9 (`slot_idx = node_id − 1`), confirmed from the `// Stock IDs 1..9` comment in `active_chain.hpp`.
+
+---
+
+## 4. CC param control — deviation from plan
+
+**CC 90/91/92 conflict confirmed** in SPACE-PLATFORM-REFERENCE.md §1.7: CC 90 = aux mute, CC 91 = aux phase invert, CC 92–103 = aux EQ 1–12. CC 84–89 are also fully assigned (mic volume/mute, USB record/playback/mode/dry-wet). No clear 3-CC gap exists, and no CC-intercept hook exists in NAMACP01.
+
+**Implemented NS op NW instead:**
+```
+F0 43 58 70 04 02 4E 57 <pack7([slot, p0_raw, p1_raw])> F7
+```
+(13-byte total — 4-byte pack7 of 3 values). `p0_raw` / `p1_raw` are CC-style 7-bit values (0–127):
+
+| Algo | p0_raw | p1_raw |
+|---|---|---|
+| Tremolo | rate: `× 20/127` Hz | depth: `/ 127` |
+| Phaser | rate: `× 5/127` Hz | filter state (not updated) |
+| AutoWah | sensitivity: `/ 127` | LP state (not updated) |
+
+---
+
+## 5. Concerns / deviations
+
+- **`arm_sin_f32` replaced** — no CMSIS headers in this codebase. Used the same parabolic polynomial sine already in `fx_blocks.cpp::Engine::process()`. Indistinguishable for LFO purposes.
+- **Phaser/AutoWah `param1` dual-use** — `param1` is live filter state that evolves per sample; NW deliberately leaves it untouched for those algos to avoid audio glitches on param update.
+- **IRQ safety** — NC handler sets `kStock` + `barrier()` before touching `LightState`, then `barrier()` before activating the new algo. Single-byte `SlotAlgo` write is atomically safe on Cortex-M7.
+- **`engines[0]`/`engines[1]` untouched** — all new state is in `g_slot_algo[9]` / `g_light_state[9]` globals; the FX A/B DaisySP instances are never referenced.
+- **CC 29/30/83 never sent** — no raw CC handling added at all.

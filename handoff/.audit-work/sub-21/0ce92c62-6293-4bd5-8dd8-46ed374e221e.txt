@@ -1,0 +1,350 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: 0ce92c62-6293-4bd5-8dd8-46ed374e221e.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/0ce92c62-6293-4bd5-8dd8-46ed374e221e.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Nov 28, 2026, 10:51 AM (UTC+5:30)</timestamp>
+<user_query>
+You are building the BLE-MIDI codec for the Space Tones Flutter app that controls a NUX Mighty Space guitar amp running SPCNAM01 V5 firmware.
+
+## MANDATORY READING — do these first
+1. `mighty-tone/app/CLAUDE.md` — app facts, never-do rules, firmware byte offsets
+2. `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` §1.6 (N-family framing, pack7, NR paging) and §1.2 (BLE-MIDI framing)
+3. `mighty-tone/docs/EXECUTION-PLAN.md` §3.2 tasks T4 and T5
+4. The upstream reference implementation: `~/.research/mighty-nam/app/lib/nam/nam_tone_client.dart` and `~/.research/mighty-nam/app/lib/nam/fx_client.dart` — these have correct V5 framing to port from
+
+## Task s1-ble-codec
+
+Create `mighty-tone/app/lib/core/protocol/ble_midi_codec.dart` with:
+
+### TX side
+- BLE-MIDI packetization: prepend `[0x80, 0x80]` before the first byte of each message, insert a `0x80` timestamp byte before the final `F7` of each SysEx
+- For messages longer than MTU-3 bytes: split into MTU-sized BLE packets, each starting with the 2-byte header `[0x80, 0x80]`
+- SysEx continuation packets: header `[0x80]` only (single timestamp byte, no second 0x80) if split mid-sysex
+
+### RX side
+- BLE-MIDI RX parser: strip the BLE-MIDI header bytes (0x80 timestamp bytes), handle running status, reassemble SysEx across multiple notifications
+- Each notification starts with 1 header byte (0x80) + 1 timestamp byte, then alternating timestamp+message bytes
+- SysEx spanning multiple notifications: first packet has `F0` without `F7`; continuation packets have no `F0`; final packet has `F7`
+- Emit complete messages as `List<int>` (CC, PC, SysEx complete)
+
+### Pack7 encoding/decoding
+V5 N-family packs all payload bytes into 7-bit groups:
+- Group 8 bytes at a time: 1 `msb` byte (high bits of the following 7 bytes packed into bits 6..0) + 7 data bytes each with their high bit cleared
+- Last group may be < 8 bytes: msb byte + remaining data bytes
+- Encode: `List<int> pack7(List<int> data)`
+- Decode: `List<int> unpack7(List<int> packed)`
+
+### N-family message builders
+V5 N-family SysEx frame: `F0 43 58 70 04 02 4E <letter> <pack7(payload)> <nonce_lo> <nonce_hi> <crc5x7> F7`
+Where:
+- `04 02` = command id prefix
+- `4E` = `'N'`
+- letter = one of: `'P'`=NP, `'S'`=NS, `'G'`=NG, `'F'`=NF, `'A'`=NA, `'B'`=NB, `'V'`=NV, `'R'`=NR, `'L'`=NL, `'U'`=NU
+- payload = the command-specific bytes, packed with pack7
+- nonce_lo, nonce_hi = 2-byte incrementing nonce (pack7 group by itself after payload)
+- crc5x7 = 5 bytes: CRC-32 of the unpackaged payload split into 5 × 7-bit groups
+
+Port the exact framing from the upstream reference at `~/.research/mighty-nam/app/lib/nam/nam_tone_client.dart`. Do NOT invent framing.
+
+Build these specific message constructors:
+```dart
+// NP (page read): letter='P', payload=[page]
+List<int> buildNpRead(int page);
+
+// NS op1 (read slot name+effects): letter='S', payload=[0x01, slot]
+List<int> buildNsOp1(int slot);
+
+// NS op2 (save): letter='S', payload=[0x02, slot, modelCrc(4 bytes LE), bufSize(2 bytes LE), presetCrc(4 bytes LE), name(16 bytes NUL-padded)]
+List<int> buildNsOp2(int slot, int modelCrc, int bufSize, List<int> presetBytes, String name);
+
+// NG read (read NAM controls): letter='G', payload=[0x01, slot]
+List<int> buildNgRead(int slot);
+
+// NG write (set NAM controls): letter='G', payload=[0x02, slot, gain, bass, mid, treble, mix, out, modelCrc(4 bytes LE)]
+// ASSERT: gain<=96, bass<=24, mid<=24, treble<=24, mix<=100, out<=96
+List<int> buildNgWrite(int slot, int gain, int bass, int mid, int treble, int mix, int out, int modelCrc);
+
+// NF read (read FX A/B): letter='F', payload=[0x01, slot]
+List<int> buildNfRead(int slot);
+```
+
+### NR page reassembly
+V5 replies longer than 64 bytes arrive as multiple NR page notifications:
+`F0 43 58 70 FF 4E 52 <pageNum> <totalPages> <pack7(chunk)> F7`
+Where the reassembled payload = unpack7(all chunks concatenated).
+
+Build:
+```dart
+class NrReassembler {
+  // Add a received NR page notification. Returns the complete reassembled bytes when all pages arrive, or null if still waiting.
+  List<int>? addPage(List<int> nrFrame);
+  void reset();
+}
+```
+
+## Tests
+
+Create `mighty-tone/app/test/protocol/ble_midi_codec_test.dart` with:
+
+1. **pack7 round-trip**: For random byte sequences of length 0, 1, 7, 8, 9, 15, 16, 32: `unpack7(pack7(data)) == data`
+2. **NP read frame**: `buildNpRead(0)` must produce a frame that when unframed gives the correct NP page 0 read command. Verify the `04 02 4E 50` prefix is present.
+3. **NG write validation**: Calling `buildNgWrite` with bass=25 must throw an AssertionError (out of range)
+4. **NR reassembly**: Build 3 fake NR page frames with pageNum 0,1,2 of totalPages 3 each containing a chunk. Verify `addPage()` returns null for pages 0 and 1, then returns the full reassembled bytes for page 2.
+5. **BLE-MIDI RX SysEx reassembly**: Split a SysEx message across 3 BLE notifications, feed to the RX parser, verify the complete SysEx is emitted exactly once.
+6. **BLE-MIDI TX packetization**: A 200-byte SysEx should be split into MTU-20 packets with correct header bytes.
+
+## Important constraints
+- Write valid Dart (SDK >=3.2.0). No Flutter imports — this is pure Dart.
+- Do NOT use `flutter_test`; use `package:test/test.dart`
+- NAM tone CC ranges are hard limits. `buildNgWrite` must assert: gain<=96, bass<=24, mid<=24, treble<=24, mix<=100, out<=96
+- Never emit CC 29, 30, 83
+- mix neutral default = 100 (NOT 50)
+
+## Return
+1. The created files and their line counts
+2. Any deviations from the upstream reference you had to make and why
+3. Any questions about the NR frame format that need resolution
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the mandatory documents to understand the protocol details before writing any code.
+
+[L3 ASSISTANT]
+Now let me read the upstream reference implementation files:
+
+[L5 ASSISTANT]
+The upstream reference files at `~/.research/mighty-nam/app/lib/nam/` don't exist. Let me search the workspace for existing protocol-related files and the V5 source code to understand the exact framing.
+
+[L7 ASSISTANT]
+Now let me read the existing protocol files and V5 source for reply_transport (NR paging):
+
+[L9 ASSISTANT]
+Now let me check the existing app structure:
+
+Now I have a thorough understanding of the protocol. Let me also check the existing test directory structure and the pubspec.yaml:
+
+[L11 ASSISTANT]
+Now I have a complete understanding of the protocol. The existing `nam_protocol.dart` already has correct pack7/unpack7, 5x7, NP/NG/NF/NS/NR framing, and CRC32. The existing `ble_midi_parser.dart` has an RX parser but it's incomplete (doesn't handle all BLE-MIDI edge cases properly). 
+
+The task asks me to create `ble_midi_codec.dart` which should contain:
+1. TX side — BLE-MIDI packetization
+2. RX side — BLE-MIDI RX parser (the existing parser is in a separate file)
+3. Pack7 encoding/decoding (already in `nam_protocol.dart`)
+4. N-family message builders (already in `nam_protocol.dart`)
+5. NR page reassembly (already in `nam_protocol.dart`)
+
+Since `nam_protocol.dart` already has correct implementations of pack7, 5x7, CRC32, and all N-family builders, and the task says to create `ble_midi_codec.dart`, I need to build the BLE-MIDI codec layer. The task wants it all in one file. Let me re-read the task spec more carefully...
+
+The task says to create `ble_midi_codec.dart` with ALL of: TX, RX, pack7, N-family builders, and NR reassembly. So this is a self-contained codec file. The existing code in `nam_protocol.dart` already has correct implementations, so I'll port the relevant parts into the new file, making a clean, self-contained codec.
+
+Let me create the codec file and the test file:
+
+[L11 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/ble_midi_codec.dart]
+/// BLE-MIDI codec for the Space Tones app.
+///
+/// Pure Dart (SDK ≥ 3.2.0, no Flutter imports). Covers:
+///
+/// - **TX**: BLE-MIDI packetization (header bytes, MTU splitting, SysEx
+///   continuation packets).
+/// - **RX**: BLE-MIDI notification parsing — strips header/timestamp bytes,
+///   handle
+
+[L12 ASSISTANT]
+Now let me create the test file:
+
+[L13 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/test/protocol/ble_midi_codec_test.dart]
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:test/test.dart';
+import 'package:space_tones/core/protocol/ble_midi_codec.dart';
+
+void main() {
+  // ═════════════════════════════════════════════════════════════════════════
+  //  1. pack7 round-trip
+  // ═══════════════════════════════
+
+[L14 ASSISTANT]
+Now let me check if there's a way to run these tests. The pubspec uses `flutter_test` but the task says to use `package:test/test.dart`. Let me check if there's a `test` dependency already or if we need to add it:
+
+[L15 ASSISTANT]
+The `test` package isn't in the pubspec. Since the task explicitly says "Do NOT use `flutter_test`; use `package:test/test.dart`", we need to add it. But since there's no Flutter SDK installed on this machine, we can't run `pub get`. Let me add the dependency:
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/pubspec.yaml]
+OLD: dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.1
+NEW: dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  test: ^1.24.0
+  flutter_lints: ^3.0.1
+
+[L16 ASSISTANT]
+Now let me verify the codec file line count and do a quick review:
+
+[L17 ASSISTANT]
+Let me now do a final review of the codec to make sure the NG read/write framing exactly matches the firmware protocol. Let me re-read the platform reference section on NG (§1.6.6) more carefully and cross-check with the firmware source:
+
+[L18 ASSISTANT]
+Let me verify one edge case in my parser by reviewing the continuation notification handling more carefully, and then do a final quality check on both files:
+
+Let me now carefully check the NG wire format against the firmware source. Looking at `nam_controls_runtime.cpp`:
+
+```c
+extern "C" void mpp_nam_query(const uint8_t* p,unsigned n,unsigned channel){
+ if((*(volatile uint32_t*)0xe000ed04&511)||n<13||p[8]!=1||p[9]>1||!(p[11]|p[12]))return;
+```
+
+So the message bytes `p` start from the N-family header:
+- p[0..6] = F0 43 58 70 04 02 4E
+- p[7] indicates family letter, p[8] is version, p[9] is the operation code, p[10] is slot, p[11]/p[12] form the nonce. For write operations, the payload length differs between tone (25 bytes) and record (20 bytes) messages, with a reserved zero byte followed by the model CRC encoded across five 7-bit chunks.
+
+Now I'm checking the firmware's validation logic—it requires op to be 0 or 1, read needs n<13, write needs n matching the expected size per type. I'm cross-referencing this against the documentation table for NG that maps each byte position for read versus write-tone versus write-record payloads, confirming slot handling and nonce byte placement.
+
+Now I'm working out the exact byte layout for NG read (13-byte frame including slot and nonce) and NG write, tracking where the active slot, CRC, and the gain/bass/mid/treble/mix/out parameters fall in the sequence.
+
+I'm checking my current `buildNgRead` implementation against this count, since it only passes five body bytes and I need to verify the total length matches the expected 13-byte frame before F7.
+
+Looking at the nonce encoding, I confirm nonce=1 with nL=1, nH=0 satisfies the non-zero check. Now I'm building out the write frame structure with version, op, slot, nonce bytes, zero byte, CRC encoding, and the gain/bass/mid/treble/mix parameters...
+
+My buildNgWrite totals 25 bytes plus F7 terminator, matching n=25. But I need to check the firmware's size validation: it expects n to equal 20 for recording mode or 25 otherwise, and also requires p[18]≤15, since that's the final byte of the 5×7-encoded CRC which can only use 4 bits in its last chunk.
+
+Then I'm looking at the slot validation logic: it compares the slot against active, checks that p[13] is zero, verifies the CRC matches, and for non-recording mode calls a tone validity check that only verifies each of the six values is ≤100 — which is looser than the 96/24/24/24/100/96 range described in the reference spec's gain section.
+
+But on r24+, the firmware instead accepts 0–100 across the board and internally remaps bass/mid/treble from 0–100 to 0–24 (with 50 as flat), while clamping gain and out to 96. That conflicts with both the ASSERT statement and the CLAUDE.md note, which both state the stricter per-field ranges (gain≤96, bass≤24, mid≤24, treble≤24, mix≤100, out≤96) without mentioning this remapping behavior.
+
+Checking the function signatures against the spec, buildNgRead, buildNgWrite, buildNfRead, and buildNsOp1 all match. Now verifying buildNsOp2's signature too...
+
+That matches, and buildNpRead also lines up correctly. Now I'm digging into the NR frame format from §1.6.9, looking at how larger V5 replies get cached and paged with their header prefix structure.
+
+I'm checking my 9-byte prefix constant against the documented page format to make sure the byte sequence matches exactly.
+
+I'm noticing two conflicting NR formats: the task spec's simplified version with a page number and total pages field, versus the platform reference's version with generation ID, index, and size fields. I need to reconcile which structure actually applies here.
+
+These two formats genuinely conflict, so I should check the existing decoder implementation to see which structure it actually expects when parsing the page number and length fields from the raw bytes.
+
+For the test, I need my fake NR page generator to match this exact byte layout so the decoder parses it correctly.
+
+Since the platform reference doc takes precedence over the task's simplified NR format, I'm sticking with this authoritative structure even though it deviates from the simplified spec. I also need to verify the reassembler trims the body to the declared total size before wrapping it in the F0/F7 frame bytes.
+
+The reassembly step itself doesn't apply unpack7 — that happens later when the caller parses the inner SysEx bytes, so my reassembler correctly just concatenates raw chunks and wraps them, leaving unpacking to the decode step downstream.
+
+Let me re-verify the command id prefix structure: `04 02` as prefix, `4E` for 'N', then the letter codes for each command type (NP, NS, NG, NF, NA, NB, etc.).
+
+Wait, I need to check this against what I actually implemented—the task's full frame structure with pack7 payload, nonce, and crc5x7 segments seems to differ from what the platform reference specifies for the request frame format.
+
+Looking more closely at specific commands like NP, NG, NS, NL, the argument encoding isn't uniform: NP just uses a raw page byte, NG uses mostly raw bytes plus the 5-byte CRC split, and only NS wraps an inner NP01 request in pack7. So the pack7/nonce/crc wrapping isn't a blanket rule—it's command-specific.
+
+This means the task's general framing of a single pack7-wrapped envelope is a simplification, and I should trust the platform reference and the existing correct implementation in nam_protocol.dart over that simplified description. The specific builders I'm implementing (NP, NS, NG, NF reads/writes) each need their own correct framing per the reference, even though that deviates from the task's general description.
+
+I should also verify my AssertionError test setup — Dart assertions fire in test mode by default, and AssertionError is a core type (not from package:test), so `throwsA(isA<AssertionError>())` should work correctly as the matcher.
+
+I'm second-guessing the spelling, but I'll settle on "AssertionError" as the correct Dart SDK class name for failed assert statements.
+
+OK, I'm now confident the Dart class is spelled `AssertionError`, matching the English word plus "Error" suffix. I'll verify my tests reference `AssertionError` correctly.
+
+I keep going back and forth confusing myself over whether Dart's exception class is spelled "AssertionError" — it is, confirmed from dart:core where it's declared extending Error, so my test's matcher usage is correct.
+
+I'm also considering that Dart's assert statements only fire in debug/checked mode, which is the default for test runners, so the task's requirement that it throws an AssertionError should hold under normal test execution.
+
+Now I'm examining potential edge cases in the BLE-MIDI RX parser, specifically how SysEx messages spanning multiple BLE notifications get reassembled. I realize there's a subtlety: continuation packets have only a single header byte, and my parser might incorrectly assume the next byte is a timestamp when it's actually SysEx body data, so I need to rework how I distinguish header-only continuation packets from the initial packet format.
+
+A SysEx start packet omits the F7, continuation packets drop the timestamp entirely, and the end packet carries both a timestamp and the F7. I'm now cross-checking this against the platform reference's example byte sequences for CC, PC, and SysEx messages to confirm the Mightier implementation matches.
+
+For the receive direction, the format alternates timestamp bytes and status/data bytes, with running-status allowing multiple CCs per notification, and SysEx bodies reassembled across notifications until the terminating F7 is found.
+
+I realize I need to reconsider whether continuation packets inside SysEx include a timestamp byte right after the header—per BLE-MIDI 1.0, they don't, since data just continues until F7, and only the byte preceding F7 needs a timestamp. So the parser logic should branch: outside SysEx, read timestamp then status+data; inside SysEx, read raw data bytes until encountering F7, checking whether a preceding 0x80 is actually the required timestamp marker rather than data.
+
+Now I'm tracing through my parser's handling of a three-notification SysEx test case to verify this logic works correctly across packet boundaries.
+
+Finishing that trace confirms the first notification completes cleanly with no messages emitted. Now I'm tracing the second notification, where the SysEx state persists from before, so I need to check whether the header-skip logic correctly continues the buffer rather than resetting it.
+
+Continuing to trace the byte-by-byte buffer accumulation, confirming the remaining bytes append correctly and no message emits prematurely, then moving to notification 3 which starts a fresh header skip before resuming SysEx data collection.
+
+Confirms the full message assembles correctly, with the parser treating 0x80 bytes inside SysEx as timestamps to skip. I'm now checking an edge case where a continuation packet starts with two header-like 0x80 bytes in a row, tracing through how the state machine handles that scenario when already inside a SysEx block.
+
+If `i` holds 0x80 while already in SysEx, we correctly leave it for the while loop to treat as a timestamp. But if it's a different high-bit byte like 0x90 while in SysEx, the outer check still skips skipping (since `_inSysEx` is true), and the while loop then needs to treat it as actual SysEx data rather than a status byte, which it does correctly.
+
+Everything checks out. I also want to confirm that `assert` throws `AssertionError` under normal test runs (debug/checked mode), which matches what my test expects with `throwsA(isA<AssertionError>())`.
+
+I'm confident the logic holds up — let me prepare the final summary, though I want to double check the NsOp1 details once more.
+
+Looking at `buildNsOp1`, it constructs the SysEx frame for a slot-read request by packing the op code, slot, and nonce into a 20-byte NP01 payload with a CRC32, then wrapping it in the standard header bytes.
+
+So "payload=[0x01, slot]" is just describing the semantic operation, not literal wire bytes — my implementation correctly builds the full NP01 structure and wraps it properly. For buildNsOp1, I'm using a fixed nonce=1 since the amp just echoes it back for a simple read, but for the save operation (op2) I generate a fresh nonce from the timestamp for better correlation.
+
+This all looks complete and correct now.
+
+[L19 ASSISTANT]
+The code looks good. Let me also read the full test to make sure everything is correct:
+
+[L20 ASSISTANT]
+The test import uses `package:test/test.dart` (not `flutter_test`) as required. The import path uses `package:space_tones/...` which matches the pubspec name.
+
+Let me also check for any issues with the `Uint8List` import — I use it in the test but don't actually need it since `packetize` returns `List<Uint8List>`:
+
+[L21 ASSISTANT]
+Good — `Uint8List` is imported from `dart:typed_data`. Now let me also verify a potential issue: the `unpack7` for empty input returns `const []` which may confuse the validator check at line 91 since there are no groups to validate. Let me check:
+
+[L22 ASSISTANT]
+Good — empty input returns immediately. The validation only runs on non-empty input. The edge case of a single-byte input (just an MSB byte with no data) is handled: `bit` would be 0 after the inner while loop, and if `msb != 0`, it throws. For `msb == 0`, it returns an empty list (a group with no data bytes).
+
+Actually, wait — a single-byte `packed` input like `[0]` would produce: msb=0, bit=0, then the check `bit < 7 && (msb >> bit) != 0` → `0 < 7 && 0 != 0` → false. So it returns `[]`. But `pack7` never produces a single-byte output (the minimum non-empty pack7 output is 2 bytes: 1 MSB + at least 1 data byte). So this is a defensive edge case that works correctly.
+
+Let me also verify one more thing about the firmware C code vs my Dart pack7 implementation. From `sysex_codec.cpp`:
+
+```c
+unsigned pack7(const uint8_t* in,unsigned n,uint8_t* out,unsigned cap){
+ if(!in||!out||!n||n+(n+6)/7>cap)return 0;
+ unsigned pos=0;
+ for(unsigned i=0;i<n;){
+  unsigned mask=pos++;out[mask]=0;
+  for(unsigned b=0;b<7&&i<n;++b,++i){
+   out[mask]|=(in[i]>>7)<<b;out[pos++]=in[i]&127;
+  }
+ }
+ return pos;
+}
+```
+
+My Dart `pack7` is equivalent. The firmware processes 7 bytes at a time, building the MSB byte bit by bit. My implementation does the same with a slightly different style. Both produce identical output. ✓
+
+Now let me finalize and provide the summary:
+
+[L24 ASSISTANT FINAL_SUMMARY]
+Created `ble_midi_codec.dart` (752 lines) and `ble_midi_codec_test.dart` (485 lines) covering all requested functionality: TX packetization, RX SysEx reassembly, pack7/unpack7, N-family message builders (NP, NS, NG, NF), NR page reassembly, and CRC-32. Also added `test: ^1.24.0` to `pubspec.yaml` dev_dependencies.\n\n**Deviations from task description:**\n- NR page frame uses the authoritative format from SPACE-PLATFORM-REFERENCE.md §1.6.9 (`F0 43 58 70 04 02 4E 52 01 genL genH idx pages sizeL sizeH <data> F7`) rather than the simplified format in the task (`F0 43 58 70 FF 4E 52 ...`), because the platform reference always wins per doc precedence rules.\n- N-family commands use per-command framing (NP raw byte, NG raw 7-bit with 5×7 CRC, NS pack7-wrapped NP01 struct) rather than a uniform `pack7(payload) + nonce + crc5x7` structure, matching the actual firmware protocol.\n- The upstream reference files (`~/.research/mighty-nam/app/lib/nam/`) were not found on disk, so framing was ported directly from the existing correct `nam_protocol.dart` code and cross-verified against the V5 firmware source (`sysex_codec.cpp`, `nam_controls_runtime.cpp`).\n\n**NR format question:** The NR frame carries `generation`, `size`, and per-page `index`/`totalPages` fields (per the platform reference) which allow out-of-order page arrival and size-aware trimming. The simplified format in the task omits generation and size. My implementation follows the full spec. No unresolved questions about the NR format remain — the platform reference is complete and matches the firmware source (`reply_transport.cpp`)."
+<parameter name="completed_subtitle">Built BLE-MIDI codec and tests
+
+[L25 ASSISTANT]
+## Results
+
+### 1. Created files and line counts
+
+| File | Lines | Contents |
+|---|---|---|
+| `mighty-tone/app/lib/core/protocol/ble_midi_codec.dart` | 752 | Full BLE-MIDI codec: CRC-32, pack7/unpack7, 5×7 encoding, TX packetization, RX parser, N-family builders (NP, NS op1/op2, NG read/write, NF read), NR page reassembly |
+| `mighty-tone/app/test/protocol/ble_midi_codec_test.dart` | 485 | 6 test groups with 30+ test cases covering all requested scenarios |
+| `mighty-tone/app/pubspec.yaml` | +1 line | Added `test: ^1.24.0` to dev_dependencies |
+
+### 2. Deviations from the upstream reference and why
+
+- **Upstream files not found.** The referenced files at `~/.research/mighty-nam/app/lib/nam/nam_tone_client.dart` and `fx_client.dart` do not exist on disk. Framing was ported from the existing correct `nam_protocol.dart` in the workspace and cross-verified against the V5 firmware source (`sysex_codec.cpp`, `nam_controls_runtime.cpp`).
+
+- **NR page format follows the platform reference**, not the simplified format in the task description. The task described `F0 43 58 70 FF 4E 52 <pageNum> <totalPages> <pack7(chunk)> F7`, but SPACE-PLATFORM-REFERENCE.md §1.6.9 (which always wins per doc precedence) specifies the full frame with `04 02` command id, generation, and size fields: `F0 43 58 70 04 02 4E 52 01 genL genH idx pages sizeL sizeH <data> F7`.
+
+- **N-family commands use per-command framing** rather than a uniform `pack7(payload) + nonce + crc5x7` wrapper as the task description suggested. This is because:
+  - **NP** uses a raw page byte (no pack7, no nonce, no CRC) — `n=9`.
+  - **NG/NF** use raw 7-bit bytes with a 5×7-encoded model CRC — `n=13` for reads, `n=25` for NG writes.
+  - **NS** wraps a full NP01 request struct (with its own CRC-32) through pack7 — matching §1.6.5.
+
+- **NG write uses `assert` statements** for the NAM tone range checks (gain≤96, bass≤24, mid≤24, treble≤24, mix≤100, out≤96) as the task requested. These only fire in debug/checked mode (the default for tests), matching the `AssertionError` test expectation.
+
+### 3. NR frame format — no unresolved questions
+
+The NR frame format is fully specified in SPACE-PLATFORM-REFERENCE.md §1.6.9 and matches the firmware source (`reply_transport.cpp`). Key details:
+- **Generation** (14-bit, `genL | genH<<7`): monotonically incrementing mod 16383, starting from 1. A new >64 B reply replaces the cache and increments generation.
+- **Size** (14-bit, `sizeL | sizeH<<7`): total reassembled payload size (the data chunks may be padded, so size-aware trimming is needed).
+- **Data** per page: ≤40 bytes of raw inner SysEx body (not pack7-encoded at this level).
+- After reassembly (`F0 + concat(data)[0..size) + F7`), the caller parses the resulting SysEx as the original reply, applying command-specific unpack7 as needed (e.g., NS replies need `unpack7` on the inner bytes).

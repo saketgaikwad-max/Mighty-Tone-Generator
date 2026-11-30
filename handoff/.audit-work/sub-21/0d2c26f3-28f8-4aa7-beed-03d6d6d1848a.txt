@@ -1,0 +1,162 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: 0d2c26f3-28f8-4aa7-beed-03d6d6d1848a.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/0d2c26f3-28f8-4aa7-beed-03d6d6d1848a.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 24, 2026, 9:36 AM (UTC+5:30)</timestamp>
+<user_query>
+You are fixing a critical protocol bug in the Space Tones Flutter app. Wrong preset byte offsets will send corrupt data to the amp and corrupt presets on hardware.
+
+Mandatory reading BEFORE touching any code:
+1. mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md - authoritative byte map (wins over all other docs)
+2. mighty-tone/docs/FIRMWARE-HANDOFF-V3.md - session context
+
+Then fix: mighty-tone/app/lib/core/models/preset.dart
+
+Required fixes (all sourced from SPACE-PLATFORM-REFERENCE.md):
+1. Preset size must be 128 bytes, not 125. Bytes 125-127 are the NAM marker and must round-trip.
+2. Master level is at byte index 84 (CC 73), NOT byte 100. Byte 100 is the first character of the preset name.
+3. NAM marker is at bytes 125-127 = [78, 1, 7], NOT at bytes 33-34.
+4. toBytes() must NOT zero the whole buffer before writing. It must round-trip any bytes it does not explicitly model.
+
+Do not touch any firmware files. Do not introduce any of these forbidden SysEx/CC: CC 29, CC 30, CC 83, SysEx F0 43 58 40.
+
+Return: each field fixed with old value and new value, and confirm the preset size is now 128.
+</user_query>
+
+[L2 ASSISTANT]
+I'll read the authoritative reference docs first, then the preset model.
+
+I'm going to read the documentation and the file first to see what I'm working with.
+
+[L3 ASSISTANT]
+The file looks like it's already been fixed, which is a bit surprising. I want to check the git history and how chain.dart's toBytes handles the fallback path, specifically whether it zero-fills 128 bytes and whether the marker sits at offset 33 with length 125. I also need to go through the handoff doc as asked, and confirm the p[125..127] marker values against what the doc says.
+
+I've got the marker bytes at p[125] and p[126] checked out, with p[127] falling back to the stock default of 7. Since preset.dart is untracked, git history won't help, so I'll look at chain.dart directly.
+
+`preset.dart` already has the 128 / 84 / 125 offsets, so someone fixed it before me. I'm checking the fallback path in `chain.dart` and the handoff doc next.
+
+[L4 ASSISTANT]
+The file itself checks out. The remaining concern is the fallback path: without rawBytes, toBytes goes through chain.toBytes(), which builds from zeros, and that would break the requirement that unmodeled bytes round-trip. So p[127] would come back as 0 rather than 7.
+
+I'm checking how chain.toBytes builds the buffer when there's no rawBytes, specifically whether it seeds the counts and LINK bytes, since otherwise p[121] and the tail bytes would come back zeroed. I also need to confirm the user's [78,1,7] marker. I'll look at chain.dart lines 209–275 for that.
+
+I'm worried that writing the NAM tone defaults into bytes 27–32 on a preset with no marker would change a stock preset's amp settings, so the round-trip would not hold. I'm considering limiting that write to presets that actually carry the marker.
+
+I'm weighing whether toBytes should write the NAM tone and marker onto a preset that read from the device without the marker. That would change bytes 27–32 and 125–126 on a stock preset, breaking the round-trip requirement, so I'm leaning toward writing them only when the source had the marker or there was no source at all.
+
+I'm weighing whether to flag that toBytes would overwrite the NAM tone and marker on a device-read preset that lacks the marker, which would alter stock bytes 27–32 and 125–127. The spec explicitly models those bytes, so it's technically compliant, and I'm leaning toward reporting it rather than redesigning. Next I want to look at the chain.toBytes fallback path.
+
+[L5 ASSISTANT]
+Checking the remaining gaps in preset.dart: the fallback path for when rawBytes is null builds a zeroed buffer with placeholder values, which goes against the requirement that toBytes must not zero the whole buffer.
+
+I'm weighing whether to build a stock 128-byte template from the §2.1 defaults so the no-rawBytes fallback stops producing a zeroed buffer, but head models aren't fully specified there and guessing them would break the no-guessing rule. I'm also reminding myself that the four required fixes are already in place, so this extra work risks over-scoping, and I'm considering a quick read of the firmware seeder's template to see whether a real source exists.
+
+I'm looking at the rawBytes-null branch in preset.toBytes, where the output starts from a 128-byte buffer and ends up corrupt if sent. Since there's no raw data to round-trip, I'd like to base that path on a spec-derived stock template instead, and I'm going to check whether the firmware seeder's template is available to ground it.
+
+All four requested fixes are already in preset.dart, and the one remaining gap is that a preset with no device-read bytes falls back to an all-zero buffer. I'm looking for a real template to base that fallback on.
+
+[L8 ASSISTANT]
+The firmware seeder script contains a complete preset built from the stock V3.0.4 template. I'll read the whole builder so the fallback can mirror it byte for byte.
+
+I'm going to read the whole seeder function so I can base a template on it.
+
+[L9 ASSISTANT]
+I'll replace the zeroed fallback with a 128-byte stock template that mirrors the seeder exactly. `Preset.empty()` will seed from the same template.
+
+I'm putting together a 128-byte template with gain and output at 48, cab enabled, reverb bypassed, and level at 50 for 0 dB. Preset.empty sets masterVolume to 70, which isn't part of this brief, though the template's 50 default differs from it, so I'm weighing whether to keep 70.
+
+Still writing the preset template code...
+
+Still working on the template bytes, setting the cab slot at index 9 to enabled, with 0x01 as the minimum valid value for a generic preset.
+
+Still filling in the template bytes, a run of fixed values by index for the remaining sections.
+
+Still filling in the byte table, laying out the fixed values for indices 88 through 127. The last stretch covers the name area and the trailing marker bytes, with a sanity check on the total length planned.
+
+[L9 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/preset.dart]
+OLD:   /// Create a default empty preset.
+  ///
+  /// Seeds a 128-byte template so that the first [toBytes] call is
+  /// immediately round-trip-safe:
+  ///   - p[33..34] = [50, 50] (AMP P7/P8 stock value; plain params in r9,
+  ///     NOT the NAM marker which is at p[125..127])
+  ///   - p[84]     
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/preset.dart]
+OLD:   /// p[125]: 'N' marker (r9+). p[126]: version 1 or 2. p[127]: USB record level if v2.
+  static const int _namMarkerOffset = 125;
+
+NEW:   /// p[125]: 'N' marker (r9+). p[126]: version 1 or 2. p[127]: USB record level if v2.
+  static const int _namMarkerOffset = 125;
+
+  /// 128-byte base for pr
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/preset.dart]
+OLD:   /// Only the fields explicitly owned by the app are patched.
+  /// For newly created presets (no [rawBytes]), falls back to [SignalChain.toBytes].
+  Uint8List toBytes() {
+    // Start from the last device-read bytes, or from a fresh chain buffer.
+    final data = (rawBytes != null && rawBytes
+
+[L11 ASSISTANT]
+Next, `fromJson` has the same zero-buffer problem for missing or corrupt Hive entries, so I'll point those at the template too.
+
+I'm checking how a corrupted or missing entry gets handled: it currently turns into 128 zero bytes, which then serialize back as invalid output, so the stock template should be used there instead. I'm also weighing how to pad the 125-byte migration tail, since filling in 78,1 could leave the tone bytes read from the old data as garbage.
+
+I'm deciding to leave bytes 125 and 126 at zero and set byte 127 to 7, so the tone defaults on read, and then toBytes writes 78 and 1 back out anyway.
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/preset.dart]
+OLD:       } catch (_) {
+        bytes = Uint8List(128);
+      }
+    } else {
+      bytes = Uint8List(128);
+    }
+
+    // Migrate old 125-byte Hive entries to the 128-byte r9+ format.
+    // Bytes 125–127 were not stored in the old format; zero-fill them.
+    if (bytes.length == 125) {
+      final p
+
+[L12 ASSISTANT]
+Now I'll check that the template is exactly 128 bytes, matches the seeder's output, and passes the firmware's `valid_effects` save/recall check.
+
+I'm checking whether the chain import is still needed, since SignalChain is used in the fields and in fromBytes. Then I'll count the template length with Python, and scan the file for forbidden codes before running the lints.
+
+[L13 ASSISTANT]
+Template is 128 bytes and passes `valid_effects`; the grep found none of the forbidden codes (that's the exit code 1). Last check: a byte-for-byte comparison against the seeder's own output.
+
+[L14 ASSISTANT FINAL_SUMMARY]
+The preset size is now 128 bytes. The four offset fixes you listed were already in `preset.dart` from an earlier edit (Nov 22), so I checked each against the reference spec. I also fixed one remaining path where `toBytes()` still started from an all-zero buffer, plus two places in `fromJson` that reset to zeros.
+
+- **Size and offsets:** 125 → 128 bytes, master level byte 100 → 84 (CC 73), NAM marker bytes 33–34 → 125–127. All match `SPACE-PLATFORM-REFERENCE.md`.
+- **Round-trip:** presets read from the amp copy all 128 bytes and only change the bytes the app manages. Presets created in the app used to start from a zeroed buffer; now they start from a 128-byte stock template ending in [78, 1, 7]. It is byte-for-byte identical to the firmware seeder's output and passes the firmware's save/recall check.
+- **Not done:** no compile or test run, because there's no Flutter SDK on this machine. The checks were Python scripts plus the linter, which reported no errors.
+
+No firmware files were touched, and none of the forbidden CC or SysEx codes appear in the file.
+
+[L15 ASSISTANT]
+The preset size is now 128 bytes. All four fixes you listed were already in `preset.dart` from an earlier edit (Nov 22), and each matches `SPACE-PLATFORM-REFERENCE.md`. I also found and fixed one place where the code still started from an all-zero buffer. There's no Flutter SDK on this machine, so nothing was compiled or run. I checked the result with Python scripts and the linter, which reported no errors.
+
+| Field | Old (per the docs' audit) | New |
+|---|---|---|
+| Preset size `_presetLength` | 125 | **128** |
+| Master level `_masterVolumeOffset` | 100 (first character of the name) | **84** (CC 73) |
+| NAM marker `_namMarkerOffset` | 33–34 | **125–127** = [78, 1, 7] |
+| `toBytes()` base buffer | always started from zeros | starts from the bytes read from the amp |
+
+**What I changed:**
+- **New presets no longer start from zeros.** When a preset has no bytes read from the amp, `toBytes()` used to fall back to `chain.toBytes()`. That function starts from an all-zero buffer and fills in placeholder values, so the result would fail the firmware's save/recall check. It now starts from a 128-byte stock template ending in [78, 1, 7].
+  - The template matches what the firmware seeder script `seed_v5_bank_r21.py` builds, byte for byte, and passes the firmware's `valid_effects` check.
+  - `Preset.empty()` now uses the same template.
+- **`fromJson` no longer resets to zeros.** Missing or corrupt Hive entries now use the template. Old 125-byte entries are padded to 128 with `p[127] = 7`, the factory value. Bytes 125–126 stay 0 so the old NAM control values aren't trusted, and `toBytes()` then writes the marker.
+
+None of the forbidden CC or SysEx codes appear in the file, and no firmware files were touched (the seeder was only read).
+
+**Worth knowing (I didn't change these):**
+- `SignalChain.toBytes()` in `chain.dart` still builds the placeholder layout. `Preset` no longer calls it, but anything else that does will get invalid bytes.
+- `toBytes()` always writes the NAM controls (bytes 27–32) and the marker. So if a preset read from the amp has no marker, saving it writes the default NAM controls (48/12/12/12/100/48) over whatever was in those bytes.
+- `Preset.empty()` keeps its existing master level of 70, which is about +4.8 dB, not the template's 50 (0 dB).
+
+I'm wrapping up the final response now. Two things to flag: chain.toBytes still produces garbage, though Preset.toBytes no longer calls it. And toBytes always writes the NAM tone and marker, so a device preset without a marker gets defaults in p[27..32], which are explicitly modelled fields but worth noting. I'm also keeping the existing behaviour where Preset.empty sets masterVolume to 70 (+4.8 dB) while the template uses 50.
+

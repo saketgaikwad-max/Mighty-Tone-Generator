@@ -1,0 +1,164 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: 7e3b7042-ed2e-4e39-b0d2-ed9bacecd156.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/7e3b7042-ed2e-4e39-b0d2-ed9bacecd156.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 8:36 PM (UTC+5:30)</timestamp>
+<user_query>
+You are doing a targeted status check for the Space Tones / Mighty-Tone project. Be TOKEN EFFICIENT — read only what's listed, return only what's asked.
+
+## Context you already have (do NOT re-read these docs)
+
+Hard blockers for V1 app (from project SKILL):
+- B0: Flutter SDK not installed; no platform folders; never compiled
+- B1: preset.dart byte layout wrong (125-byte size; master at p[100] not p[84]; marker at p[33..34] not p[125..127]; toBytes() zeroes buffer)
+- B2: nam_protocol.dart N-family framing wrong (missing 04 02, no pack7, no nonce, no CRC; NO looper doesn't exist; mix neutral defaults to 50 not 100)
+- B3: BLE layer not wired (no RX parser, no SysEx reassembly, no NR paging, no write queue)
+- B4: Stock effect catalog deleted
+- B5: No preset-switch UI
+- B6: Wrong save path (0x75 30 EEPROM-only, not NS op2)
+
+V1 scope: BLE connect; show/switch 7 NAM presets; volume/EQ/effects on/off + params; save/load; SPCNAM01 detection via NP 00. Excludes: NAM upload, TONE3000, meters, PEQ, QR, tuner, drums.
+
+V2 scope: NAM library + TONE3000 download + BLE upload (NL/MPL1 + NA 01); more preset slots; CPU + output clipping meters (NP pages 8, 112-115); version identity hook.
+
+Firmware: r22 built+verified, NOT yet flashed to hardware. r21 also not flashed. User has never flashed anything.
+
+## What to read
+1. `mighty-tone/docs/EXECUTION-PLAN.md` — the V1 task list (T1–T12)
+2. `mighty-tone/app/STATUS.md` — current app implementation status
+3. `mighty-tone/app/CLAUDE.md` — quickly scan for any state changes since blockers were documented
+
+## What to return (be concise)
+
+**Section 1 — V1 task-by-task status**
+For each task T1–T12 in EXECUTION-PLAN.md:
+- Task ID, name, one-line status: DONE / PARTIAL (what's missing) / NOT STARTED
+- Map each unresolved task to which blocker(s) B0–B6 it corresponds to
+
+**Section 2 — Can V2 start in parallel with V1 fixes?**
+Which V2 work items are independent of the V1 BLE/protocol blockers (B1-B6) and can be built now without needing a working BLE connection? List them.
+Which V2 items are hard-blocked on V1 BLE working first?
+
+**Section 3 — User-side dependencies**
+What does the USER need to provide, validate, or do before V1 or V2 work can proceed? (e.g. flash hardware, provide credentials, run a test, approve something). Be specific.
+
+**Section 4 — North Star alignment**
+One paragraph: given the user wants to push toward the final vision without necessarily doing full hardware testing before building, is there any reason in the docs to slow down or is it safe to build V1 fixes + V2 in parallel?
+
+Return only these 4 sections. No preamble.
+</user_query>
+
+[L2 ASSISTANT]
+Let me read the required files to do this status check efficiently.
+
+[L3 ASSISTANT]
+Now I have all the information I need. Let me compile the status check response based on what I've read.
+
+**Section 1 - V1 task-by-task status (T1-T12)**
+
+From EXECUTION-PLAN.md Section 3.2 and STATUS.md, I can map each task:
+
+T1: Install SDK; flutter create; BLE permissions; flutter analyze clean; fix loadedEffect
+- NOT STARTED → B0
+
+T2: Raw 128-byte PresetBytes model with golden tests
+- NOT STARTED → B1
+
+T3: Generate stock catalog from mighty-space.json
+- NOT STARTED → B4
+
+Continuing through the remaining tasks: T4 (BLE-MIDI codec) is not started, T5 (V5 N codec) is not started, T6 (Transport) is partial since ReactiveBleAdapter exists but is never instantiated, T7 (device session/detection) is not started, T8 (AmpNotifier wiring) is not started though local undo/redo logic exists, T9 (UI adaptation) is partial but built on the wrong architecture, T10 (Patches) is not started since the Hive box is never opened and patches remain empty, and I'm now checking T11 (Settings).
+
+I'm noting T11 settings are partial with hardcoded UI row values, and T12 hardware integration can't start until T1-T11 are done. Then I shift to Section 2, looking at V2 work that can run in parallel — NAM library/TONE3000 download has a real client but needs OAuth UI/keychain, BLE upload is blocked on BLE working, more preset slots are blocked on V1 protocol, and CPU/clipping meters are mostly independent but still need some dependency.
+
+I'm separating V2 items that can start now without BLE — porting the .nam converter, building TONE3000 OAuth UI with secure storage, firmware hooks for version identity, PEQ, and clipping meters, plus NAM library UI on mock data — from items still blocked on V1 BLE working, like NAM upload framing and additional preset slots.
+
+For user-side setup, the remaining steps are installing the Flutter SDK, flashing r9 firmware to hardware, running the hardware validation ladder for session 2, and getting a real TONE3000 client ID.
+
+Checking against the North Star plan, the foundation tasks can run in parallel after T1 with an 18-22 hour wall-clock versus 25-32 sequential, and it explicitly recommends pulling PEQ and the NP-8 CPU meter forward rather than slowing down — the main risk is BLE frame sizes probed in session 2, not blocking session 1. Building V1 fixes alongside V2 pieces is safe as long as V2 work doesn't depend on working BLE, like the A2-Lite converter.
+
+There's a discrepancy I need to resolve: the user context states r22 is built+verified and not yet flashed, with r21 also unflashed, but STATUS.md references r9 as the current built-and-verified-but-not-flashed state. I'll go with the user's stated context (r22/r21) since that reflects their latest understanding, while noting the docs still reference r9.
+
+[L4 ASSISTANT]
+---
+
+## Section 1 — V1 Task-by-Task Status
+
+| ID | Name | Status | Blocker(s) |
+|----|------|--------|------------|
+| T1 | Flutter SDK + `flutter create` + compile clean | **NOT STARTED** | B0 |
+| T2 | Raw 128-byte `PresetBytes` model + golden tests | **NOT STARTED** | B1 |
+| T3 | Stock catalog from `mighty-space.json` | **NOT STARTED** | B4 |
+| T4 | BLE-MIDI codec (TX packetize, RX parse, SysEx reassembly) | **NOT STARTED** | B3 |
+| T5 | V5 N codec (pack7, nonce, CRC, NP/NS/NG/NF/NA/NB) | **NOT STARTED** | B2 |
+| T6 | Transport (write queue, pacing, coalescing, correlator, MTU) | **PARTIAL** — `ReactiveBleAdapter` exists, scan/connect logic real, but never instantiated, no queue, no RX | B3 |
+| T7 | Device session + SPCNAM01 detection via NP 00 | **NOT STARTED** — `ConnectionNotifier` is a stub | B2, B3 |
+| T8 | `AmpNotifier` wired to device (CC, NG, NS op2, 0D) | **PARTIAL** — local undo/redo and auto-bypass logic is real; zero device I/O, sits on broken byte model | B1, B2, B3, B6 |
+| T9 | UI adaptation (node chain, graphic EQ, NAM knobs, bank strip) | **PARTIAL** — UI scaffolded, 11 widgets real, but wrong architecture (all-NAM, no stock picker, PEQ instead of graphic EQ, bank strip not tappable) | B4, B5 |
+| T10 | Patches: NS op1 load, save via NS op2, Hive byte store | **NOT STARTED** — Hive box never opened, patches always empty, `sendToAmp()` fakes success | B1, B2, B6 |
+| T11 | Settings banner from NP pages; hide Drums tab on V5 | **PARTIAL** — UI rows exist, all data hardcoded (`'SPCNAM01 v1.0'`, `'NAMLNK29'`), scan sheet never lists devices | B2, B3 |
+| T12 | Hardware integration + debug | **NOT STARTED** — requires T1–T11 and unflashed hardware | all |
+
+---
+
+## Section 2 — V2 Parallelism with V1 Fixes
+
+**Can start NOW (no working BLE required):**
+
+- **A2-Lite `.nam` → MAP2 converter** — pure Dart port of `nam_link/model.dart`; zero BLE dependency
+- **TONE3000 OAuth UI + `flutter_web_auth_2` + `flutter_secure_storage`** — web PKCE flow; runs in a WebView; no amp connection
+- **TONE3000 strict A2-Lite filter** (`architecture_version == 2` check is already there but incomplete; fix `isCompatible`, real client ID, persist downloaded bytes)
+- **NAM Library UI polish** — mock-data layer sufficient; nothing device-touches
+- **Version identity firmware hook** (NP page 1 feature bitmask, `0x1502c` identity hook) — pure firmware work, independent of app BLE
+- **Output clipping meter firmware instrumentation** (NP 112–115 counters in `mpp_output_protect`) — pure firmware work
+- **PEQ firmware + model** — independent low-risk firmware change (EXECUTION-PLAN recommends pulling this into V2)
+- **Rewrite `app/CLAUDE.md` and `app/STATUS.md`** to match reality (can happen during T1 without BLE)
+
+**Hard-blocked on V1 BLE working (T4–T7) first:**
+
+- NAM upload (NL framing + pack7, HELLO→DATA→COMMIT, NA 01 re-arm) — needs write queue and RX correlator
+- More preset slots (NS v2 negotiation, bank index, occupied mask) — needs NS protocol working
+- NP 8 CPU meter live polling — needs device session handshake
+- NP 112–115 output clipping meter UI polling — same
+- NA 01 re-arm after upload — needs BLE bidirectional flow
+
+---
+
+## Section 3 — User-Side Dependencies
+
+**Before V1 can compile (blocking T1):**
+- Install Flutter SDK: `brew install --cask flutter` or FVM; run `flutter doctor` until green for ≥1 physical device (iOS or Android). Also requires Xcode with command-line tools, or Android SDK.
+
+**Before T12 (hardware integration):**
+- **Flash firmware to the hardware unit.** The docs say r9; your context says r22. Either way, neither has been flashed. This is the only step that requires physical access to the amp. No app testing against real hardware can happen until this is done. EXECUTION-PLAN §5 says to also confirm that a stock DFU restore has been exercised once (ladder prerequisite before flashing).
+
+**Before V2 TONE3000 integration goes live:**
+- Register a real TONE3000 client ID to replace the placeholder `t3k_pub_space_tones_v1`. Without this the OAuth flow will be rejected in production.
+
+**Before V2 NAM upload is wired:**
+- Resolve U1/U2 (whether the BLE module forwards multi-packet SysEx > 20 bytes app→amp and amp→app). This is a hardware test that happens during session 2 (send escalating frames: NF read 14B → NG write 26B → NS read ~33B → NS op2 ~160B). If U2 fails, a small firmware inbound-chunking patch is needed — user needs to approve and flash that before upload can work.
+
+**Before macOS support (Phase 8):**
+- Decide on a macOS BLE plugin. `flutter_reactive_ble` is iOS/Android only. No action needed for V1.
+
+---
+
+## Section 4 — North Star Alignment
+
+Building V1 fixes and V2 in parallel is not only safe but explicitly recommended by the execution plan — EXECUTION-PLAN §4.3 lays out the dependency DAG and flags that T2/T3/T4 can run concurrently after T1, compressing wall-clock from ~30 hours to ~18-22 hours. The only constraint the docs impose is sequencing: the V5 protocol core (T2, T4–T7) must land before any BLE-dependent V2 work, but the BLE-free V2 items (A2-Lite converter, TONE3000 OAuth, firmware-only V2 additions like version identity, PEQ, and clipping meters) are explicitly called out as early wins. The plan specifically recommends pulling PEQ and the NP-8 CPU meter forward as "the cheapest visible wins in the whole roadmap." There is no doc-level reason to slow down; the only real gating event is the hardware flash + U1/U2 frame-size probe, which cannot be unblocked by agent work — that one is entirely on the user side.
+
+[L4 ASSISTANT FINAL_SUMMARY]
+Status check complete. T1 (SDK install) and T2–T5 are all Not Started; T6, T8, T9, T11 are Partial with correct components but wrong wiring. Zero tasks are fully DONE. For V2, the A2-Lite converter, TONE3000 OAuth, NAM Library UI, and all firmware-only items (version identity, PEQ, clipping meters) can be built right now in parallel with V1 fixes. BLE-dependent V2 (NAM upload, more slots, live meters) must wait for T4–T7. The two things only you can unblock: (1) install Flutter SDK locally, and (2) flash the firmware to hardware.
+
+[L5 ASSISTANT]
+The status check is complete — all four sections are in my previous response. No further action needed on my end until you're ready to act on something specific.
+
+Quick recap of the most actionable next steps:
+
+1. **You (now, ~30 min):** `brew install --cask flutter && flutter doctor` until green. This unblocks T1 and everything downstream.
+2. **Agent (can start immediately, no hardware):** A2-Lite converter port, TONE3000 OAuth wiring, V2 firmware items (version identity hook, clipping meter instrumentation) — all independent of BLE.
+3. **Agent + hardware (after flash):** T1 → T2/T3/T4 in parallel → T5/T6 → T7 session 2 hardware probe.
+
+Let me know which thread you want to pull on first.
+
+The user hasn't sent a new message - the system is just prompting me to continue. My previous response was a complete status check report as requested. There's nothing more to do here - the task was completed and the final summary was provided. I should simply let the user know the status check is done and wait for their next instruction.

@@ -1,0 +1,552 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: bc221adc-96c7-4d57-afac-c427dbff148b.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/bc221adc-96c7-4d57-afac-c427dbff148b.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 11:42 AM (UTC+5:30)</timestamp>
+<user_query>
+Update the project handoff documentation with everything that happened in Session 6 (today, 2026-11-23). This is a documentation task only — no code changes.
+
+## Files to update
+
+1. `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — add a new Session 6 section
+2. `mighty-tone/docs/STATUS.md` — update current status
+3. Check if `mighty-tone/docs/NORTH-STAR-VISION.md` needs any updates based on today's decisions
+
+Read each file before editing it.
+
+---
+
+## What happened in Session 6 (2026-11-23) — full summary to log
+
+### Context at session start
+- Firmware: SPCNAM01 V5 r21 (running on amp)
+- App: code-complete Sprint 2, never tested on a real device
+- Previous session ended with North Star / DaisySP feasibility discussion
+
+### Analysis agents run (all results confirmed and documented)
+
+**1. North Star feasibility (agent 446c9db3)**
+Finding: Chain is data-driven in ordering but structurally fixed at 11 slots. Plan struct has `nodes[11]`, WAH (node 0) and SR (node 10) are immovable, 9 middle slots are reorderable. SysEx `0x0D` only reorders — cannot add, remove, type-swap, or duplicate nodes.
+
+Three paths:
+- Path C (extend FX A/B to 4-6 extra slots, 1-2 wks, NUX app unaffected)
+- Path A (make 9 slots type-generic so any DSP runs anywhere, 3-5 wks, NUX app degraded)
+- Path B (replace engine entirely, true 0-N dynamic pool, 2-3 months, requires SDRAM)
+
+CPU: ~90-100 µs budget after NAM. Hard silent panic at 150 µs (no fade). Practical limit: 4-6 effects active beyond NAM.
+
+**2. Flexible slot assignment (agent ec27177d)**
+Finding: Dispatch table at `0x20000520` (12-byte entries, one per node ID) is a writable RAM callback table — already overridable. V5 already overrides one entry at runtime (node 4 → cut EQ). Two Chorus already works TODAY via FX A + FX B (independent 16KB Engine structs). Third instance needs SDRAM. Phone-side catalog + SysEx slot assignment is feasible and clean.
+
+**3. SRAM audit + SDRAM probe (agent 721ab597)**
+Finding:
+- Both FX A/B Engines (16,524 B each = 33,048 B total) are namespace-static in `fx_runtime.cpp`, in `.bss`/OCRAM at `0x202e4020+`
+- STATE region has 352 bytes free (NOT 644 — that was an older build)
+- After `reply_transport.cpp` cache trim (328→128): 403 bytes free
+- Tremolo (~16B), Phaser (~60B), AutoWah (~52B) fit without SDRAM
+- Chorus/Flanger/Vibrato need ~4KB rings → need SDRAM
+- PitchShifter already runs in OCRAM (doesn't need SDRAM)
+- `sdram_probe.cpp` written at `mighty-tone/firmware/v5/src/target/link/sdram_probe.cpp`
+- SDRAM probe reports via SysEx `F0 43 58 70 FF 01/00/02/03 F7` (page 119)
+- **KNOWN from REA: `fsl_semc.c` is in Space firmware but NOT Plug Pro → strong evidence SDRAM is on the board**
+
+### Code implemented this session
+
+**Firmware (Plan A) — source changes in `mighty-tone/firmware/v5/src/target/link/`**
+- `reply_transport.cpp`: cache[328]→[128], frees 200B in STATE
+- `active_chain.hpp`: added `SlotAlgo` enum, `LightState` struct (16B per slot), `extern` declarations guarded by `#ifdef MPP_ACTIVE_CHAIN_PROTOTYPE`
+- `active_chain.cpp`: added `g_slot_algo[9]` (9B) + `g_light_state[9]` (144B); `light_sin()` polynomial LFO; `process_tremolo/phaser/autowah` DSP functions; dispatch hook inside `mpp_active_dispatch` (fires INSTEAD OF stock callback when `g_slot_algo[slot_idx] != kStock`)
+- `stock_chain_firmware.cpp`: added `NS op NC` handler (assign algo to slot: `F0 43 58 70 04 02 4E 43 <pack7([slot, algo])> F7`) and `NS op NW` handler (set params: `F0 43 58 70 04 02 4E 57 <pack7([slot, p0, p1])> F7`)
+- `sdram_probe.cpp`: display code removed (amp has NO display), SEMC guard check, 64-byte write/readback, SysEx report
+
+**STATUS: Source written, NOT yet compiled into r22 binary. ARM GCC toolchain not installed on this machine. Needs build step.**
+
+**New SysEx commands (Plan A):**
+- `NS op NC`: `F0 43 58 70 04 02 4E 43 <pack7([slot_index, algo_id])> F7`
+  - slot_index: 0-8 (the 9 reorderable slots, maps to node IDs 1-9)
+  - algo_id: 0=kStock, 1=Tremolo, 2=Phaser, 3=AutoWah
+  - ACK: `F0 43 58 70 FF 4E 43 <slot> <algo> F7`
+- `NS op NW`: `F0 43 58 70 04 02 4E 57 <pack7([slot, p0_raw, p1_raw])> F7`
+  - p0_raw/p1_raw: 0-127 (Tremolo: p0=rate 0-20Hz, p1=depth; Phaser: p0=rate 0-5Hz; AutoWah: p0=sensitivity)
+  - CC 90/91/92 NOT used (all taken: aux mute/phase/EQ)
+
+**App changes — DSP Library feature**
+- `lib/core/models/dsp_effect.dart` (NEW): `DspParam`, `DspEffect`, `kDspCatalog` (Stock + Tremolo + Phaser + AutoWah)
+- `lib/features/amp/dsp_library_sheet.dart` (NEW): BossTheme bottom sheet, category grouping, BossFader param sliders, Assign + Restore Stock
+- `lib/core/protocol/nam_protocol.dart`: added `buildNsNc()` and `buildNsNw()`
+- `lib/core/state/amp_state.dart`: added `slotAlgoIds: List<int>` (length 9, all 0); `assignSlotAlgo()` sends NC SysEx; `setSlotParam()` sends NW SysEx
+- `lib/widgets/chain_block_card.dart`: teal DSP badge when algo assigned, algo name shown
+- `lib/features/amp/chain_strip.dart`: long-press on slots 0-8 opens DspLibrarySheet
+- `lib/features/amp/amp_screen.dart`: kicker text updated
+
+**UI interaction:** Long-press any chain block → DSP Library sheet opens → pick Tremolo/Phaser/AutoWah → adjust params with faders → Assign → sends firmware command
+
+### Process improvements made this session
+
+**New workspace rules created:**
+- `.cursor/rules/agent-model-selection.mdc`: Opus 5.5 for firmware/critical work, Sonnet for UI/docs. Mandatory docs for every firmware agent.
+- `.cursor/rules/firmware-re-truth.mdc`: All firmware claims must come from REA docs, never from guesses. REA MCP to be used for anything not in docs.
+
+**Key process gap identified and fixed:** Recent agents were not being given the REA docs to read first. This caused uncertain answers about things the REA had already established. Fixed by adding mandatory doc list to the model selection rule.
+
+### Pending work at session end
+
+- **RUNNING**: Deep firmware brain-surgery analysis (agent 0cb1e981, Opus 5.5) — comprehensive audit of Plan A correctness, stock effect memory truth, full modification scope, FX A/B mechanism applied to main slots. Results pending.
+- **BLOCKED**: r22 firmware binary — ARM GCC toolchain not installed, build system is custom Python pipeline. Needs build environment setup.
+- **BLOCKED**: Space Tones app on phone — never installed or tested on real device. iOS needs Xcode setup.
+- **TODO**: SDRAM hardware validation — flash sdram_probe firmware, read SysEx result via app. Can't do without r22 build.
+- **TODO**: FX A/B UI — 7 DaisySP effects already compiled in V5, app UI not yet built for them.
+
+### Key decisions made this session
+
+1. Plan A (any DSP in any of 9 slots) chosen as next firmware milestone over waiting for full dynamic chain
+2. Tremolo/Phaser/AutoWah confirmed as Plan A effects (no SDRAM needed)
+3. SDRAM validation is prerequisite for Chorus/Flanger/Vibrato in any slot
+4. Phone-side DSP library = UI catalog of compiled effects (NOT downloadable effect files)
+5. Opus 5.5 for all firmware/critical work going forward
+6. No guessing rule: all firmware answers must cite REA docs or actual REA output
+
+---
+
+## Format for FIRMWARE-HANDOFF-V3.md update
+
+Add a new `## What Was Accomplished — Session 6 (2026-11-23)` section at the top (after the header/status block), before Session 5. Update the top-level status block:
+- Firmware: SPCNAM01 V5 r21 (flashed, running)
+- Plan A source: written, needs r22 compile
+- App: code-complete, never tested on device
+- Current phase: Plan A build + app install
+
+Also update the `## What Remains` section to reflect current pending work.
+
+Keep the update concise — this is a handoff doc, not a novel. Use the same table format as the rest of the file.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all the files that need to be updated to understand their current format and content.
+
+[L3 ASSISTANT]
+Now I have a good understanding of the files. Let me analyze what needs to be done:
+
+1. **FIRMWARE-HANDOFF-V3.md**: 
+   - Add a new `## What Was Accomplished — Session 6 (2026-11-23)` section at the top (after the header/status block), before Session 5 (which is now documented as two entries in the file)
+   - Wait, looking at the file more carefully, the current ordering is:
+     - Header block (top)
+     - Session 4 section
+     - Session 3 section
+     - Sessions 1-2 section
+
+[L4 ASSISTANT]
+Now I have a clear picture of the app/STATUS.md. It's already fairly up-to-date as of 2026-11-20. 
+
+For `mighty-tone/docs/STATUS.md`, the user wants this updated with the current status (Session 6, 2026-11-23). The existing content is about the web PWA project (Mighty Tone Generator) with S1 Data + codec complete.
+
+Let me now plan my actual edits:
+
+1. **FIRMWARE-HANDOFF-V3.md**: 
+   - Update title line
+   - Update CURRENT STATE block
+   - Insert new Session 6 section (at the top, after the status block, before Session 4)
+   - Update What Remains section
+
+2. **mighty-tone/docs/STATUS.md**: 
+   - Add a new Space Tones status section reflecting the current session
+
+For the handoff doc, I'll update the header date to Session 6 (2026-11-23), swap in the new CURRENT STATE block, and insert the Session 6 writeup ahead of the Session 4 entry.
+
+'ll break this into three separate edits: updating the title and status block, inserting a new Session 6 section describing the Plan A DSP overlays work right after the status block (replacing the transition into the old Session 4 writeup), and updating the "What Remains" section accordingly.
+
+I'm updating the status block to reflect Session 6: firmware r21 is flashed, Plan A DSP source (Tremolo/Phaser/AutoWah) is written but awaiting an r22 build since the ARM GCC toolchain isn't set up here, and the app is code-complete but never installed on a real device. Now I'm drafting the Session 6 accomplishments section, starting with the analysis agent findings on North Star feasibility — the effects chain has 11 fixed slots with WAH and SR locked in place, leaving 9 reorderable middle slots.
+
+I'm also noting the flexible slot assignment findings: the dispatch table at a fixed RAM address is writable and already overridden at runtime, two-chorus instances work today, but a third would need SDRAM. Then I move into the SRAM audit, where I'm checking free STATE region bytes after a cache trim in the transport reply code.
+
+After cutting that cache size from 328 to 128 bytes, I get 403 bytes free, which fits Tremolo/Phaser/AutoWah but not Chorus/Flanger/Vibrato without SDRAM — and the presence of an SDRAM controller file in Space firmware but not in Plug Pro firmware strongly suggests SDRAM hardware exists on the board. I'm then listing the session's code changes: Plan A firmware edits in `reply_transport.cpp` (shrinking the cache to free 200 bytes) and `active_chain.hpp` (adding a `SlotAlgo` enum and `LightState` struct guarded by a feature flag).
+
+Still writing firmware changes...
+
+Phaser rate range and AutoWah sensitivity round out the params. Now I'm sketching the app-side changes needed: a new DSP effect model with param definitions and catalog, a bottom sheet UI for the DSP library with category grouping and fader sliders, protocol builder functions for the new sysex messages, and amp state updates to track the assigned effect.
+
+Still writing state fields...
+
+I'm also noting UI touches—a teal badge on chain blocks when an effect is assigned, long-press interaction on chain slots to open the library sheet, and an updated kicker text—plus a new workspace rule file for agent model selection.
+
+This session's key decisions: Plan A (any DSP in the 9 middle slots) is the next firmware milestone, with Tremolo, Phaser, and AutoWah confirmed as V1 effects needing no SDRAM, while Chorus, Flanger, and Vibrato wait on SDRAM validation. I'm also noting the phone-side DSP library is just a UI catalog of compiled effects, not downloadable files.
+
+I'm summarizing where things stand: r21 firmware is flashed and running, but r22 is blocked since the ARM GCC toolchain isn't on this machine, and the SDRAM probe source is written but untestable until r22 builds. The app has never been installed since Xcode setup is pending, and a deep firmware audit agent is currently running a correctness check on Plan A with results still pending.
+
+Now I'm updating the roadmap — next up is app UI mockups where Saket defines the information architecture and Figma style reference, then I build interactive HTML/CSS/JS mockups with parallel agents and iterate before porting to Flutter. After that comes the actual Flutter implementation (forking Mightier Amp or building fresh), wiring up BLE protocol, TONE3000 browsing, NAM transfer, and looper/tuner UIs, followed finally by flashing SPCNAM01 onto the Mighty Space hardware for testing with the new app.
+
+I'm also noting future upgrades beyond the end-to-end validation: expanding NAM capture slots, adding pedal captures in a second DSP slot, eventually replacing stock amps entirely, and enabling runtime capture upload over BLE or USB. The immediate work breaks into two parallel tracks: building the r22 firmware (installing the ARM toolchain, running the custom Python build pipeline, waiting on the audit agent before finalizing Plan A changes, then flashing and running the hardware test ladder) and getting the app running on a physical phone (installing Flutter/Xcode, running flutter doctor, creating the platform targets, fixing the known compile error, and testing BLE connect and V5 detection on an iPhone).
+
+Next up is SDRAM validation, where I'll flash the sdram_probe firmware image and read back a SysEx response through the app to determine whether SDRAM is present -- this decides whether Chorus/Flanger/Vibrato become viable for Plan A V2, or whether it stays limited to Tremolo/Phaser/AutoWah. After that comes the FX A/B UI work, since the seven DaisySP effects per slot are already compiled in V5 but the app doesn't yet expose DSP selection and parameter controls for them, though this is lower priority than the main Plan A slots. Finally there's the broader V1 app task list from the execution plan covering BLE connection, preset switching, and volume/EQ/effects controls.
+
+I'm then sketching out future work: more NAM preset slots for V2, the Chorus/Flanger/Vibrato additions pending SDRAM results, a NAM pedal slot via either a trampoline or SDRAM approach, a parametric EQ type, and eventually an AI tone generator that ports the rule engine to Dart using Gemini.
+
+I'm also drafting an update to STATUS.md, adding a new section summarizing where the Space Tones firmware and app stand -- noting the V5 r21 firmware is running on hardware, the Plan A source is written but not yet compiled into r22, and the app is code-complete for Sprint 2 but has never been installed on a real device.
+
+I'm listing the current blockers: the ARM GCC toolchain isn't installed, Xcode isn't configured, and the Flutter SDK is missing, plus noting that a deep firmware audit is currently running to verify Plan A's correctness. I'm pointing to the firmware handoff doc and execution plan for more detail, and deciding to preserve the existing Mighty Tone Generator status section underneath rather than overwrite it, since it's for a separate subproject.
+
+Now I'm planning the exact string-replace edits needed for FIRMWARE-HANDOFF-V3.md, making sure to match the title line and current-state block precisely without the line-number prefixes the Read tool adds.
+
+Updating title/date to Session 6, swapping the "current state" summary to reflect Plan A DSP progress, and drafting a new Session 6 section to insert ahead of the old Session 4 header.
+
+Now I'm rewriting the "What Remains" section, replacing the app UI mockup roadmap with updated next steps that reflect the firmware build and hardware testing phase that now comes first.
+
+I'm finalizing the Hardware Test checklist (flashing SPCNAM01 firmware onto Mighty Space, testing with the new app, and full end-to-end validation across app, BLE, firmware, and NAM captures) and listing Future Upgrades like expanded capture slots, pedal captures, and runtime upload speeds before locating the separator ahead of the Session 4 section to insert the new Session 6 content.
+
+Rather than chaining edits that depend on each other's output, it's safer to do one single replacement spanning from the title through the separator before Session 4, so I know exactly what the original text looks like going in.
+
+I need to update the handoff doc to reflect Session 6's actual state — Plan A DSP firmware flashed as r21, with Plan A source written but not yet compiled into r22, and the app still uninstalled on any real device. I'm constructing the full replacement text for the header and status block to reflect this.
+
+I need to finish detailing the What Remains replacement, covering hardware test validation and future upgrades like more capture slots, pedal captures, and runtime upload speeds, then move into reviewing the Key Technical Facts section to figure out exactly what needs editing there.
+
+I also notice there's already a "Session 6" entry in the file, which I should flag to the user since they may not realize it conflicts with their new session notes. I'll plan to insert the new session content separately from the What Remains edit since they're in different parts of the document, then sketch out a Space Tones status section to add at the top of STATUS.md.
+
+Writing status table...
+
+I should also check whether NORTH-STAR-VISION.md needs updates based on these changes.
+
+Checking it against today's decisions: Plan A's milestone choice, the Tremolo/Phaser/AutoWah effect selection, SDRAM validation as prerequisite, the phone-side DSP catalog, and process choices like using Opus 5.5 and the no-guessing rule — all of these are implementation or process decisions that fit within the vision rather than changing it. The doc already covers DaisySP overlays, the modular plugin system, CPU metering, and the NAM pedal slot, so nothing there needs revision.
+
+I do spot one small inconsistency — the memory figure of 644 bytes free versus the current 352 bytes — but since both still lead to the same conclusion that a second NAM instance won't fit, I don't think it needs updating. I'll flag for the user that NORTH-STAR-VISION.md is fine as-is, then move on to drafting the Session 6 summary table of analysis agents and their findings.
+
+Generating markdown table...
+
+Now I'm checking SRAM usage: the STATE region actually has 352 bytes free, not 644 as an earlier build suggested, and I need to probe SDRAM availability for a potential third chorus instance.
+
+Writing more firmware changes...
+
+Then `stock_chain_firmware.cpp` handles the NS op NC and NW opcodes to assign algorithms to slots and set parameters, while `sdram_probe.cpp` guards against SEMC issues with a 64-byte write/read verification check.
+
+I'm now sketching the new SysEx command frames for Plan A: NS op NC assigns an algorithm (Stock, Tremolo, Phaser, AutoWah) to a slot with an ACK response, and NS op NW sets per-algorithm parameters like tremolo rate and depth.
+
+Then I'm mapping out the app-side changes needed for the DSP Library feature — adding a new effects model file with the catalog, a new bottom sheet UI for assigning and restoring effects, and new protocol builder functions for the NC and NW commands.
+
+I'm continuing the file-change table: amp_state.dart needs a slot algorithm list and assign/set functions that send SysEx, chain_block_card.dart needs a teal badge when an algo is assigned, and chain_strip.dart needs long-press support on slots to open the DSP Library sheet. I'm also sketching out the long-press-to-assign UI flow, then moving on to defining new workspace rule files and their policies.
+
+I'm settling on key decisions: Plan A (any DSP effect in any of the nine middle slots) is the next firmware milestone, Tremolo/Phaser/AutoWah are the V1 effects since they don't need SDRAM, Chorus/Flanger/Vibrato are gated behind SDRAM validation, the phone-side DSP library is just a UI catalog rather than downloadable files, Opus 5.5 is now the model for all critical firmware work, and no firmware claims can be made without citing actual REA docs or output. Finally I'm noting the session end status, starting with confirmation that r21 firmware is flashed and running on hardware.
+
+Noting that the r22 binary and SDRAM probe testing remain blocked on the ARM GCC toolchain and build pipeline, the app still isn't installed on the device due to Xcode setup, and a deep firmware audit for Plan A correctness is currently running with results still pending. I'm also catching that there's a naming collision — both this session and an earlier one are labeled "Session 6" with different dates, which I should flag.
+
+For STATUS.md, I'm drafting a status table summarizing where Space Tones stands: firmware r21 flashed and running, Plan A source written but not yet compiled, the app code-complete but never installed, and the current phase blocked on toolchain and SDK setup, with links to the handoff docs for full context.
+
+Now I need to work out the precise StrReplace edits for FIRMWARE-HANDOFF-V3.md — one covering the title, status block, and Session 4 header, another for the What Remains section — plus decide whether STATUS.md needs a targeted replace or a full rewrite given how short the existing file is.
+
+For STATUS.md, I'll replace just the title and "Updated:" line, inserting a new Space Tones summary table above the existing Mighty Tone Generator section and renaming that section's header to carry its own date. With the edits mapped out, I'll execute them in sequence since they're largely independent changes.
+
+[L5 ASSISTANT]
+Now I have all the context I need. Let me make the edits. I'll update FIRMWARE-HANDOFF-V3.md in two targeted StrReplace calls (title+status+new session, then What Remains), then STATUS.md.
+
+Now I'll make the actual edits. Let me start with the FIRMWARE-HANDOFF-V3.md file.
+
+First, I'll do the big StrReplace that updates the title, status block, and inserts the Session 6 section.
+
+The old string must match EXACTLY what's in the file. Looking at the file read output (line numbers stripped):
+
+```
+# Firmware Mod Handoff V3 — Updated 2026-11-09 (Session 4)
+
+## CURRENT STATE: APP REDESIGN PHASE — REVERSE ENGINEERING COMPLETE ✅
+
+**Firmware:** SPCNAM01 built and verified, ready to flash (unchanged from V2)
+```
+
+I need to confirm the exact remaining lines around the app analysis section and the Session 4 heading so my replacement string matches precisely, including the reverse engineering summary and the next-step note about Saket's IA/Figma work before the "What Was Accomplished — Session 4" header.
+
+Then for the "What Remains" section, I'm outlining the immediate next steps: Saket builds the IA and Figma reference, I build interactive web mockups with parallel agents, iterate on the UI, then port to Flutter — followed by the Flutter implementation section about forking Mightier Amp or building fresh.
+
+The Flutter app will implement validated UI designs, integrate the BLE protocol layer with NAM extensions, support TONE3000 browsing, NAM model transfer, and looper/tuner UIs. After that comes hardware testing — flashing SPCNAM01 onto Mighty Space and validating the full app-to-firmware pipeline — followed by future upgrades like more NAM slots, pedal captures, replacing stock amps, and faster runtime uploads.
+
+The rest covers future upgrade paths—more capture slots, pedal captures, replacing stock amps, and faster runtime uploads. I'll finish the What Remains section with this and close out the edit before moving to Session 6 content.
+
+[L5 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md]
+OLD: # Firmware Mod Handoff V3 — Updated 2026-11-09 (Session 4)
+
+## CURRENT STATE: APP REDESIGN PHASE — REVERSE ENGINEERING COMPLETE ✅
+
+**Firmware:** SPCNAM01 built and verified, ready to flash (unchanged from V2)
+**App analysis:** Complete reverse engineering of Mightier Amp + mighty-nam codebases
+**Full analysis doc:** `~/Guitar/mighty-tone/docs/MIGHTIER-APP-ANALYSIS.md`
+**Next step:** Saket is creating an Information Architecture + Figma design reference, then web mockup prototyping begins
+
+---
+
+## What Was Accomplished — Session 4 (2026-11-09)
+NEW: # Firmware Mod Handoff V3 — Updated 2026-11-23 (Session 6)
+
+## CURRENT STATE: PLAN A DSP — R21 FLASHED, APP UNINSTALLED
+
+**Firmware:** SPCNAM01 V5 r21 (flashed, running on hardware)
+**Plan A source:** Written (Tremolo/Phaser/AutoWah), not yet compiled → needs r22 build (ARM GCC toolchain not on this machine)
+**App:** Code-complete Sprint 2, never installed on a real device
+**Current phase:** Plan A r22 firmware build + app first install on physical phone
+
+---
+
+## What Was Accomplished — Session 6 (2026-11-23) — Plan A DSP Overlays
+
+### Analysis Agents Run (Confirmed)
+
+| Agent | Topic | Key Finding |
+|-------|-------|-------------|
+| 446c9db3 | North Star feasibility | Chain has 11 fixed slots; WAH(0) + SR(10) immovable; 9 middle slots reorderable. SysEx `0x0D` only reorders — cannot add/remove/type-swap nodes. Plan A (3–5 wks, any DSP in any slot), Plan C (1–2 wks, extend FX A/B), Plan B (2–3 months, full dynamic pool). CPU budget ~90–100 µs after NAM; silent panic at 150 µs. |
+| ec27177d | Flexible slot assignment | Dispatch table `0x20000520` (12-byte entries, one per node ID) is writable RAM — already overridable. V5 already overrides node 4 at runtime (cut EQ). Two-Chorus works today via FX A + FX B (independent 16 KB Engine structs). Third instance needs SDRAM. |
+| 721ab597 | SRAM audit + SDRAM probe | STATE region: 352 bytes free (not 644 — older build). After `reply_transport.cpp` cache trim (328→128): 403 bytes free. Tremolo (~16 B), Phaser (~60 B), AutoWah (~52 B) fit. Chorus/Flanger/Vibrato need ~4 KB rings → need SDRAM. `fsl_semc.c` present in Space firmware but absent from Plug Pro — strong evidence SDRAM is on the board. |
+
+### Firmware Source Written (Plan A) — NOT yet compiled into r22
+
+All changes in `mighty-tone/firmware/v5/src/target/link/`:
+
+| File | Change |
+|------|--------|
+| `reply_transport.cpp` | cache[328]→[128], frees 200 B in STATE region |
+| `active_chain.hpp` | `SlotAlgo` enum, `LightState` struct (16 B/slot); declarations guarded by `#ifdef MPP_ACTIVE_CHAIN_PROTOTYPE` |
+| `active_chain.cpp` | `g_slot_algo[9]` (9 B) + `g_light_state[9]` (144 B); `light_sin()` polynomial LFO; `process_tremolo`, `process_phaser`, `process_autowah` DSP functions; dispatch hook inside `mpp_active_dispatch` (fires instead of stock callback when slot algo ≠ kStock) |
+| `stock_chain_firmware.cpp` | NS op NC handler (assign algo to slot) + NS op NW handler (set params) |
+| `sdram_probe.cpp` | SEMC guard check; 64-byte write/readback; SysEx report `F0 43 58 70 FF 01/00/02/03 F7` (page 119) |
+
+### New SysEx Commands (Plan A)
+
+| Op | Frame | Purpose |
+|----|-------|---------|
+| NS op NC | `F0 43 58 70 04 02 4E 43 <pack7([slot, algo])> F7` | Assign algo to slot 0–8 (node IDs 1–9). algo: 0=Stock 1=Tremolo 2=Phaser 3=AutoWah. ACK: `F0 43 58 70 FF 4E 43 <slot> <algo> F7` |
+| NS op NW | `F0 43 58 70 04 02 4E 57 <pack7([slot, p0, p1])> F7` | Set params (0–127). Tremolo: p0=rate 0–20 Hz, p1=depth. Phaser: p0=rate 0–5 Hz. AutoWah: p0=sensitivity. CC 90/91/92 NOT used (already taken). |
+
+### App Changes (DSP Library feature)
+
+| File | Change |
+|------|--------|
+| `lib/core/models/dsp_effect.dart` | NEW: `DspParam`, `DspEffect`, `kDspCatalog` (Stock + Tremolo + Phaser + AutoWah) |
+| `lib/features/amp/dsp_library_sheet.dart` | NEW: BossTheme bottom sheet, category grouping, BossFader param sliders, Assign + Restore Stock |
+| `lib/core/protocol/nam_protocol.dart` | Added `buildNsNc()` and `buildNsNw()` builders |
+| `lib/core/state/amp_state.dart` | `slotAlgoIds: List<int>` (len 9, all 0); `assignSlotAlgo()` / `setSlotParam()` send SysEx |
+| `lib/widgets/chain_block_card.dart` | Teal DSP badge when algo assigned; algo name shown |
+| `lib/features/amp/chain_strip.dart` | Long-press slots 0–8 opens DspLibrarySheet |
+| `lib/features/amp/amp_screen.dart` | Kicker text updated |
+
+UI: long-press any chain block → DSP Library sheet → pick Tremolo/Phaser/AutoWah → adjust params with faders → Assign → sends NC + NW SysEx.
+
+### New Workspace Rules
+
+| Rule file | Policy |
+|-----------|--------|
+| `.cursor/rules/agent-model-selection.mdc` | Opus 5.5 for firmware/critical; Sonnet for UI/docs. Mandatory REA doc list for every firmware agent. |
+| `.cursor/rules/firmware-re-truth.mdc` | All firmware claims must cite REA docs or REA output — no guessing. |
+
+### Decisions
+
+| # | Decision |
+|---|----------|
+| 1 | Plan A (any DSP in any of 9 middle slots) chosen as next firmware milestone over Plan C or waiting for Plan B |
+| 2 | Tremolo / Phaser / AutoWah confirmed as Plan A V1 effects (no SDRAM needed) |
+| 3 | SDRAM validation is prerequisite for Chorus / Flanger / Vibrato in any slot |
+| 4 | Phone-side DSP library = UI catalog of compiled effects, NOT downloadable effect files |
+| 5 | Opus 5.5 for all firmware/critical work going forward |
+| 6 | No-guessing rule: all firmware claims must cite REA docs or actual REA output |
+
+### Session End Status
+
+| Item | State |
+|------|-------|
+| r21 firmware | Flashed, running on hardware |
+| Plan A source | Written in `v5/src/target/link/`; **NOT compiled** (ARM GCC toolchain not on this machine) |
+| r22 binary | ⛔ Blocked — needs ARM GCC + custom Python build pipeline |
+| SDRAM probe | Source written (`sdram_probe.cpp`); cannot test until r22 built |
+| App on device | ⛔ Never installed; blocked on Xcode setup + app compile |
+| Deep firmware audit | 🔄 Running (agent 0cb1e981, Opus 5.5) — Plan A correctness audit; results pendin
+
+[L6 ASSISTANT]
+Now update the What Remains section:
+
+Now let me update the What Remains section. I need to find the exact old content.
+
+Looking at the file content again:
+
+```
+## What Remains
+
+### Immediate Next: App UI Mockups
+1. Saket creates Information Architecture (screen list, navigation, content per screen)
+2. Saket provides Figma design reference (style/visual language)
+3. Claude builds interactive web mockups (HTML/CSS/JS) with parallel agents
+4. Iterate until UI feels right
+5. Port validated designs to Flutter
+
+### Then: Flutter Implementation
+- Fork Mightier Amp or build fresh Flutter app
+- Implement validated UI designs
+- Integrate BLE protocol layer, TONE3000 browsing, NAM model transfer, looper and tuner UIs
+
+### Then: Hardware Test
+- Flash SPCNAM01 firmware onto Mighty Space, test with the new app, and run end-to-end validation across app, BLE, firmware, and NAM captures
+
+### Future Upgrades
+- More NAM capture slots, NAM pedal captures, eventually replacing stock amps entirely, and runtime capture upload over BLE/USB
+```
+
+Now I'm noting the key technical facts section coming up.
+
+[L6 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md]
+OLD: ## What Remains
+
+### Immediate Next: App UI Mockups
+1. Saket creates Information Architecture (screen list, navigation, content per screen)
+2. Saket provides Figma design reference (style/visual language)
+3. Claude builds interactive web mockups (HTML/CSS/JS) with parallel agents
+4. Iterate until UI feels right
+5. Port validated designs to Flutter
+
+### Then: Flutter Implementation
+- Fork Mightier Amp or build fresh Flutter app
+- Implement validated UI designs
+- Integrate BLE protocol layer (stock NUX + NAM extensions)
+- TONE3000 capture browsing
+- NAM model transfer
+- Looper and tuner UIs
+
+### Then: Hardware Test
+- Flash SPCNAM01 firmware onto Mighty Space
+- Test with new app
+- End-to-end validation: app ↔ BLE ↔ firmware ↔ NAM captures
+
+### Future Upgrades
+- More NAM capture slots (14-20 amps)
+- NAM pedal captures (second DSP slot)
+- Replace stock amps entirely
+- Runtime capture upload (BLE ~55s, USB ~3s)
+NEW: ## What Remains
+
+### Immediate: r22 Firmware Build (Blocked — ARM GCC not installed)
+- Wait for agent 0cb1e981 audit results before finalising Plan A source
+- Install ARM GCC toolchain (`arm-none-eabi-gcc`)
+- Run custom Python build pipeline (`v5/space_image_builder_v5.py`) to produce r22 binary
+- Flash r22 to hardware; run hardware test ladder (`firmware/v5/VERIFICATION-V5.md §8`)
+
+### Immediate: App on Physical Phone (Blocked — Xcode / Flutter not set up)
+- Install Flutter SDK (`brew install --cask flutter`)
+- Install Xcode + command-line tools; run `flutter doctor` until green for one physical iPhone
+- Run `flutter create --platforms=ios,android` in `app/`
+- Fix known compile error (`loadedEffect` in `patches_screen.dart`)
+- Install on iPhone; test BLE connect + V5 detection (NP 00 → `0x4E4C4B31`)
+
+### Then: SDRAM Validation
+- Flash `sdram_probe` firmware image (included in r22)
+- Read SysEx response via app: `F0 43 58 70 FF 01/00/02/03 F7` (page 119)
+- If SDRAM present: Chorus / Flanger / Vibrato become feasible for Plan A V2
+- If absent: Plan A stays with Tremolo / Phaser / AutoWah only
+
+### Then: FX A/B UI
+- 7 DaisySP effects already compiled in V5 (FX A + FX B, 7 types each)
+- App UI not yet built for FX A/B DSP selection and parameter control
+
+### Then: V1 App Tasks (see EXECUTION-PLAN.md §3.2)
+- T1–T12 as defined in Session 7 (25–32 agent-hours)
+- Scope: BLE connect; show/switch 7 NAM presets; volume/EQ/effects on/off + params; save/load; SPCNAM01 detection
+
+### Future
+- More NAM preset slots (V2 — NS v2 + NS v1 backwards compat)
+- Chorus / Flanger / Vibrato in Plan A slots (requires SDRAM validation)
+- NAM pedal slot (Option A trampoline or Option B SDRAM)
+- PEQ (type 5, 4 bands × freq/gain/Q — ~1–2 agent-hours)
+- AI tone generator (Gemini, port Mighty Tone Generator rule engine to Dart)
+
+[L7 ASSISTANT]
+Now update `docs/STATUS.md` to add the Space Tones project status at the top:
+
+Good, now let me update the STATUS.md file. The existing content is about the web PWA project slices. I'll add a Space Tones section at the top.
+
+Looking at the existing STATUS.md:
+```
+# Status
+
+Updated: 2026-10-20 (end of slice S1).
+
+| Slice | State | Notes |
+| --- | --- | --- |
+| S1 Data + codec | **done** | ...
+...
+```
+
+I'll replace the first part to add the Space Tones section.
+
+[L7 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/STATUS.md]
+OLD: # Status
+
+Updated: 2026-10-20 (end of slice S1).
+NEW: # Status
+
+## Space Tones (Firmware + Flutter App) — 2026-11-23
+
+| Item | State |
+|------|-------|
+| Firmware | SPCNAM01 V5 r21 — flashed, running on hardware |
+| Plan A source | Written (Tremolo/Phaser/AutoWah), **not compiled** → needs r22 build |
+| App | Code-complete Sprint 2; **never installed on a real device** |
+| Current phase | Plan A r22 build + app first device install |
+| Deep firmware audit | 🔄 Running (agent 0cb1e981) — Plan A correctness review; results pending |
+
+**Blockers:** ARM GCC toolchain not installed · Xcode not configured · Flutter SDK not installed  
+**Key docs:** `docs/FIRMWARE-HANDOFF-V3.md` (full session history) · `docs/EXECUTION-PLAN.md §3.2` (V1 task list T1–T12) · `app/STATUS.md` (app-level detail)
+
+---
+
+## Mighty Tone Generator (TypeScript/Vite PWA) — Updated 2026-10-20 (end of slice S1)
+
+[L8 ASSISTANT]
+Good. Let me verify the edits look correct by spot-checking the key sections:
+
+Now let me verify the changes are correct by reading the files.
+
+[L9 ASSISTANT]
+Let me also verify the What Remains section looks correct:
+
+The edits look correct. The FIRMWARE-HANDOFF-V3.md now has:
+1. Updated title: "Updated 2026-11-23 (Session 6)"
+2. Updated CURRENT STATE block: "PLAN A DSP — R21 FLASHED, APP UNINSTALLED"
+3. New Session 6 section right at the top with all the content
+
+The STATUS.md now has:
+1. Space Tones section at the top
+2. Mighty Tone Generator section below (renamed from just "Updated: 2026-10-20...")
+
+Let me also verify the What Remains section in the handoff doc:
+
+[L10 ASSISTANT]
+Let me quickly check the naming situation with the existing "Session 6 (2026-11-19)" entry in the document:
+
+The edits all look good. Let me now check for the "Session 6 (2026-11-19)" naming conflict in the document:
+
+[L11 ASSISTANT]
+As expected, there are now two "Session 6" entries in the document - one at line 12 (the new one, 2026-11-23) and one at line 444 (the existing one, 2026-11-19). Both have subtitles and different dates, so they're distinguishable. The user specified the exact title for the new entry, so I'll mention this discrepancy in my response.
+
+Also, the NORTH-STAR-VISION.md doesn't need any updates based on the session's decisions (Plan A is implementation, not vision; the vision already describes DaisySP overlays and SDRAM probe).
+ Now I'll put together a brief summary for the user covering these points.
+
+[L11 ASSISTANT FINAL_SUMMARY]
+All three documentation files have been updated:
+
+- **`FIRMWARE-HANDOFF-V3.md`** — title updated to "2026-11-23 (Session 6)"; top-level status block replaced with "PLAN A DSP — R21 FLASHED, APP UNINSTALLED"; new Session 6 section inserted at the top (before Session 4) with analysis agents, firmware source changes, new SysEx commands, app changes, workspace rules, decisions, and session-end status table; "What Remains" section rewritten to reflect current blockers (r22 build, app install, SDRAM validation, FX A/B UI, V1 T1–T12).
+
+- **`docs/STATUS.md`** — Space Tones project status table added at the top (r21 flashed, Plan A uncompiled, app uninstalled, blockers listed); the existing Mighty Tone Generator PWA section is preserved below, now under its own heading.
+
+- **`NORTH-STAR-VISION.md`** — no updates needed. The vision already covers DaisySP overlays (Layer 2), the SDRAM probe, and the CPU meter. Today's decisions (Plan A as next milestone, Tremolo/Phaser/AutoWah as first effects, Opus 5.5 policy) are implementation/process choices that don't change the destination.
+
+**One thing to flag:** the document already has a `## What Was Accomplished — Session 6 (2026-11-19) — Full Space RE + r6→r9 Builds` entry (at line 444). The new entry you asked for is `Session 6 (2026-11-23)`. Both sessions are numbered "6" but carry different dates and subtitles so they're distinguishable. You may want to renumber the older one to Session 7a or similar to avoid confusion with the Session 7 (2026-11-20) entry that follows it — but that's your call.
+
+[L12 ASSISTANT]
+All three files updated. Here's what changed:
+
+**`FIRMWARE-HANDOFF-V3.md`**
+- Title line: `Updated 2026-11-23 (Session 6)`
+- Status block: replaced with `PLAN A DSP — R21 FLASHED, APP UNINSTALLED` (r21 running, Plan A uncompiled, app never installed, current phase = r22 build + phone install)
+- New `## What Was Accomplished — Session 6 (2026-11-23) — Plan A DSP Overlays` section at the top (before Session 4), containing the three analysis agents, all firmware source changes, new NC/NW SysEx commands, all app file changes, new workspace rules, decisions table, and session-end status table
+- `## What Remains` section rewritten: r22 build (ARM GCC blocked), app on phone (Xcode blocked), SDRAM validation, FX A/B UI, V1 T1–T12
+
+**`docs/STATUS.md`**
+- Space Tones project status table added at the top (firmware r21, Plan A uncompiled, app never installed, blockers, links to key docs)
+- Existing Mighty Tone Generator PWA section preserved below, now under its own named heading
+
+**`NORTH-STAR-VISION.md`** — no changes needed. The vision already describes DaisySP overlays (Layer 2), the SDRAM probe (Option B), and the CPU meter. Today's decisions are implementation choices, not vision changes.
+
+---
+
+**One naming note to flag:** the document already has `Session 6 (2026-11-19) — Full Space RE + r6→r9 Builds` at line 444. There are now two entries labeled "Session 6" with different dates and subtitles — readable but slightly inconsistent. If you want to clean that up, the 2026-11-19 entry (and the Session 7 / 2026-11-20 entry after it) could each be bumped a number. I left them untouched since you didn't ask for a renumber.

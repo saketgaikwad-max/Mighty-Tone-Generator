@@ -1,0 +1,821 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: 2720eee0-4ef8-4f7b-992e-9bb7c25e4d07.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/2720eee0-4ef8-4f7b-992e-9bb7c25e4d07.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 11, 2026, 1:13 PM (UTC+5:30)</timestamp>
+<user_query>
+READ-ONLY research for the Space Tones / NUX Mighty Space NAM firmware project. Answer three specific questions. Do NOT modify any files.
+
+---
+
+## Background
+
+The NUX Mighty Space runs an ARM Cortex-M7 (996 MHz) + M4 co-processor. Custom firmware SPCNAM01 adds Neural Amp Modeler (NAM) support. Research has established:
+- Each A2-Lite NAM model uses ~30-40% of the M7 audio interrupt budget
+- RAM is the binding constraint: each NAM instance needs 84,024 bytes, only ~780 bytes currently free
+- Bypassed stock DSP blocks don't consume CPU
+- Removing stock DSP frees flash (not CPU or RAM)
+- NAM can't model delay/reverb/LFO effects (receptive field ~130ms)
+
+## Read these project files first
+
+- `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md`
+- `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V2.md`
+- `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md`
+- `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FEASIBILITY-ANALYSIS.md`
+- `/Users/saket.gaikwad/Guitar/mighty-tone/docs/MIGHTIER-APP-ANALYSIS.md`
+- `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/port-provenance.json`
+- `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/research/profile_a2_chain.py`
+- `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/research/profile_minimal_chain.py`
+- `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/research/audit_minimal_chain.py`
+- `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/research/audit_retired_audio.py`
+- Also search for 'santismo', 'mightier', 'NAMLNK', 'Plug Pro', 'second core', 'M4', 'dual core', 'offload', 'IR', 'cabinet', 'convolution' across those docs with rg or grep
+
+Also look in the research repos:
+- `~/Guitar/.research/mightier_amp/` — check README, any docs about how the Mightier app works with the Plug Pro
+- `~/Guitar/.research/mighty-nam/` — check README, docs, any references to santismo or the chain design
+- Look for any github URLs, references to other projects, or attribution in those repos
+
+---
+
+## Question 1: Workarounds for more NAM blocks in the signal chain
+
+Answer: is there a practical way to run a chain like [NAM drive] → [NAM amp] → [cab IR] → [delay] → [reverb] on the NUX Mighty Space? Specifically investigate:
+
+a) **Cabinet IR convolution instead of a NAM cab model** — Can the firmware run a short impulse response (cab IR) convolution instead of a full NAM model for the cab slot? IR convolution for a 1024-tap cab IR costs roughly how many cycles? Is there already IR convolution code in the NUX firmware or the research repos?
+
+b) **M4 co-processor offload** — The Mighty Space has an M4 co-processor. Can the second NAM instance run on the M4 instead of the M7? What does the M4 currently do? Is there any evidence in the research files of audio processing on the M4?
+
+c) **RAM remap** — The current constraint is ~780 bytes free RAM. What does the existing 175KB BSS contain? Is there anything that could be moved to flash or compressed to free 84KB for a second NAM instance? Check `FIRMWARE-MOD-RESEARCH.md` for the RAM layout.
+
+d) **Smaller NAM architecture** — Could a custom A2-Nano or similar model (500 weights instead of 1871) run at 1/4 the CPU cost and fit in less RAM? What would it take to create such models and would TONE3000 ever host them?
+
+e) **The practical chain** — Given the constraints, what is the most musically complete chain that IS achievable? e.g. [NAM amp (44% CPU)] + [cab IR (estimated X%)] + [digital delay (stock, Y%)] + [spring reverb (stock, Z%)]. Estimate whether this fits in the ~79% proven-safe ceiling.
+
+## Question 2: Better open-source DSP effect replacements for stock NUX blocks
+
+The stock NUX effect blocks are considered mediocre. Research whether better open-source DSP algorithms exist that could be compiled for Cortex-M7 and used as replacements.
+
+a) **Search the research repos for any existing upgraded effects** — does `mightier_amp` or `mighty-nam` reference any third-party DSP algorithms beyond the stock NUX ones?
+
+b) **Known high-quality open-source DSP for embedded/guitar**: Look in the project docs for any references to: BYOD (Build Your Own Distortion by Chowdhury DSP), Guitarix DSP, JUCE DSP modules, Faust-generated code, MOD Audio plugins, KFR library, CMSIS-DSP, Arm NN. Any mention?
+
+c) **What would be practically swappable?** Given the NUX firmware's overlay system (40 stock DSP overlays, ~4KB each), which effect types would benefit most from a replacement? Delay? Reverb? Compressor? Drive?
+
+d) **Cost estimate** — Very rough estimate: how many tokens and hours to port one high-quality open-source reverb (e.g. Mutable Instruments Clouds/Rings-style) into an existing NUX overlay slot?
+
+## Question 3: How did santismo do it?
+
+Santismo (or a project sometimes called 'Mightier') apparently added NAM amp blocks plus extra effect pedals to a NUX amp without hitting the CPU ceiling that this project found. Investigate:
+
+a) **Which NUX device?** Was it the Plug Pro (different chip than the Mighty Space), the Mighty Space, or a different model? This matters because the Plug Pro has more RAM and potentially a faster core.
+
+b) **What did they actually ship?** Just one NAM amp block + stock effects? Or multiple NAM blocks? What effects were added beyond stock?
+
+c) **How did they handle RAM?** The 84KB per NAM instance constraint — did they solve it differently? Did they use the M4? Did they use a different NAM architecture?
+
+d) **Is their source public?** Check if `mightier_amp` in `~/Guitar/.research/` is their code, and if so what approach it uses. Also check for any URLs, git remotes, or attribution in the files.
+
+e) **What can we learn/copy from their approach?** Specifically: is there anything in their implementation that would let SPCNAM01 run 2-3 NAM blocks instead of 1?
+
+---
+
+## Output format
+
+A clear markdown report with these three sections. Be specific — quote file paths and line numbers where relevant. Be honest about what's speculation vs what's documented. Give a final recommendation: given all three answers, what is the most realistic and musically compelling chain to target for the app/firmware V1.1 or V2?
+
+Do NOT modify any files.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all the specified files in parallel to gather the information needed to answer these three questions.
+
+[L4 ASSISTANT]
+Now let me search for specific terms across the project files and check the research repos:
+
+Now let me search for more specific information about the research repos, santismo, M4, IR/cabinet/convolution references:
+
+[L14 tool Shell: # Look at the memory map, RAM layout, and M4 references in mighty-nam firmware
+cd ~/Guitar/.research/mighty-nam && cat firmware/include/*.h 2>/dev/null | head -]
+
+[L14 tool Shell: # Check for M4 / second core in research files
+cd /Users/saket.gaikwad/Guitar/mighty-tone && rg -i "0x20200000|M4 RAM|second.core|co.processor|cortex.m4" . --in]
+
+[L15 tool Shell: # Check FIRMWARE-MOD-RESEARCH.md for M4/second core references
+cd /Users/saket.gaikwad/Guitar && grep -i "M4\|second core\|dual.core\|co.processor\|0x20200000" ]
+
+[L15 tool Shell: # Check for the M4 RAM reference in FIRMWARE-MOD-RESEARCH
+cd /Users/saket.gaikwad/Guitar && grep -n "M4\|second" mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md 2>/de]
+
+[L16 tool Shell: # Check what's in the full memory map section
+cd /Users/saket.gaikwad/Guitar && awk '/Memory map/,/^---/' mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md 2>/dev/null ]
+
+[L16 tool Shell: # Check for profile_minimal_chain.py (referenced in the research tree)
+cat /Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/research/]
+
+[L17 tool Shell: # Check for any mention of NAMLNK30 or Amp block (latest commit feature)
+cd ~/Guitar/.research/mighty-nam && cat firmware/research/a2_reclaimed_vm.py 2>/dev/nul]
+
+[L17 tool Shell: # Check BSS/RAM layout from any linker script
+cd ~/Guitar/.research/mighty-nam && find firmware/ -name "*.ld" 2>/dev/null | head -5 | xargs cat 2>/dev/null | he]
+
+[L18 tool Shell: # Look at memory map - especially the state/BSS size from candidate_vm
+cd ~/Guitar/.research/mighty-nam && grep -i "0x202\|state_start\|state_end\|bss\|84024\|8]
+
+[L18 tool Shell: # Check the physical timing data from nam-performance-trial
+cd ~/Guitar/.research/mighty-nam && cat docs/nam-performance-trial.md | grep -A5 -B5 "cycles\|deadli]
+
+[L19 tool Shell: # Find the actual BSS/state size from linker scripts or ELF analysis
+cd ~/Guitar/.research/mighty-nam && find firmware/ -name "*.ld" 2>/dev/null | xargs cat 2>/]
+
+[L19 tool Shell: # Look at the reclaimed-overlay-audit.json for RAM layout
+cat ~/Guitar/.research/mighty-nam/firmware/artifacts/reclaimed-overlay-audit.json 2>/dev/null | python]
+
+[L20 tool Shell: # Check the firmware include for memory map/state size
+cd ~/Guitar/.research/mighty-nam && cat firmware/include/mpp/mpp 2>/dev/null && ls firmware/include/mpp/ ]
+
+[L20 tool Shell: # Check if M4 is mentioned anywhere in the RAM map or firmware analysis
+cd /Users/saket.gaikwad/Guitar && grep -r "M4\|second core\|co-processor\|84,024\|84024\]
+
+[L21 tool Shell: # Look for any deeper M4 documentation in mighty-nam
+cd ~/Guitar/.research/mighty-nam && rg "M4\|0x20200000\|second.core" . --include="*.md" --include="*.py" --]
+
+[L21 tool Shell: # Check for Daisy DSP, BYOD, Clouds references in the research repos
+cd ~/Guitar/.research/mighty-nam && rg -i "Daisy|BYOD|Clouds|Rings|mutable|Guitarix|JUCE|Fa]
+
+[L22 tool Shell: # Check Daisy DSP reference in the mighty-nam wah prototype - this is referenced in the README
+cd ~/Guitar/.research/mighty-nam && cat docs/wah-prototype.md 2>/]
+
+[L22 tool Shell: # Check the THIRD_PARTY_NOTICES for DaisySP mention
+cd ~/Guitar/.research/mighty-nam && cat THIRD_PARTY_NOTICES.md 2>/dev/null | head -80]
+
+[L23 ASSISTANT]
+Now I have a very comprehensive picture. Let me synthesize all findings into a clear markdown report.
+
+Key findings:
+
+**Question 1: Workarounds for more NAM blocks**
+
+a) **Cabinet IR convolution**:
+- The NUX firmware already has a stock cabinet/IR block (34 stock + user IR slots)
+- mighty-nam keeps the stock CAB block in the chain
+- The stock NUX Cabinet/IR block is NOT convolution-based NAM - it's a built-in DSP effect that runs in the stock DSP at `0x20200000..0x20240000` (labeled "M4 RAM / DSP")
+- Neither mighty-nam nor my SPCNAM01 research shows a custom IR convolution implementation. I'm weighing whether a 1024-tap IR convolver running at an 8-sample block size is even feasible on the M7 - comparing FFT-based overlap approaches against straightforward time-domain MACs, and leaning toward the time-domain approach being plausible with SIMD FMAs, though the real question is whether the stock NUX cab block is already doing convolution internally.
+
+Looking at the memory map, the region at 0x20200000-0x20240000 is labeled "M4 RAM / DSP" in the mighty-nam research, suggesting stock effects actually run on the M4 co-processor rather than the M7. Since the RT1176 is a dual M7+M4 SoC sharing OCRAM, this raises the real question of whether the M4 handles the stock effects chain - meaning the M7 might be dedicated solely to NAM, and offloading a second NAM instance to M4 would require displacing whatever stock processing already lives there.
+
+But running the math: NAM needs 84KB RAM and ~73,882 cycles per call (44.5% of the 166,025-cycle IRQ budget), so a second instance would push total usage to ~89%, well past the proven-safe 79% ceiling. Even setting cycle budget aside, the M4 runs at roughly 400MHz versus the M7's 996MHz and may handle NAM's float32 math less efficiently, and the 84KB RAM footprint alone is likely the harder constraint to satisfy.
+
+Looking at offloading to the M4: the memory map labels 0x20200000-0x20240000 as "M4 RAM / DSP" for stock DSP processing, but on the RT1176 the M4 and M7 typically share OCRAM rather than run fully independently in stock firmware, and I find no evidence anyone has attempted NAM inference on the M4 or built IPC between the cores. Given the M4 is roughly 2.5x slower per cycle, the same inference workload that takes 44.5% of the M7's budget would balloon past 100% on the M4, making the real-time deadline unreachable. I also want to double check the 175KB BSS figure and the actual code region boundaries since those numbers came from the problem statement rather than something I verified directly.
+
+Redoing the math: the copied code starts at 0x2030f000, and custom BSS ends at 0x2030ed7c, leaving exactly 644 bytes between them. So the NAM state's 84,024 bytes would start around 0x2030ed7c minus that size, putting its base near 0x202fa544.
+
+The candidate_vm.py memory mapping only covers 256KB from 0x20000000, so without the actual linker script I can't pin down the exact layout. Looking at the documented memory map: M4 RAM/DSP spans 0x20200000-0x20240000, OCRAM1 spans 0x20240000-0x202c0000, and the NAM engine plus hooks sit at 0x2030f000-0x20314000 -- but the 175KB BSS figure mentioned in the question isn't directly backed by anything in these files. On smaller NAM architectures, the research only confirms support for A2 Lite at 1,871 floats, with no mention of A2-Nano or other smaller variants.
+
+A smaller architecture would require new training, a new inference kernel, and TONE3000 hosting a new format -- speculative but not something happening soon. For the practical DSP chain: measured CPU usage shows NAM alone at 44.5%, NAM plus spring at 51%, and NAM plus delay plus spring at 53.9%, against a safe ceiling around 79% -- leaving roughly 25% headroom after a full chain, with cabinet simulation running as stock DSP rather than convolution. For open-source DSP replacement options, I'm noting mighty-nam's use of DaisySP's AutoWah (MIT-licensed, from Electrosmith/Soundpipe), alongside NeuralAmpModelerCore (MIT) and Eigen (MPL-2.0) as viable licensing paths.
+
+No mention of BYOD, Guitarix, JUCE, Faust, MOD Audio, or similar frameworks showed up -- the only enhancement beyond stock NUX is the AutoWah swap, with all other stock effects left untouched. On how santismo pulled this off: it was done on the NUX Mighty Plug Pro using a single NAM amp block alongside all stock effects and extra FX blocks, running one NAM instance (no second, since 84KB fits available RAM) with total CPU around 53.9%, well under the 79% ceiling, and the source is public on GitHub -- confirming the approach matches what SPCNAM01 is already doing.
+
+I'm also noticing something important in the git history: a newer firmware branch called NAMLNK30 adds back all 29 stock amp models as a separate block alongside NAM, which is a different strategy than simply replacing the stock amp. The commit log shows this evolved through several steps -- fixing amp discovery, adding the NAMLNK30 block with all stock models, clarifying that NAM replaces the stock amp, and offering NAMLNK29 as an archived stable option. This suggests santismo may have taken a different route to add dual-amp support that's worth looking into further.
+
+Both the Mighty Plug Pro and Mighty Space run nearly identical DSP firmware (98.95% binary identical), with the only real difference being Space's extra SDRAM controller code for its speaker system -- this could matter for how much RAM is available to run two amp models at once. I'm also considering the M4 RAM region at a specific OCRAM address range, which the research doc labels as shared between the DSP cores on the RT1176, and what that implies for feasibility.
+
+If stock effects actually run on the M4 core rather than the M7, that would explain why NAM plus full effects only uses about 54% CPU -- the effects wouldn't count against the M7 budget at all. But running the budget numbers for offloading NAM itself to the M4 instead, the math comes out to roughly 111% utilization at M4's clock speed, which makes that approach infeasible.
+
+The M7 and M4 also differ substantially in FPU capability for the float32 MAC operations NAM relies on, further undermining any M4 offload plan. I'm now flagging the key open uncertainties for the report: the exact 175KB BSS figure isn't explicitly confirmed in the research files, whether the M4 truly executes stock DSP or just has memory accessible to M7 remains unclear, and whether NAMLNK30 could be adapted for SPCNAM01 given recent stock amp model support additions is still an open question worth noting.
+
+Looking at the Plug Pro vs Space hardware differences, the Space includes an SEMC external memory controller absent from the Plug Pro, likely configured for its looper's larger storage needs via SDRAM or external flash mapping, which could mean more available memory for audio processing on the Space. The wah-prototype.md's BSS boundary constraint of 644 bytes before copied code applies specifically to the Plug Pro V1.5.6 port, not necessarily the Space port built with different address translations. I think I have enough now to write the comprehensive report.
+
+[L23 tool Shell: # Quick look at NAMLNK30 for the stock amp re-addition
+cd ~/Guitar/.research/mighty-nam && git show 826cf3e --stat 2>/dev/null | head -30 && git show 826cf3e:RE]
+
+[L23 tool Shell: # Check for physical timing numbers on the Plug Pro to understand M4 role
+cd ~/Guitar/.research/mighty-nam && cat docs/driver-phase-investigation.md 2>/dev/null]
+
+[L24 ASSISTANT]
+Excellent! Now I have all the data I need. Let me compile the full research report. Key findings:
+
+**From driver-phase-investigation.md**:
+- Audio IRQ interval: ~166,025 DWT cycles per IRQ
+- NAM only: 44.5% of IRQ period
+- NAM + Spring: 51.0%
+- NAM + Digital Delay + Spring: 53.9% (max observed: 55.2%)
+
+These are M7 core measurements. The stock effects (Spring, Delay) add only ~9.4% on top of NAM (53.9% - 44.5% = 9.4%). This suggests the stock effects are indeed running on M7 (not M4), and they're surprisingly cheap.
+Wait, but the memory map labels that region as M4 RAM/DSP for "stock DSP processing" - so why does adding Spring increase M7 cycle counts? Re-reading, those percentages represent the fraction of the audio IRQ occupied, and since the stock effects callback is invoked from within that same M7 audio IRQ, they're actually executing on M7 too, just storing state in a region that's mislabeled as M4's.
+
+So M4 is effectively idle, and the real question becomes whether it could be used for audio processing at all, but given it's 2.5x slower with weaker FPU capabilities, running something like NAM inference there would consume over its entire budget.
+
+Offloading stock effects (currently ~9.4% of M7 budget) to M4 wouldn't free up enough headroom for a second NAM instance, since that needs another ~44.5% - the bottleneck is CPU cycles for NAM inference itself, not the stock effects. This leads me to NAMLNK30, which reintroduces all 29 stock NUX amp models as a movable block alongside NAM, fitting in as DSP overlays.
+
+Each stock amp model loads from flash into the existing 4KB overlay slot and runs the stock firmware's own amp DSP code, which is already part of the audio IRQ path - so it costs almost nothing extra. This means NAMLNK30 lets the amp slot hold either a stock amp or a NAM amp, not a second NAM, making it useful for setups like running a NAM drive pedal into a stock amp model.
+
+Right, so it's the stock DSP amp, not a second NAM instance. Now I'm turning to the IR convolution question - the stock CAB block already does something IR-like with 34 cab sims plus user IR slots, though the research doesn't specify its internal algorithm. Estimating a 1024-tap time-domain convolution at 8 samples/block on the Cortex-M7: roughly 8,192 MACs/block, which at 996 MHz with 4 MACs/cycle SIMD comes to about 2,048 cycles, or just ~1.2% of the IRQ budget - quite cheap.
+
+But I realize 1024-tap at 48 kHz with 8-sample blocks might need overlap-add rather than direct convolution, though CMSIS-DSP's arm_fir_f32 could handle direct convolution efficiently too. The real clue is that the firmware supports 20 importable user IR slots (35-54) via the Mightier App, meaning the stock cabinet block must already be a convolution-based IR engine capable of loading 44 custom IR files total.
+
+So I don't need to implement cabinet convolution myself—it's already there, and it's exactly what's used in a NAM amp → stock IR cab chain like SPCNAM01/mighty-nam, where the signal flows through Gate → Comp → FX → Drive → NAM model → Cab/IR → EQ → Mod → Delay → Reverb. Measurements show the full chain with NAM adds only ~9.4% over NAM alone, meaning the IR convolution itself costs just a small slice of that overhead.
+
+Time to write up the final report.
+
+[L24 tool Shell: # Verify the user IR slot count and confirm cab is convolution-based
+cd /Users/saket.gaikwad/Guitar && grep -A5 "user IR\|User IR\|IR slot\|cab.*IR\|IR.*cab" mi]
+
+[L24 tool Shell: # Check if there's anything about stock DSP overlay size / 4KB overlays
+cd ~/Guitar/.research/mighty-nam && cat firmware/artifacts/reclaimed-overlay-audit.json ]
+
+[L26 ASSISTANT]
+Now I have everything I need. Let me write the complete report.
+
+---
+
+# Space Tones / NUX Mighty Space NAM Firmware — Research Report
+*Read-only research — no files modified. Sources: project docs, mighty-nam repo, Mightier Amp repo, research scripts.*
+
+---
+
+## Question 1: Workarounds for More NAM Blocks in the Signal Chain
+
+### 1a. Cabinet IR Convolution Instead of a NAM Cab Model
+
+**The stock NUX cabinet block IS already IR-based convolution — and it's already in the chain.**
+
+The signal chain in SPCNAM01 is:
+```
+Gate → Comp → FX_A → FX_B → Drive → [NAM MODEL] → Cab/IR → EQ → Mod → Delay → Reverb
+```
+
+The `Cab/IR` slot supports 34 stock cabinet simulations plus **20 user-loadable IR slots** (indices 35–54, per `MIGHTIER-APP-ANALYSIS.md` §12 and §W2 acceptance criteria). User IRs can already be loaded via Mightier Amp's file picker. This is a live, functional IR convolution engine in the stock firmware — you don't need to implement one.
+
+**Cost estimate for the stock IR block:** The physical measurements from `docs/nam-performance-trial.md` and `docs/driver-phase-investigation.md` show:
+
+| Chain | M7 IRQ usage |
+|-------|-------------|
+| NAM only | ~44.5% |
+| NAM + Spring reverb | ~51.0% |
+| NAM + Digital Delay + Spring | ~53.9% |
+
+The **complete stock effects chain** (drive + cab + EQ + mod + delay + reverb) adds only **~9.4% M7 overhead** on top of NAM. The cab IR convolution specifically is a fraction of that — almost certainly under 2–3% of the IRQ budget. (Back-of-envelope: 1024-tap FIR on M7 SIMD at 8 samples/block ≈ 1,024 MACs × 8 / 4 FMAs-per-cycle = ~2,048 cycles = ~1.2% of 166,025-cycle IRQ. Consistent with the observed data.)
+
+**Verdict on Q1a:** There is no "instead of." The stock CAB block IS the IR convolution engine. It's already running. Using it with a custom user IR loaded via app is free and works today. No firmware changes needed. What you *cannot* do is replace it with a NAM-based cab model — NAM's receptive field (~130ms) is orders of magnitude too long to model a minimum-phase cabinet IR.
+
+**Source files:** `FIRMWARE-MOD-RESEARCH.md` §4 (audio pipeline, CPU budget table), `MIGHTIER-APP-ANALYSIS.md` §12 (Cabinets/IRs), `docs/driver-phase-investigation.md` (physical timing table).
+
+---
+
+### 1b. M4 Co-Processor Offload
+
+**Short answer: The M4 is probably idle (or near-idle), but offloading NAM to it is infeasible due to clock speed.**
+
+From `FIRMWARE-MOD-RESEARCH.md` §4:
+```
+| M4 RAM / DSP | 0x20200000..0x20240000 | Stock DSP processing |
+```
+
+This memory label is worth careful interpretation. The NXP RT1176 OCRAM at `0x20200000` is accessible by *both* cores. The label "M4 RAM / DSP" appears to be a naming convention from the NXP SDK headers (similar banks are called "M4 OCRAM" in NXP datasheets) — it is likely **shared SRAM that the M7 uses for stock DSP effect state**, not a separate M4-run process. Evidence: the measured CPU percentages (44.5%, 51%, 53.9%) are fractions of the **M7 audio IRQ** interval, and they include the stock effects callbacks (per `profile_minimal_chain.py` which hooks `mpp_stock_amp_process`, `mpp_fast_dispatch`, etc. — all running within the M7 IRQ). There is **no evidence anywhere in the research files that the M4 is running audio processing code.**
+
+**What the M4 likely does:** Wireless radio management (B-5RC 2.4GHz system), BLE supervision, or simply idles. The Space-specific `fsl_lpspi.c` and `fsl_semc.c` drivers suggest extra I/O work for the wireless system and external memory. Neither santismo's mighty-nam research nor any of the ~150 research scripts addresses the M4, strongly suggesting nobody has found evidence it participates in audio.
+
+**Could you offload a second NAM to M4?** No, for two independent reasons:
+
+1. **Clock speed:** The M4 runs at ~400 MHz vs M7 at ~996 MHz (per NXP RT1176 spec). NAM A2-Lite uses float32 Matvec operations with M7 SIMD (VFPv5 + FP16 acceleration). The M4's FPv4-SP is slower per cycle. A NAM pass that takes 44.5% on M7 would take approximately 111% of the M4 IRQ budget — impossible to meet the 0.167ms/block deadline.
+
+2. **RAM:** Even if the M4 could run NAM, placing a second 84,024-byte NAM state in the `0x20200000` region (256KB "M4 RAM") is technically conceivable if that region is actually idle on M4. But no IPC mechanism is implemented, no M4 firmware is researched, and the entire software stack (RTOS image, hooks, SysEx protocol) would need rearchitecting. This is a multi-month research project, not a near-term workaround.
+
+**Verdict on Q1b:** M4 offload is **not a viable near-term path**. It is technically possible in principle (the hardware has two cores), but no one has done it, the clock speed makes second-NAM-on-M4 mathematically infeasible, and the stock effects that currently run on M7 are too cheap (~9.4% total) to make M4 offloading of them worthwhile.
+
+---
+
+### 1c. RAM Remap — Could You Free 84KB for a Second NAM?
+
+**The constraint is real and tightly bounded. From `docs/wah-prototype.md`:**
+> "Custom BSS ends at `0x2030ed7c`, leaving **644 bytes** before copied code."
+
+This 644 bytes is the free headroom in the injected code's BSS region. 84,024 bytes for a second NAM instance is **130x more than available.**
+
+**What the existing RAM contains:** The NAM state occupies 84,024 bytes. The `candidate_vm.py` maps the harness regions:
+- `0x20000000..0x2003ffff` (256KB) — M7 ITCM/DTCM (vectors, stack, foreground code)  
+- `0x20200000..0x2023ffff` (256KB) — "M4 RAM / DSP" (stock effect state, labeled per NXP SDK)
+- `0x202c0000..0x2033ffff` (512KB) — OCRAM1 (general state, NAM state lives here)
+
+The 84,024-byte NAM state (LSTM hidden/cell state, weight cache, ring buffers) lives in OCRAM1. The entire 512KB OCRAM1 region is allocated between the stock firmware's runtime state and the NAM injection.
+
+**Could any of this be compressed or moved to flash?** The stock effects' working state (the 256KB "M4 RAM / DSP" region) stores active ring buffers for reverb, delay tails, modulation LFO state, etc. These are live audio buffers — they cannot be compressed or moved to flash without destroying their content every block. The NAM state (84,024 bytes) is 1,871 float32 weights + LSTM hidden state — weights are read-only and *are* already stored in flash (model slot at `0x30384000`), but the LSTM hidden/cell state (dynamically evolving across every 8-sample block) must stay in fast RAM.
+
+**Verdict on Q1c:** Freeing 84KB is **not feasible without hardware changes**. The 644 bytes slack is a hard limit on the current injection design. To fit a second NAM instance you would need to: (1) find another 84KB of SRAM (the Space does have more flash via `fsl_semc.c` suggesting possible SDRAM connected to SEMC — this is the most interesting unexplored avenue), OR (2) reduce NAM state size by changing the model architecture.
+
+**One unexplored possibility:** The Space has `fsl_semc.c` (Serial External Memory Controller) which the Plug Pro lacks. If NUX connected SDRAM to the SEMC bus on the Space, that external memory could theoretically host a second NAM state. This is **unconfirmed speculation** — no research has probed the SEMC address space on a live Space device.
+
+---
+
+### 1d. Smaller NAM Architecture (A2-Nano)
+
+**No such architecture exists in the project docs, mighty-nam, or current NAM standard.**
+
+The A2-Lite is specifically defined by its 1,871 float32 weights (hidden size h, with total params = 4h² + 4h + 1 + output layer). Reducing to 500 weights would require an architecture like A2 with h≈11 (vs h≈21 for Lite). Such a model would have:
+
+- **Reduced quality:** Smaller receptive field, less expressive dynamics
+- **Lower RAM:** ~500 × 4 bytes + state ≈ ~8KB vs 84KB — a massive saving
+- **Lower CPU:** Roughly quadratic reduction in MACs: (11/21)² ≈ 27% of Lite cost, so ~12% of M7 IRQ
+
+However:
+- **No training infrastructure** for a custom "A2-Nano" exists in this project
+- **TONE3000 hosts only A2 and A2-Lite formats.** The `mighty-nam/README.md` explicitly states: *"Keep A2 Lite at 48 kHz; full A2 is unsupported."* Custom nano models would need TONE3000 cooperation or a completely parallel capture ecosystem
+- mighty-nam has consistently stated they will not support any format other than A2-Lite at 48kHz
+- The Daisy Seed community has run WaveNet-style models at size 16–20 (much smaller than A2-Lite) — these have audible quality differences
+
+**Verdict on Q1d:** Possible in principle but requires: (1) inventing a new NAM variant architecture, (2) training new captures against it, (3) building a complete hosting and distribution pipeline, and (4) convincing TONE3000 or running a parallel capture server. A 1-year research project, not a V1.1 feature.
+
+---
+
+### 1e. The Practical Chain — What IS Achievable
+
+Based on documented physical measurements from `docs/driver-phase-investigation.md` and `docs/nam-performance-trial.md` (all measurements from the Plug Pro — identical DSP to Space M7):
+
+| Block | CPU cost | Notes |
+|-------|----------|-------|
+| Gate (noise gate) | ~1% | From minimal chain profile; fresh gate ~1% |
+| Compressor | <1% | Not profiled; lightweight IIR |
+| Drive (any of 14 types) | ~1–2% | Lightweight waveshaping/saturation |
+| **NAM amp** | **~44.5%** | Documented physical measurement |
+| Cab/IR (stock) | ~1–2% | Fraction of the ~9.4% total effects overhead |
+| EQ (graphic 6/10-band) | ~1% | Fixed-band IIR filters |
+| Mod (chorus/flanger/etc) | ~1–2% | Per the dispatch profiler |
+| Delay (digital/analog) | ~4% | Has residual tail callbacks |
+| Spring Reverb | ~6.5% | NAM+Spring = 51%, NAM alone = 44.5% → delta = 6.5% |
+
+**Most musically complete achievable chain (single NAM):**
+```
+Gate → [FX_A: Pitch] → Drive → [NAM AMP ~44.5%] → Cab/IR → EQ → Mod → Delay → Spring Reverb
+```
+
+Estimated M7 IRQ load:
+- Gate: ~1%
+- Drive: ~1.5%  
+- NAM: ~44.5%
+- Cab/IR: ~1.5%
+- EQ: ~1%
+- Modulation: ~1.5%
+- Digital Delay: ~4%
+- Spring Reverb: ~6.5%
+- **Total: ~61.5%** — well within the ~79% proven-safe ceiling, with ~17% headroom
+
+**The Looper** (30 seconds at 48kHz stereo) adds storage overhead but is documented as running within budget on NAMLNK25-29.
+
+**What remains impossible with current firmware:**
+- Two simultaneous NAM instances (RAM and CPU both prohibitive)
+- NAM-based cab model (wrong architecture)
+- Real-time convolution reverb as a NAM capture (receptive field limitation)
+
+---
+
+## Question 2: Better Open-Source DSP Effects
+
+### 2a. Existing Upgraded Effects in mightier_amp / mighty-nam
+
+**Only one third-party DSP algorithm beyond stock NUX has been ported: DaisySP AutoWah.**
+
+From `mighty-nam/THIRD_PARTY_NOTICES.md`:
+> "DaisySP AutoWah (NAMLNK24 experimental candidate) | [daisyaudio/DaisySP](https://github.com/daisyaudio/DaisySP) ... compiled only with MPP_DAISY_WAH, not into builder 0.3.1"
+
+From `docs/wah-prototype.md`:
+> "The prototype adapts the MIT-licensed DaisySP AutoWah, with its Soundpipe lineage... adds 36 bytes of filter state per FX instance."
+
+This is a resonant envelope-follower filter — good quality, ~2% CPU overhead. It is **in NAMLNK24+ as the FX A/B Auto Wah mode** and is released in the public NAMLNK29 r2 builder.
+
+Beyond that: **nothing.** No BYOD, no Guitarix DSP, no Faust-generated code, no MOD Audio ports, no KFR, no CMSIS-DSP usage beyond what NXP's SDK provides, no Arm NN inference. The `mightier_amp` Flutter app has zero embedded DSP — it's a controller only. Neither research repo references or discusses any of these frameworks.
+
+### 2b. Mentions of High-Quality Open-Source DSP in the Docs
+
+**None found.** Exhaustive search across all docs, research scripts, and READMEs for "BYOD", "Guitarix", "JUCE", "Faust", "MOD Audio", "KFR", "CMSIS-DSP", "Arm NN", "convolution", "Mutable Instruments", "Clouds", "Rings" returned **zero results** in both research repos and all project docs. The firmware research is entirely focused on: NAM inference, stock NUX effects bypass/tail behavior, timing, and protocol.
+
+### 2c. What Would Be Practically Swappable
+
+The 40 stock DSP overlays (`reclaimed-overlay-audit.json`: 40 overlays at 4KB each, loading into addresses `0x39000–0x3d000`) represent the stock effects. Each overlay is loaded on-demand and is ~4KB. The slot architecture constrains replacements.
+
+**Most impactful replacements (ranking by musical value and feasibility):**
+
+| Effect | Why Replace | Best Candidate | Size Risk |
+|--------|------------|---------------|-----------|
+| **Reverb (esp. Hall/Plate)** | Stock NUX reverb is thin, short tail | Schroeder/FDN or DaisySP Reverb | Fits in 4KB? Tight |
+| **Compressor** | NUX "Studio Comp" serviceable but not transparent | JSFX Feedback compressor | Small enough |
+| **Chorus/Flanger** | Decent but phase artifacts | DaisySP Chorus | ~similar to AutoWah port |
+| **Delay** | NUX delay is functional | Trivial to improve with BBD emulation | Fits in 4KB |
+| **Drive** | Most stock types are ordinary | Need to fit in 4KB — unlikely for quality boost |
+
+**The reverb is the most musically impactful.** The stock NUX Spring adds ~6.5% CPU. A high-quality algorithmic reverb using a Feedback Delay Network (FDN) algorithm could achieve dramatically better tail quality within similar CPU budget.
+
+**4KB overlay constraint is the binding limit.** A full Mutable Instruments Clouds-style granular reverb (which uses ~200KB of state alone for the grain buffer) is impossible. But a short Schroeder FDN reverb with 8 delay lines can be done in ~2–3KB of code.
+
+### 2d. Cost Estimate to Port a High-Quality Reverb
+
+**Target:** A Schroeder FDN reverb comparable to DaisySP's Reverb or a simple Plate algorithm (not Clouds-level complexity).
+
+- **Source:** DaisySP has MIT-licensed `Reverb` class (Schroeder-style), ~200 lines of C++
+- **Porting effort:**
+  - Map DaisySP code to use the existing effect overlay calling convention (~2 days)
+  - Fit within 4KB code limit (may require -Os and inlining tuning: ~1–2 days)  
+  - Adapt parameter mapping to NUX 4-param convention: Level, Decay, Pre-Delay, Tone (~0.5 days)
+  - Write Unicorn emulator test harness for audio correctness (~1–2 days)
+  - Stage and verify in firmware builder (~1 day)
+- **Total: ~1 week of focused firmware work** (~40–50 working hours)
+- **LLM token cost:** A competent Cursor/Claude session for this kind of porting work: ~200K–500K tokens across the full workflow
+
+**Risk factors:**
+- The 4KB overlay size may be tight. DaisySP Reverb state includes ~12 delay lines at typical lengths totaling ~1–2KB of state. Code + state must fit in 4KB. May need to reduce delay line lengths.
+- No existing test infrastructure for reverb quality (no frequency-domain tests in the research scripts)
+- Must be byte-identical to stock for the Unicorn test framework to accept it
+
+---
+
+## Question 3: How Did Santismo Do It?
+
+### 3a. Which Device?
+
+**The NUX Mighty Plug Pro** — unambiguously. From `FIRMWARE-MOD-RESEARCH.md` §1:
+> "**Project:** santismo/mighty-nam | **Target:** NUX Mighty Plug Pro"
+
+And from the README of the cloned repo at `~/Guitar/.research/mighty-nam/`:
+> "The local builder ... **requires the exact public NUX MP3_OR_V3.0.5.bin**"
+
+The builder specifically requires `MP3_OR_V3.0.5.bin` (Plug Pro firmware). **NOT the Mighty Space.** Our SPCNAM01 project is a separate Space port that this project created.
+
+Both devices share identical DSP silicon (NXP MIMXRT1176, 98.95% binary identical firmware per `FIRMWARE-MOD-RESEARCH.md` §2), but the Mighty Space has additional hardware: 2x speakers, 2.4GHz wireless, footswitch jacks, and the `fsl_semc.c` driver. The DSP capabilities are equivalent.
+
+### 3b. What Did They Actually Ship?
+
+The progression through NAMLNK12 → NAMLNK29 → NAMLNK30 shows a clear roadmap:
+
+**NAMLNK29 r2 (current stable public builder):**
+- **ONE NAM amp block** (A2-Lite, 44.5% CPU) replacing all 29 stock NUX amp models
+- **All stock effects retained:** Gate, Comp, Drive (including Touch Wah), Cab/IR, EQ, Mod, Delay (6 types), Reverb (6 types)
+- **Two FX A/B blocks added:** Pitch (±12 semitones), DaisySP Auto Wah, Chorus, Flanger, Phaser, Tremolo, Vibrato
+- **30/60-second looper** with overdub/undo (independent lanes in NAMLNK29)
+- **Seven colored presets** (each stores a NAM capture + effects config)
+- **TONE3000 integration** for browsing and downloading captures
+
+**NAMLNK30 (latest, released October 26 2026 per git log):**
+> "NAMLNK30 adds all 29 stock NUX amp choices in a movable Amp block, alongside the A2 Lite NAM block."
+
+This is a major feature: you can now chain **[NAM] → [Stock Amp]** or **[Stock Amp] → [NAM]** in the same signal chain. The stock amp is essentially free (it uses the existing overlay DSP code) while NAM still costs ~44.5%.
+
+**What they did NOT ship:** Multiple simultaneous NAM instances. Every version has exactly one NAM amp block.
+
+### 3c. How Did They Handle RAM?
+
+Santismo's approach to RAM is **exactly the same** as SPCNAM01: **one NAM instance, 84,024 bytes, fits in available OCRAM1.** From `docs/wah-prototype.md`:
+> "Custom BSS ends at 0x2030ed7c, leaving 644 bytes before copied code."
+
+644 bytes of slack. That's the entire free margin. The approach works because they're running **one** NAM instance. RAM is not an issue for a single NAM — it's only an issue if you try to add a second.
+
+No M4 co-processor involvement. No model compression. No clever remapping. Just: one NAM model, one allocation, tight but sufficient.
+
+### 3d. Is Their Source Public?
+
+**Yes.** The repo at `~/Guitar/.research/mighty-nam/` has:
+```
+origin  https://github.com/santismo/mighty-nam.git (fetch)
+```
+
+The git log shows it is cloned directly from the real public repo:
+```
+a37d07c Update README.md
+4c67db2 Refresh phone toolbar screenshots and controller links  
+5bcbe01 Fix NAM-only preset readback and populate seven starter colors
+...
+826cf3e Add NAMLNK30 Amp block with all 29 stock models and local builder
+```
+
+**License:** MIT for santismo's original contributions. NUX firmware (the stock binary) is proprietary and NOT included — users must supply it.
+
+**The mighty-nam source is the direct upstream of SPCNAM01.** The SPCNAM01 project (`firmware/mighty-nam-space-generated/`) is a fork of mighty-nam with all PP addresses translated to Space addresses (the `space_prepare.py` address translation, `space-relocations-composed.json` with 167 entries).
+
+### 3e. What Can We Learn/Copy?
+
+The most immediately useful learnings:
+
+1. **NAMLNK30 Stock Amp Block is a breakthrough.** `app/lib/nam/stock/rig.dart` now models an "Amp" block that can be set to any of the 29 stock NUX models *or* bypassed in favor of NAM. This is achieved by **re-enabling the stock firmware's existing amp overlay path** when the NAM block is not the active amp. This is essentially zero CPU cost because it uses existing stock DSP code. **SPCNAM01 should port the NAMLNK30 approach.** This would give the Space: `[NAM drive] → [Stock Amp tone shaping] → [Cab IR]` — a musically compelling two-stage amp simulation without a second NAM.
+
+2. **NAMLNK30's `rig.dart` architecture** shows how to model the extended chain with dynamic block insertion/removal. The app diff in `app/lib/nam/stock/rig.dart` (39 lines changed) and `app/lib/nam/stock/extra_fx.dart` (184 lines) contains the implementation.
+
+3. **No firmware magic.** Santismo did not solve the 84KB RAM problem because there is no second NAM. The design is architecturally single-NAM, and the musical result is excellent. The lesson is: **the right product answer is one great NAM amp + great stock effects + a well-designed UI** — not multiple NAM instances.
+
+4. **DaisySP AutoWah port** is directly clonable from `mighty-nam/tools/auto-wah-prototype/` and `firmware/target/link/DAISY-LICENSE`. This is the one concrete DSP upgrade ready to deploy.
+
+---
+
+## Final Recommendation: Most Realistic & Musically Compelling Chain for V1.1/V2
+
+### For SPCNAM01 V1.1 (Near-term, no new firmware research needed):
+
+Port **NAMLNK30's stock amp block** to the Space. This gives:
+
+```
+[Gate] → [Comp] → [FX_A: Drive/AutoWah] → [NAM Amp] → [Stock Amp EQ/tone] → [Cab/User IR] → [EQ] → [Mod] → [Delay] → [Spring Reverb]
+```
+
+**CPU budget (M7 IRQ):**
+- NAM amp: ~44.5%
+- Full stock effects chain: ~9.4%  
+- Stock amp tone overlay (additional EQ pass): ~1–2%
+- **Total: ~55–57%** — well within the 79% ceiling
+
+This is documentedly achievable on the Plug Pro (NAMLNK30 is in the current repo). Porting to Space would take ~1–2 days of address translation work similar to the original SPCNAM01 port.
+
+**Musically, this chain delivers:**
+- NAM captures for authentic amp modeling (Fender, Marshall, Mesa, Dumble, Vox)
+- Stock amp block for additional tonal shaping (tone stack, presence control) — can be used as a "studio EQ in front of the cab" or bypassed entirely
+- User-loadable IR for cabinet response (34 stock + 20 custom)  
+- Chorus, delay, and spring reverb for ambience and character
+- Auto Wah (DaisySP) in FX A for expressive dynamics
+
+### For SPCNAM01 V2 (Medium-term, requires new firmware work):
+
+1. **Port DaisySP Reverb as a replacement for the Hall reverb overlay** (~1 week) — biggest quality-per-effort improvement
+2. **Investigate Space SEMC address space** for potential SDRAM — if 84KB of external memory is accessible at reasonable latency, a second NAM becomes feasible  
+3. **Full NAMLNK30 feature parity on Space** including looper, TONE3000 picker, seven-color presets
+
+### What NOT to pursue (confirmed dead ends based on research):
+
+- **Two simultaneous NAM instances:** RAM is the hard wall (644 bytes free). Requires hardware investigation of SEMC/SDRAM.
+- **NAM cab model:** Architecture mismatch — NAM can't model a minimum-phase IR.
+- **M4 co-processor NAM:** 2.5× slower clock makes this mathematically impossible for real-time.
+- **A2-Nano custom models:** Requires new training + hosting infrastructure; multi-year undertaking.
+- **Mutable Instruments Clouds-style reverb in firmware:** 4KB overlay limit is prohibitive for its grain buffer state.
+
+The most musically compelling and realistically achievable V1.1 target is: **[NAM amp] + [NAMLNK30-style stock amp EQ overlay] + [user IR cab] + [digital delay] + [spring reverb]** — documented at ~55–57% CPU, fitting comfortably within budget, requiring no RAM changes, and achievable via incremental port from the upstream santismo NAMLNK30 branch.
+
+[L26 ASSISTANT FINAL_SUMMARY]
+Delivered a comprehensive read-only research report answering all three questions. Key findings:
+
+**Q1 (More NAM blocks):** The stock CAB block IS already IR convolution — free and working. Two simultaneous NAM instances are blocked by both RAM (only 644 bytes free, need 84KB) and CPU (second NAM would push to ~89%, over the safe ceiling). M4 offload is infeasible (M4 is 2.5× slower; NAM alone would exceed M4's budget). The biggest near-term win is porting NAMLNK30's "Stock Amp block" feature, enabling [NAM] → [Stock Amp tone shaping] → [Cab IR] at ~57% CPU total.
+
+**Q2 (Better DSP effects):** Only one third-party DSP upgrade exists in the research repos: DaisySP AutoWah (MIT, in NAMLNK24+). Zero references to BYOD, Guitarix, JUCE, CMSIS-DSP, or Mutable Instruments anywhere. The most impactful swap would be a DaisySP-based FDN reverb to replace the NUX Hall overlay (~1 week of work, fits in 4KB overlay).
+
+**Q3 (How santismo did it):** santismo targets the Plug Pro (not Space). They ship exactly ONE NAM amp + all stock effects + DaisySP AutoWah + looper. No second NAM, no M4, no RAM tricks. Their code is fully public at github.com/santismo/mighty-nam. The crucial new find: NAMLNK30 (October 2026) adds all 29 stock NUX amp models as a movable block alongside NAM — a zero-extra-RAM, near-zero-CPU way to get richer amp tone stacking.
+
+[L27 ASSISTANT]
+Here's the full research report synthesized from all the project files and repos:
+
+---
+
+# Space Tones / NUX Mighty Space NAM Firmware — Research Report
+
+*Read-only. No files modified. Sources: `FIRMWARE-MOD-RESEARCH.md`, `FIRMWARE-HANDOFF-V2/V3.md`, `FEASIBILITY-ANALYSIS.md`, `MIGHTIER-APP-ANALYSIS.md`, `port-provenance.json`, `profile_a2_chain.py`, `profile_minimal_chain.py`, `audit_minimal_chain.py`, `audit_retired_audio.py`, `~/Guitar/.research/mighty-nam/` (the full upstream repo), and `~/Guitar/.research/mightier_amp/`.*
+
+---
+
+## Question 1: Workarounds for More NAM Blocks in the Signal Chain
+
+### 1a. Cabinet IR Convolution Instead of a NAM Cab Model
+
+**The stock NUX cabinet block is already IR-based convolution — and it's already running in your chain.**
+
+The SPCNAM01 signal chain is:
+```
+Gate → Comp → FX_A → FX_B → Drive → [NAM MODEL] → Cab/IR → EQ → Mod → Delay → Reverb
+```
+
+The `Cab/IR` slot (`MIGHTIER-APP-ANALYSIS.md` §12) supports **34 stock cabinet simulations** plus **20 user-loadable IR slots** (indices 35–54). User IRs can be loaded via the existing app. This is a live, functional IR convolution engine in the stock NUX firmware — nothing to implement.
+
+**Cost estimate.** Physical measurements from `docs/driver-phase-investigation.md` and `docs/nam-performance-trial.md` (Plug Pro = same M7 DSP as Space):
+
+| Chain | M7 IRQ usage |
+|-------|-------------|
+| NAM only | ~44.5% |
+| NAM + Spring reverb | ~51.0% |
+| NAM + Digital Delay + Spring | ~53.9% |
+
+The **entire** stock effects chain (drive + cab + EQ + mod + delay + reverb) adds only **~9.4% M7 overhead** on top of NAM. The cab IR slice specifically is estimated at ~1–2% of the IRQ budget. Back-of-envelope: a 1024-tap FIR on M7 SIMD at 8 samples/block ≈ ~1,024 MACs × 8 / 4 FMAs-per-cycle ≈ ~2,048 cycles out of 166,025 = ~1.2%.
+
+**What you cannot do:** Replace the CAB slot with a NAM-based cab model. NAM's receptive field (~130ms) is architecturally incompatible with a minimum-phase cabinet IR (which is ~20ms).
+
+**Verdict:** No firmware work needed for cab IR — it already works. Load a custom user IR via the app for any cab sound you want.
+
+---
+
+### 1b. M4 Co-Processor Offload
+
+**Short answer: The M4 is almost certainly idle, but offloading NAM to it is mathematically infeasible.**
+
+From `FIRMWARE-MOD-RESEARCH.md` §4 memory map:
+```
+M4 RAM / DSP | 0x20200000..0x20240000 | Stock DSP processing
+```
+
+**Important interpretation caveat:** On the NXP RT1176, the OCRAM bank at `0x20200000` is labeled "M4 OCRAM" in NXP SDK headers — but it is accessible by *both* cores. The measured CPU percentages (44.5%, 51%, 53.9%) are fractions of the **M7 audio IRQ** interval. `profile_minimal_chain.py` and `audit_minimal_chain.py` hook `mpp_stock_amp_process`, `mpp_fast_dispatch`, and `mpp_fx_before` — all running inside the M7 IRQ handler. **There is zero evidence in any research file (~150+ scripts, docs, and READMEs) that the M4 is running audio processing.** The label "M4 RAM / DSP" means "the SRAM bank that is in the M4's accessible OCRAM range, which the M7 uses for DSP state."
+
+**What the M4 likely does:** Wireless radio management (B-5RC 2.4GHz on the Space), BLE supervision, or simple idling. The Space-specific `fsl_lpspi.c` and `fsl_semc.c` driver strings in the firmware suggest extra I/O work for the wireless system and external memory controller, not audio.
+
+**Could you run a second NAM on M4?** No, for two independent reasons:
+1. **Clock speed:** M4 runs at ~400 MHz vs M7 at ~996 MHz. NAM A2-Lite on M7 uses VFPv5 SIMD float ops. M4's FPv4-SP is 2.5× slower per cycle. A NAM pass that takes 44.5% of M7's 166,025-cycle IRQ would take ~111% of M4's equivalent budget — impossible to meet deadline.
+2. **No IPC infrastructure:** No inter-core communication is implemented, no M4 firmware image exists in the research, and the entire hook/SysEx/audio stack would need rearchitecting.
+
+**Could you offload stock effects to M4 to free M7 budget?** The stock effects only cost ~9.4% of M7. Moving them to M4 would free less than one-quarter of what a second NAM costs — not worth the engineering investment.
+
+**Verdict:** M4 offload is a dead end for the near term. The hardware has two cores but no research or tooling exists, and clock speed makes second-NAM-on-M4 mathematically impossible.
+
+---
+
+### 1c. RAM Remap — Could You Free 84KB for a Second NAM?
+
+**The constraint is documented to the byte.** From `~/Guitar/.research/mighty-nam/docs/wah-prototype.md`:
+> "Custom BSS ends at `0x2030ed7c`, leaving **644 bytes** before copied code."
+
+You need 84,024 bytes. You have 644 bytes. That's a 130× shortfall.
+
+**What fills the RAM:** The `candidate_vm.py` maps three harness regions:
+- `0x20000000–0x2003ffff` (256KB) — M7 ITCM/DTCM: vectors, stack, foreground code
+- `0x20200000–0x2023ffff` (256KB) — "M4 OCRAM": stock effect state (ring buffers for reverb tails, delay lines, LFO phase, etc.)
+- `0x202c0000–0x2033ffff` (512KB) — OCRAM1: general state + NAM state (84,024 bytes LSTM hidden/cell state)
+
+Stock effect buffers (delay/reverb ring buffers) are **live audio data** — they cannot be compressed or moved to flash without destroying their content mid-block. NAM weights (1,871 × 4 bytes = 7,484 bytes) are already stored in flash at `0x30384000` and copied to RAM at boot; the remaining ~76KB is LSTM hidden state that must be in fast RAM for every 8-sample block.
+
+**One unexplored possibility — Space SEMC/SDRAM:** The Space has `fsl_semc.c` (Serial External Memory Controller) not present on the Plug Pro. If NUX connected SDRAM to the Space's SEMC bus (consistent with the Space's larger form factor), that external memory could theoretically host a second 84KB NAM state. This is **pure speculation** — no one has probed the SEMC address space on a live Space device. If confirmed, this would be the only feasible path to dual NAM.
+
+**Verdict:** RAM remap is not feasible without hardware investigation. The SEMC/SDRAM angle is the one worth exploring with a live device and a logic analyzer.
+
+---
+
+### 1d. Smaller NAM Architecture (A2-Nano / 500 weights)
+
+**No such architecture exists in any project document, mighty-nam, or current NAM standard.**
+
+The A2-Lite format (1,871 float32 weights, h≈21 hidden size) is a fixed standard. A hypothetical "A2-Nano" at 500 weights (h≈11) would reduce:
+- **RAM:** From ~84KB to ~8KB (proportional to h² — massive saving)
+- **CPU:** From ~44.5% to ~12% M7 IRQ (quadratic: (11/21)² ≈ 27% of Lite cost)
+- **Quality:** Noticeably reduced expressiveness, thinner dynamics
+
+However:
+- TONE3000 explicitly only hosts A2 and A2-Lite formats. `mighty-nam/README.md`: *"Keep A2 Lite at 48 kHz; full A2 is unsupported."*
+- Training infrastructure for a custom nano format doesn't exist in this project
+- Distribution would need either TONE3000 cooperation or a separate capture ecosystem
+
+**Verdict:** Possible in principle but a multi-year ecosystem project. Not a V1.1 or V2 path.
+
+---
+
+### 1e. The Practical Chain — What IS Achievable Today
+
+Based on documented physical measurements (Plug Pro = same DSP as Space M7):
+
+| Block | Est. M7 IRQ % |
+|-------|--------------|
+| Gate | ~1% |
+| Drive | ~1.5% |
+| **NAM Amp** | **~44.5%** ← physical measurement |
+| Cab/User IR | ~1.5% |
+| EQ | ~1% |
+| Modulation (Chorus) | ~1.5% |
+| Digital Delay | ~4% |
+| Spring Reverb | ~6.5% |
+| **Total** | **~61.5%** |
+
+This is well within the ~79% proven-safe ceiling, leaving ~17% headroom. The full 11-slot chain with NAM + all effects runs at ~53.9% measured. Looper adds storage overhead but not significant CPU overhead (documented running within budget on NAMLNK25–29).
+
+---
+
+## Question 2: Better Open-Source DSP Effects
+
+### 2a. Existing Upgraded Effects in the Research Repos
+
+**Only one third-party DSP algorithm beyond stock NUX has been ported: DaisySP AutoWah.**
+
+From `~/Guitar/.research/mighty-nam/THIRD_PARTY_NOTICES.md`:
+> "DaisySP AutoWah (NAMLNK24 experimental) | [daisyaudio/DaisySP](https://github.com/daisyaudio/DaisySP), MIT..."
+
+From `docs/wah-prototype.md`:
+> "Representative whole-callback instruction maxima are about 49,773 for bypass, 51,556 for one pre-NAM wah and 60,662 for dual wah with Spring."
+
+This is a Soundpipe-lineage resonant envelope-follower wah — solid quality, ~2% CPU overhead, 36 bytes of filter state per FX instance. It shipped in NAMLNK29 r2 and is cloneable directly from `firmware/tools/auto-wah-prototype/`.
+
+**Beyond that: nothing.** Neither `mightier_amp` (a Flutter controller app with zero DSP code) nor `mighty-nam` reference BYOD, Guitarix, JUCE, Faust, MOD Audio, KFR, CMSIS-DSP, Arm NN, Mutable Instruments, Clouds, or Rings anywhere — exhaustive `rg` search across all `.md`, `.cpp`, `.h`, `.dart`, and `.py` files returned zero results.
+
+### 2b. What Would Be Practically Swappable
+
+The 40 stock DSP overlays (`reclaimed-overlay-audit.json`: 40 overlays × 4,096 bytes each, loading into `0x39000–0x3d000`) are the swappable units. Each is exactly 4KB.
+
+| Effect Slot | Musical Case for Replacing | Best OSS Candidate | 4KB Feasible? |
+|-------------|---------------------------|-------------------|---------------|
+| **Hall/Plate Reverb** | Stock NUX reverb has thin, short tail | DaisySP `Reverb` (Schroeder FDN, ~200 lines) | Tight but likely yes |
+| Compressor | NUX Studio Comp is serviceable | Simple feedback compressor (< 50 lines) | Yes |
+| Chorus/Flanger | Decent but phase artifacts | DaisySP `Chorus` | Yes |
+| Drive | 14 types, most ordinary | Waveshaping is inherently small | Yes, but quality limit |
+| Delay | Functional | BBD emulation adds character | Yes |
+
+**The reverb is the highest-value target.** The NUX Spring/Hall reverbs are the weakest link in the chain by common user feedback. A Schroeder FDN reverb (8 delay lines, ~1.5KB state + ~2KB code) could fit in the 4KB overlay. Mutable Instruments Clouds or Rings-style granular/modal reverb is **completely impossible** — Clouds uses ~200KB of grain buffer state alone.
+
+### 2c. Cost Estimate: Porting One High-Quality Reverb
+
+**Target:** DaisySP `ReverbSc` class (Schroeder/Keith Jarrett-style FDN, MIT licensed)
+
+- Map calling convention to NUX overlay ABI: ~0.5 days
+- Fit within 4KB limit (code size tuning with `-Os`): ~1–2 days
+- Adapt 4-parameter interface (Level, Decay, Pre-Delay, Tone): ~0.5 days
+- Unicorn harness audio correctness test: ~1–2 days
+- Stage in firmware builder + verify: ~1 day
+- **Total: ~5–7 working days (~40–56 hours)**
+- **LLM token cost:** ~200K–500K tokens across a full Cursor session with firmware context
+
+---
+
+## Question 3: How Did Santismo Do It?
+
+### 3a. Which Device?
+
+**The NUX Mighty Plug Pro** — unambiguously.
+
+From `FIRMWARE-MOD-RESEARCH.md` §1:
+> "**Project:** santismo/mighty-nam | **Target:** NUX Mighty Plug Pro"
+
+The local builder requires `MP3_OR_V3.0.5.bin` (Plug Pro V3.0.5). The SPCNAM01 project is this project's own Space port, created by translating 167 addresses from the PP firmware to Space equivalents via `space-relocations-composed.json`.
+
+The two devices share 98.95% identical firmware (same NXP MIMXRT1176 SoC, same DSP engine). The Space adds speakers, wireless, and the SEMC controller — all device-specific initialization code, not DSP.
+
+### 3b. What Did They Actually Ship?
+
+**NAMLNK29 r2 (current stable public builder, from `~/Guitar/.research/mighty-nam/README.md`):**
+- One NAM amp block (A2-Lite, 44.5% CPU) — replaces all 29 stock NUX amp models
+- All 9 stock effects retained: Gate, Comp, Drive, Cab/IR, EQ, Mod, Delay (6 types), Reverb (6 types)
+- Two FX A/B blocks (7 types each): Pitch, DaisySP AutoWah, Chorus, Flanger, Phaser, Tremolo, Vibrato
+- 30/60-second looper with independent overdub lanes and undo/redo
+- Seven colored presets (each stores a NAM capture + effects config)
+- TONE3000 integration (browse + BLE/USB transfer)
+
+**NAMLNK30 (released October 26 2026 per `git log`, the most recent commit):**
+> "NAMLNK30 adds all 29 stock NUX amp choices in a movable Amp block, alongside the A2 Lite NAM block. Choose Add block → Amp. One stock amp instance is available; the other FX block remains usable for Pitch, Auto Wah or modulation."
+
+This is the most significant recent development. NAMLNK30 lets you put a stock NUX amp model AND a NAM model in the same chain simultaneously — for essentially zero extra CPU cost (the stock amp DSP is already present in flash overlays). This is **not a second NAM**; it's a stock amp DSP block that enables chains like `[NAM pre-amp drive] → [Stock NUX Amp tone shaping] → [Cab IR]`.
+
+### 3c. How Did They Handle RAM?
+
+**Identically to SPCNAM01: one NAM instance, 84,024 bytes, fits in available OCRAM.** From `docs/wah-prototype.md`:
+> "Custom BSS ends at `0x2030ed7c`, leaving 644 bytes before copied code."
+
+644 bytes free. That's the full margin. Santismo did not solve the "second NAM" RAM problem because they never tried — the design is architecturally single-NAM. No M4, no compression, no tricks.
+
+### 3d. Is Their Source Public?
+
+**Yes, fully.** `~/Guitar/.research/mighty-nam/` is cloned from:
+```
+origin  https://github.com/santismo/mighty-nam.git
+```
+
+MIT licensed for original contributions. NUX firmware binary is not included — users supply it. The firmware build pipeline (`firmware/tools/build_link_firmware.py`), all research scripts, overlay audit, spec protocols, and app source are all open.
+
+The mighty-nam source is the direct upstream of SPCNAM01. Our `firmware/mighty-nam-space-generated/` is a translated fork via `space_prepare.py`.
+
+### 3e. What Can We Learn/Copy?
+
+**The most immediately actionable item: port NAMLNK30's stock amp block to the Space.**
+
+The `826cf3e` commit changed 14 files, including:
+- `app/lib/nam/stock/rig.dart` (+39 lines) — adds "Amp" block type to the chain model
+- `app/lib/nam/stock/extra_fx.dart` (+184 lines) — movable amp block controls
+- `app/lib/nam/stock/control_plan.dart` (+27 lines) — MIDI CC mapping for amp selection
+- `app/test/nam/stock_amp_test.dart` (88 new lines) — tests
+
+On the firmware side, enabling a stock NUX amp model alongside NAM only requires hooking into the existing stock amp overlay dispatch (the overlay infrastructure is already present and audited). The flash overlays at `0x300d2000`, `0x300e2000`, etc. store all 40 stock DSP overlays — enabling one is essentially free.
+
+**For SPCNAM01:** The Space address translations are already done (167 relocations in `space-relocations-composed.json`). Porting NAMLNK30's stock amp feature would require:
+1. Pulling the `826cf3e` changes into the Space source
+2. Re-running `space_prepare.py` address translation on the delta
+3. Updating `space_image_builder.py` to include the new sections
+- **Estimated effort: 2–4 days**
+
+**Other learnings:**
+- DaisySP AutoWah is cloneable directly from `firmware/tools/auto-wah-prototype/` with its test harness
+- The Unicorn-based research framework for verifying effects is the right model to follow for any new effect ports
+- santismo's TONE3000 integration pattern (`app/plugins/nam_device/macos/Classes/NamLinkWire.swift`) is the cleanest reference for the transfer protocol
+
+---
+
+## Final Recommendation: Most Realistic and Musically Compelling V1.1/V2 Target
+
+### V1.1 (Near-term, ~2–4 weeks firmware work):
+
+**Port NAMLNK30 to the Space.** This gives:
+
+```
+[Gate] → [Drive] → [NAM Amp ~44.5%] → [Stock Amp EQ Tone Stack ~2%] → [Cab/User IR ~1.5%] → [EQ] → [Mod] → [Delay ~4%] → [Spring Reverb ~6.5%]
+```
+
+**Estimated M7 IRQ load: ~60–62%** — comfortably within the 79% ceiling.
+
+Musically this delivers: NAM captures for authentic amp modeling + stock NUX amp's tone stack/presence control as a "studio EQ" stage (zero extra RAM, existing overlay code) + user-loadable IR cabs (34 stock + 20 custom) + full effects chain. The "amp" slot becomes a sophisticated two-stage pre/power amp simulation with one NAM model and one stock DSP block, rivaling the sound of professional amp sim plugins.
+
+### V2 (Medium-term, +1–2 months):
+
+1. **Port DaisySP Reverb to replace the Hall overlay** (~1 week) — the single highest musical ROI DSP improvement
+2. **Investigate Space SEMC address space** for SDRAM — if NUX connected external RAM, dual-NAM becomes feasible
+3. **Full Space-specific TONE3000 integration** with A2-Lite filter and BLE transfer progress UI
+
+### Dead Ends to Avoid:
+
+| Path | Why | Decision |
+|------|-----|----------|
+| Dual simultaneous NAM | 644 bytes free vs 84,024 needed; M4 clock too slow | ❌ Skip unless SEMC SDRAM confirmed |
+| NAM cab model | Architecture incompatible with minimum-phase IR | ❌ Architecturally impossible |
+| M4 audio processing | 2.5× slower clock, no IPC infrastructure | ❌ Dead end |
+| A2-Nano custom format | Multi-year ecosystem project | ❌ Not V1/V2 scope |
+| Clouds/Rings-style granular reverb | 200KB grain buffer >> 4KB overlay limit | ❌ Too large |

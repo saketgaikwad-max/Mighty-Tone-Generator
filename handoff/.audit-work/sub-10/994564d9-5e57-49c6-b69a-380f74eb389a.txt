@@ -1,0 +1,577 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: 994564d9-5e57-49c6-b69a-380f74eb389a.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/994564d9-5e57-49c6-b69a-380f74eb389a.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 10, 2026, 3:54 PM (UTC+5:30)</timestamp>
+<user_query>
+You are doing a comprehensive feature validation audit for the Space Tones Flutter app. The UI mockups are a design-language reference and layout guide — they are NOT the source of truth for features. Your job is to cross-reference every feature shown in the mockup against the actual project requirements and output a validated feature matrix.
+
+Project root: /Users/saket.gaikwad/Guitar/
+
+---
+
+## STEP 1: Read all source-of-truth documents
+
+Read these in order (they define what the app SHOULD do):
+
+1. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FEASIBILITY-ANALYSIS.md`
+2. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/MIGHTIER-APP-ANALYSIS.md`
+3. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md`
+4. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V2.md`
+5. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/PROJECT-PLAN.md` (if exists)
+6. `/Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md`
+7. `/Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md`
+8. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/BUILD-STATUS.md`
+
+---
+
+## STEP 2: Catalog all features shown in the mockup
+
+Read the mockup HTML to extract the feature inventory:
+`/Users/saket.gaikwad/Guitar/mighty-tone/mockups/index.html`
+
+For each screen (Amp, Patches, NAM Library, Drums & Loop, Settings), list every interactive element and feature shown.
+
+Also read the design feedback file for items that were added:
+`/Users/saket.gaikwad/Guitar/mighty-tone/mockups/DESIGN-FEEDBACK.md`
+
+---
+
+## STEP 3: Apply architectural truth from the project conversation
+
+These architectural decisions were made during the conversation and OVERRIDE anything older in the docs:
+
+1. **All-NAM signal chain**: Every slot (gate, comp, drive, amp, cab, mod, delay, reverb) = NAM capture from TONE3000. No stock NUX DSP.
+2. **Firmware-baked PEQ**: One parametric EQ slot is always available in the chain — 4-band AND 10-band variant. Per-band: freq_hz, gain_db, Q. This is DSP in firmware, NOT a NAM capture.
+3. **TONE3000 library**: App browses live TONE3000 API (OAuth PKCE). User can download any capture to phone. Can load any capture into any chain slot.
+4. **Presets**: Store full chain config (which captures in which slots + PEQ settings). 7 hardware slots on amp + unlimited on phone (Hive). Can be synced to/from TONE3000.
+5. **Optimize chain**: App sends a reorder command to firmware that sets canonical order: gate → comp → drive → amp → cab → eq → mod → delay → reverb.
+6. **Stereo split**: The signal chain can be split into two parallel paths (A/B). This was requested (design feedback F008). Needs firmware support — flag it as 'needs firmware validation'.
+7. **Add block flow**: Tap + in chain → opens TONE3000 live browse → pick capture → loads into slot.
+8. **No stock NUX effects**: The 'Optimize Chain' and 'Add Effect' flows show ONLY NAM captures, never stock NUX DSP names.
+9. **Drums/Looper/Metronome**: Stock NUX functionality — these DO use the native NUX amp's built-in drum machine and looper. This is separate from NAM signal chain. Validate whether the current firmware (SPCNAM01) still passes through drum/looper functionality.
+10. **BLE MIDI only**: No USB, no WiFi. App talks to amp only via BLE MIDI SysEx.
+
+---
+
+## STEP 4: Feature validation matrix
+
+For every feature found in the mockup, produce a row in the matrix:
+
+| Screen | Feature | Status | Notes |
+|--------|---------|--------|-------|
+| Amp | Signal chain zig-zag layout | ✅ Keep | Correct for mono |
+| Amp | Stereo split (⇌ STEREO button) | ⚠️ Needs firmware check | F008, firmware may not support parallel NAM chains |
+| ... | ... | ... | ... |
+
+**Status values:**
+- ✅ Keep — feature is correct, aligns with requirements
+- ⚠️ Needs change — feature exists but needs modification (explain)
+- ❌ Remove — feature is wrong/irrelevant/misleading (explain why)
+- 🔧 Missing — feature should be in the app but isn't in the mockup (explain what to add)
+- 🔬 Firmware check — feature requires firmware capability not yet confirmed
+
+---
+
+## STEP 5: Flag the following specific items explicitly
+
+Regardless of the matrix, explicitly call out:
+
+1. **Stereo split signal chain**: Is this feasible given current firmware? What would it take? Should it be in V1 or deferred?
+2. **Drums / Looper / Metronome**: Does SPCNAM01 firmware still support the stock NUX drum machine? Or does replacing the DSP pipeline break it?
+3. **Optimize Chain**: Is the canonical order (gate→comp→drive→amp→cab→eq→mod→delay→reverb) correct from a sound engineering standpoint? Are there any exceptions (e.g. some players want drive AFTER amp)?
+4. **Output / CPU meters**: Can the app actually read these in real time from the amp via BLE? What SysEx command is needed?
+5. **QR code share/load for presets**: Is this feasible? How would it work (QR encodes the 125-byte preset? Or a TONE3000 cloud link?)?
+6. **Tuner**: Was this mentioned in the docs? Is it feasible via BLE? Should it be in V1?
+7. **Tone Generator / AI tab**: Any mention in docs? Scope?
+8. **Firmware version banner**: How does the app detect SPCNAM01 vs stock firmware?
+9. **'To Mobile' / phone storage**: Are there file system permission requirements for storing .nam files on iOS/Android?
+10. **Bank color assignment**: Do the 7 bank slot colors (Red, Orange, Yellow, Green, Teal, Blue, Purple) map to the NUX hardware bank system or are they app-only?
+
+---
+
+## OUTPUT
+
+Return a clean markdown report with:
+1. Executive summary (3-5 bullets: what's well-aligned, what's biggest gaps)
+2. Full feature validation matrix (all screens)
+3. The 10 specific callouts from Step 5
+4. A prioritized list of changes needed before V1 launch
+5. Features to defer post-V1
+
+Do NOT modify any files. Read-only analysis only.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading all the source-of-truth documents and the mockup files in parallel.
+
+[L4 ASSISTANT]
+Now let me read the mockup HTML and design feedback files. Let me also check if PROJECT-PLAN.md exists.
+
+[L6 ASSISTANT]
+Now let me read the actual mockup HTML to do the feature inventory. The file is 1195 lines according to the docs, so let me read it.
+
+[L8 ASSISTANT]
+Now I have all the information I need to build a comprehensive feature validation matrix. Let me compile everything into the report.
+
+Key findings from reading the docs and mockup:
+
+**Signal Chain Architecture Truth:**
+According to FEASIBILITY-ANALYSIS.md (Critical Misconception Alert section), the SPCNAM01 firmware signal chain is:
+```
+Gate → Comp → FX_A → FX_B → Drive → [NAM MODEL] → Cab/IR → EQ → Mod → Delay → Reverb
+```
+Only the NAM MODEL slot is a NAM capture. All other effects are stock NUX DSP.
+The docs also say the project was framed as "all-NAM," with CLAUDE.md listing eleven slots, gate through reverb, and other slots pulling from the stock NUX catalog. The mockup, by contrast, only shows a simplified seven-block chain without FX_A, FX_B, or Drive.
+
+I'm checking the mockup's chain data next, and it defines seven blocks (gate, comp, NAM, cab, EQ, delay, reverb) with their parameters. That means FX_A, FX_B and Drive are absent from the mockup.
+
+I'm checking the EQ block next: the mockup gives it Freq/Gain/Q controls, but the firmware only offers fixed-center 6- and 10-band graphic EQs plus High/Low Cut, so a true parametric EQ would need firmware changes. I'm also noting that the mockup's BOOST and MODE controls on every FX block don't map to any firmware feature I've found so far.
+
+I'm checking the on-screen meter and stereo claims against the firmware notes now. The firmware doesn't expose live output levels or CPU load over BLE, so those readouts can't be live. The "7/14 slots" figure looks wrong since the firmware has seven. The stereo toggle is only visual, because parallel NAM chains aren't supported. I'm also starting to look at whether the QR share buttons can work, since NAM presets are 8192 bytes and that's above the QR capacity.
+
+Next I'm checking the drum machine, metronome and looper against the firmware notes, since those are stock NUX features and I need to confirm SPCNAM01 keeps them. I'm also confirming the firmware detection banner in Settings, which looks feasible, and looking at the Tuner entry, which the firmware can support through NU SysEx from NAMLNK15 onward, with the mockup just using a chevron to open a sub-page.
+
+Now I'm drafting the validation matrix, starting with the AMP screen features and checking each one's status against the firmware notes.
+
+Now I'm going through the AMP screen's meters and patch controls, checking each against the firmware. The output and CPU meters need changes, since the firmware doesn't report those values. Patch navigation, the name tile, the meta label and the volume fader all look workable as they are.
+
+Now I'm filling in the AMP screen's action buttons and bank controls in the validation matrix, and checking the signal chain layout against the 11-slot firmware chain.
+
+Now I'm going through the rest of the AMP screen's table, covering the signal chain's missing slots, the stereo toggle, the add-block control, the LED indicators, and the NAM block's styling.
+
+Now I'm going through the rest of the AMP screen's table, marking the EQ curve as needing interactive graphic EQ knobs, and flagging the band switcher and "Parametric EQ" label for removal since the firmware only has graphic EQ.
+
+Now I'm checking the BOOST and MODE controls, which look like UI inventions with no matching firmware parameter, and the Optimize reorder, which does map to valid firmware link commands. I'm also starting the PATCHES screen, where the Patch Library module is kept and the "7 slots" count matches the NS SysEx limit.
+
+Now I'm working through the NAM LIBRARY screen's table, which is a markdown table of features, statuses and notes for the validation matrix.
+
+Now I'm working through the NAM LIBRARY table, checking the storage figures against the firmware's slot limits and the 7,484-byte preset size.
+
+Now I'm filling in the NAM LIBRARY table's remaining rows, the device-versus-mobile tags and the missing delete, download-progress and offload flows, and I'm starting the DRUMS & LOOP table.
+
+Now I'm checking the DRUMS & LOOP rows, mapping the mode switcher, BPM display and tap controls to firmware parameters, and noting that TAP has no averaging logic yet.
+
+Now I'm going through the DRUMS & LOOP table's remaining rows, checking the volume, bass, mid and treble faders against their CC mappings, and the metronome and looper modules against the firmware.
+
+Generating the settings screen table...
+
+Now I'm checking the settings rows that remain, such as the USB routing sub-page, which is relevant for recording but is a scope question, and the Appearance option, where light mode isn't planned.
+
+Now I'm working through the stereo signal chain callout. The firmware keeps a mono path and doesn't expose where the signal turns stereo, so the STEREO button can only be a visual toggle for V1, with true parallel A/B chains deferred to V2+.
+
+I'm checking whether the drums and looper survive the SPCNAM01 firmware changes. The NAM injection sits in separate regions from the stock drum patterns and looper state, so those should still work, though I'd want hardware testing to confirm it since the firmware checks don't cover the drum machine. Next I'm turning to the Optimize Chain canonical order.
+
+I'm checking the proposed canonical chain against standard sound-engineering order for the 11-slot NAM layout. Gate and compression come first, then the drive and NAM amp stages, with cab, EQ, modulation, delay and reverb after them.
+
+Now I'm weighing the output and CPU meters against what the firmware actually exposes, and I'm leaning toward static proxies: master volume for output, and effect count plus buffer size for CPU, since no real-time metering comes over BLE.
+
+Now I'm working through the tuner callout, which the docs cover in MIGHTIER-APP-ANALYSIS.md section 13: it runs over NU SysEx on NAMLNK15 and later.
+
+I'm checking the tuner's details against the docs: it runs over NU SysEx on NAMLNK15 and later, and the mockup only has a Tuner row with "440 Hz" and a chevron, so the sub-page still needs building. Next is the Tone Generator tab, which the handoff says isn't in this mockup and is planned as a sixth tab, and which the feasibility analysis rates as hard and deferred to V2.
+
+Now I'm covering the firmware version check: detection is rated easy, and the app would read the device identity to tell stock firmware from SPCNAM01, warning the user and disabling NAM features if it finds stock.
+
+Now I'm looking at what the phone-side storage needs: iOS document-picker permissions and file sharing, Android's read and write storage permissions, and the fact that `.nam` files are small binaries of about 7 to 8 KB. I plan to use `path_provider` for the app's own documents folder and `file_picker` for user-visible exports, with Hive handling local state.
+
+Now I'm checking the bank colors against the mighty-nam reference: seven slots, Green through Lilac, which line up with the mockup's teal and purple. These colors are stored as slot indexes in the NS SysEx and mirror the hardware's seven preset buttons, so they belong to the device rather than being app-only.
+
+Now I'm flagging that the mockup's seven-block chain leaves out FX_A, FX_B, Drive and Mod, so it needs fixing before the Flutter build. I'm also noting that the EQ is labeled "Parametric" when the firmware only has a six-band graphic EQ.
+
+Now I'm noting that the mockup's storage figures are off: the firmware has 7 slots of 8192 bytes each, so it should read "7 / 7 SLOTS" and "52.4 KB used / 56 KB total" instead of "7 / 14" and "364 / 728 KB". The EQ also needs to become a graphic EQ with vertical sliders, not the parametric controls shown.
+
+[L9 ASSISTANT]
+Now I have everything I need. Let me compile the full audit report.
+
+Now I have all the information I need to write the comprehensive feature validation audit report. Let me compile it.
+
+Key observations from all the docs:
+1. The mockup was built after the feasibility analysis, so some things were acknowledged as simplified (stereo chain, etc.)
+2. CLAUDE.md reflects the app's current implementation: "11 slot positions: gate, comp, fxa, fxb, drive, nam, cab, eq, mod, delay, reverb" - but the MOCKUP shows only 7 (GATE, COMP, NAM, CAB, EQ, DLY, RVB), missing FX_A, FX_B, Drive, Mod
+I'm checking the rest of the docs against the mockup: CLAUDE.md's 11-slot chain is wider than the 7 slots drawn, and the EQ label conflicts with the feasibility notes. I also see the NAM storage count and the live OUTPUT/CPU meters, which the firmware doesn't seem to report.
+
+Now I'm writing up the report, with the key problems flagged first: the signal chain leaves out four slots, the EQ is named parametric when the firmware only supports graphic, and the NAM and storage figures don't match what the firmware can hold. The meters also show values the firmware has no way to report.
+
+I'm now listing the mockup's strengths: the zig-zag chain layout, the TONE3000 integration point, the collapsible patch header, firmware banner detection, the separation of drums, looper and metronome, and the settings screen structure. Next I'll write up the full report.
+
+[L10 ASSISTANT]
+---
+
+# Space Tones — Feature Validation Audit Report
+
+**Date:** 2026-11-10  
+**Sources read:** FEASIBILITY-ANALYSIS.md, MIGHTIER-APP-ANALYSIS.md, FIRMWARE-HANDOFF-V2/V3.md, PROJECT-PLAN.md, CLAUDE.md, STATUS.md, BUILD-STATUS.md, mockups/index.html (1195 lines), CURSOR-HANDOFF.md, DESIGN-CHANGELOG.md  
+**Mockup version:** index.html (post-14-feedback-items pass)
+
+---
+
+## 1. Executive Summary
+
+- **Strongest areas:** The Boss AE design language is well-applied, the 7-slot hardware bank system maps correctly to firmware, the drums/looper/metronome architecture is sound, and the TONE3000 integration entry point is correctly placed.
+
+- **Biggest gap — missing 4 chain slots:** The mockup shows a 7-block signal chain (GATE → COMP → NAM → CAB → EQ → DLY → RVB) but the actual SPCNAM01 11-slot chain is `gate → comp → fxa → fxb → drive → nam → cab → eq → mod → delay → reverb`. FX_A, FX_B, Drive, and Mod are entirely absent from the UI. This is the most consequential pre-Flutter fix needed.
+
+- **Biggest hardware-truth error — Parametric EQ:** The mockup labels the EQ slot "Parametric EQ" with Freq/Gain/Q parameters. The firmware has only **Graphic EQ** (6-band or 10-band with fixed band centers, controlled via CC 31–42) plus High/Low Cut filters. A true parametric EQ would require a firmware rewrite. This must be corrected before Flutter build.
+
+- **Data display errors in NAM Library:** The screen shows "7/14 SLOTS" and "364/728 KB" — both are wrong. The firmware has exactly 7 slots, each 8192 bytes total (7484 bytes model data). Max storage is 7 × 8192 = 57,344 bytes (~56 KB), not 728 KB.
+
+- **BOOST/MODE controls are UI inventions:** The F009 "BOOST chrome footswitch + MODE (Clean/Crunch/Lead)" injected under every FX block have no corresponding firmware protocol. They must be removed entirely or replaced with the effect-specific parameters that the firmware actually supports.
+
+---
+
+## 2. Full Feature Validation Matrix
+
+### Screen 1 — AMP
+
+| # | Feature | Status | Notes |
+|---|---------|--------|-------|
+| A01 | BLE indicator (teal glow ring, pulse animation) | ✅ Keep | F001. Maps to connection state. Disconnected = greyscale+30% opacity. |
+| A02 | Battery % in appbar | ✅ Keep | From BLE device info. Easy, 0.5d. Essential for wireless amp. |
+| A03 | Decorative top strip (5 chrome fader caps) | ✅ Keep | Design language only, no protocol dependency. |
+| A04 | Collapsible patch header module | ✅ Keep | F011. Pure UX. No BLE impact. |
+| A05 | OUTPUT vertical bar meter (left of patch head) | ⚠️ Needs change | Firmware does NOT expose real-time output levels over BLE. No SysEx message for this exists. For V1: show a **static visual proxy** (bars scaled to master-vol fader position). Label as "LEVEL", not "-6dB". Add firmware-mod ticket for V2 (1-bit clipping flag). |
+| A06 | CPU vertical bar meter (right of patch head) | ⚠️ Needs change | Firmware does NOT expose CPU usage over BLE. For V1: show static estimate based on number of active effects (all A2-Lite models have similar CPU cost). The NB SysEx buffer size (8/16/32 samples) is a valid proxy — smaller buffer = more CPU risk. Label as "DSP" and show current buffer size setting instead of a fake %. |
+| A07 | Patch navigation arrows (‹ ›) | ✅ Keep | Maps to NS SysEx slot navigation (7 slots). Currently cosmetic in mockup; must be wired in Flutter. |
+| A08 | Patch name display | ✅ Keep | From NS preset record (64-byte name field). |
+| A09 | Color tile for active patch | ✅ Keep | Maps to slot index 0–6, colors match hardware bank (see callout #10). |
+| A10 | Patch meta "BANK A · SLOT N" | ✅ Keep | F002. Correct format. Uppercase format confirmed. |
+| A11 | Patch Vol fader | ✅ Keep | Maps to CC 73 (MASTER). Range 0–96. |
+| A12 | Save action button | ✅ Keep | Maps to NS SysEx save. |
+| A13 | Mobile action button (phone+arrow icon) | ⚠️ Needs change | Rename to **"To Phone"** — saves current preset config to Hive local library. The name "Mobile" is ambiguous. |
+| A14 | Share QR action button | ⚠️ Needs change | Feasible but QR encodes **chain config + NAM model hash only** (not full 8192-byte preset). QR max is ~4296 bytes; NAM weights alone are 7484 bytes — they cannot fit. Implement as hash-reference QR. See callout #5. |
+| A15 | Load QR action button | ⚠️ Needs change | Same constraint as A14. If scanned model hash doesn't match a local capture, prompt user to download from TONE3000. |
+| A16 | Undo action button | ✅ Keep | Command pattern, app-side state. Well-understood (Mightier Amp has this). |
+| A17 | Redo action button | ✅ Keep | Same as A16. |
+| A18 | More action button | ✅ Keep | Overflow menu — fine for V1 as placeholder. |
+| A19 | Optimize action button (wand+sparkle icon) | ✅ Keep | Sends LINK byte reorder command. Canonical order: `gate→comp→drive→fxa→fxb→nam→cab→eq→mod→delay→reverb`. See callout #3 for sound-engineering discussion. |
+| A20 | Single / Whole Bank switcher | ✅ Keep | Maps to NS SysEx individual vs. bulk operations. |
+| A21 | Bank strip (7 color-coded slot tiles) | ✅ Keep | Maps directly to 7 NS preset slots. Colors match hardware. See callout #10. |
+| A22 | Signal chain zig-zag layout | ⚠️ Needs change | **Layout concept is correct; block count is wrong.** Mockup shows 7 blocks (GATE, COMP, NAM, CAB, EQ, DLY, RVB). Actual 11-slot chain: `gate, comp, fxa, fxb, drive, nam, cab, eq, mod, delay, reverb`. **Must add FX_A, FX_B, Drive, Mod blocks.** This likely requires a 3-row zig-zag: row 1 LTR (GATE→COMP→FX_A→FX_B), row 2 RTL (MOD←DRIVE←EQ←NAM←CAB), or similar arrangement. FX_A and FX_B have 7 effect types each (Pitch, AutoWah, Chorus, Flanger, Phaser, Tremolo, Vibrato) — these are built-in DSP, not NAM captures. |
+| A23 | ⇌ STEREO toggle button | 🔬 Firmware check | Currently visual-only. See callout #1. Recommend keeping for V1 as a "stereo hint" only — shows where the signal transitions from mono to stereo based on effect type definitions. Do NOT restructure chain into A/B parallel rows in V1. |
+| A24 | + (Add block) button at chain end | ✅ Keep | Maps to NAMLNK20+ active chain add command. Opens TONE3000 or stock catalog picker. |
+| A25 | FX block LEDs (bypass state) | ✅ Keep | Maps to bit 6 of effect header byte. ON = enabled (bit 6 clear), OFF = bypassed (bit 6 set). |
+| A26 | FX block face mini-SVG icons | ✅ Keep | Design quality. No protocol dependency. |
+| A27 | NAM block highlighted in teal | ✅ Keep | Correct visual hierarchy — NAM is the star of the chain. |
+| A28 | FX Controls module (name, faders, ON/OFF) | ✅ Keep | Shows active block's effect name + parameters. ON/OFF footswitch maps to CC Head_iXXX. |
+| A29 | EQ curve SVG (3 draggable circles) | ⚠️ Needs change | **Must become a Graphic EQ UI.** Show 6 (or 10) vertical sliders at fixed band centers (CC 31–42). The EQ curve concept is for parametric EQ — which the firmware doesn't support. The interactive circles for freq/gain/Q are wrong. See callout — this is confirmed as one of the biggest required changes. |
+| A30 | EQ Band switcher (Low/Mid/High) | ❌ Remove | This is the wrong abstraction. It assumes parametric EQ with one band selected at a time. The firmware's graphic EQ has all bands simultaneously adjustable. Replace with 6/10 vertical band sliders (like Mightier Amp's `EqualizerEditor`). |
+| A31 | "Parametric EQ" label | ❌ Remove | Label is wrong. Must be "Graphic EQ" or just "EQ". Per FEASIBILITY-ANALYSIS.md: "The stock firmware has graphic EQ (6-band and 10-band with fixed frequency centers)." |
+| A32 | BOOST chrome footswitch per FX block | ❌ Remove | F009 UI invention. No BOOST parameter exists in the firmware protocol for general effect blocks. The NAM slot's gain/drive is already handled by the Gain fader. The Drive slot types (T Screamer, Blues Drive, etc.) have their own named parameters, not a generic BOOST. Remove entirely. |
+| A33 | MODE switcher (Clean/Crunch/Lead) per FX block | ❌ Remove | F009 UI invention. No MODE parameter maps to this in the firmware. Drive effects have named type selectors (not Clean/Crunch/Lead generic modes). NAM slot has no channel switching — it's one capture at a time. Remove entirely. The correct UI for effect type selection is a model/type dropdown within each slot. |
+| A34 | Help icons (?) on fader labels | ✅ Keep | F011. Easy feature, good UX for new users. |
+
+---
+
+### Screen 2 — PATCHES
+
+| # | Feature | Status | Notes |
+|---|---------|--------|-------|
+| P01 | Patch Library header + "7 slots / bank A" kicker | ✅ Keep | Accurate for NS SysEx 7-slot structure. |
+| P02 | Active in Amp / Mobile Library switcher | ✅ Keep | F012. Correctly distinguishes amp-side (7 NS slots) vs phone-side library (Hive). |
+| P03 | 7 patch list rows with number + color tile | ✅ Keep | Maps to 7 bank slots. Number = slot index. |
+| P04 | QR icon per patch row | ⚠️ Needs change | Tapping should trigger Share QR for that patch — but QR encodes chain config + model hash only (see A14). Make this explicit in UI: show a tooltip "Share chain config (NAM model must be installed)" or similar. |
+| P05 | Patch name + NAM model description | ✅ Keep | Name from 64-byte name field, model description from app metadata. |
+| P06 | Chevron → Patch detail view | 🔧 Missing | The detail view is deferred in the mockup (tapping a row does nothing). The detail view should show: read-only signal chain, full parameter listing, NAM model card with TONE3000 metadata. Add for V1. |
+| P07 | Search / filter | 🔧 Missing | Not shown in mockup at all. The 7-slot amp view doesn't strictly need search, but the Mobile Library view (unlimited phone presets) does. Add a search bar that appears in Mobile Library mode. |
+| P08 | Import/Export (.mightytone format) | 🔧 Missing | Not in mockup UI but required for V1. Add via "More" overflow menu on each patch row. Format: JSON with chain config + NAM model hash + model metadata. |
+| P09 | Before/After compare | 🔧 Missing | Not in mockup. Present in Mightier Amp. Add as a toggle button in the patch header area. Very useful for A/B tone comparison. |
+| P10 | Preset name editing | 🔧 Missing | No rename UI in mockup. 16-character name stored in preset bytes 100–115. Essential for organization. Add long-press or edit icon on patch rows. |
+
+---
+
+### Screen 3 — NAM LIBRARY
+
+| # | Feature | Status | Notes |
+|---|---------|--------|-------|
+| N01 | NAM Library header | ✅ Keep | |
+| N02 | TONE3000 button | ✅ Keep | Opens TONE3000 WebView (OAuth PKCE). Correctly positioned as the primary discovery action. |
+| N03 | "Device storage" LCD with bar graph | ⚠️ Needs change | **The numbers are wrong.** Mockup shows "7 / 14 SLOTS". The firmware has **exactly 7 slots** (flash region `0x30384000..0x303A0000` = 7 × 8192 bytes). Should be "7 / 7 SLOTS". The 14-slot figure is not in any firmware document. |
+| N04 | "364 / 728 KB" storage display | ❌ Remove/Replace | **Completely wrong.** Each slot is 8192 bytes; 7 slots = 57,344 bytes = **~56 KB** total. Each A2-Lite model occupies 7484 bytes. Full capacity: 56 KB. Display should read "X × 7.5 KB / 56 KB". The 364 KB and 728 KB figures have no basis in any document. |
+| N05 | "MOBILE · 12" counter | ✅ Keep | Phone library count is correct in concept (reading from Hive). |
+| N06 | Amps / Cabs / Acoustic / Pedals segmented control | ✅ Keep | F014. Categories match TONE3000 taxonomy and feasibility analysis. |
+| N07 | Sub-category accordion for Amps (American/British/High-Gain/Boutique) | ✅ Keep | F014. Correct hierarchy. |
+| N08 | Flat list for Cabs/Acoustic/Pedals | ✅ Keep | Appropriate for simpler categories. |
+| N09 | Device / Mobile tag per item (LED on = on device) | ✅ Keep | Shows whether model is loaded in an amp slot or just in phone library. Correct UX. |
+| N10 | TONE3000 download flow (button → WebView) | 🔧 Missing | The button has no interaction in the mockup. Must be wired: tap → open `webview_flutter` → intercept `.nam` download links → parse & validate A2-Lite format → select amp slot → NL SysEx transfer with progress. BLE transfer takes ~55 seconds — progress bar is essential. |
+| N11 | Delete from device / Offload to phone | 🔧 Missing | Not shown in mockup. Must add: long-press or swipe-to-reveal on "Device" tagged items → "Offload to Phone" (read back via NL SysEx + save to Hive) or "Delete" (clear slot without saving). |
+| N12 | Transfer progress bar | 🔧 Missing | 55-second BLE transfer needs prominent progress indication. Add progress overlay on the device during NL SysEx transfer. |
+| N13 | A2-Lite model validation | 🔧 Missing | App must validate downloaded `.nam` file is A2-Lite (1871 float params). Full A2 models will NOT work on the hardware. No UI for this in mockup — must surface as an error/warning during download. |
+
+---
+
+### Screen 4 — DRUMS & LOOP
+
+| # | Feature | Status | Notes |
+|---|---------|--------|-------|
+| D01 | Drums / Metronome / Looper Only mode switcher | ✅ Keep | Maps to CC 77 (drum enable). "Looper Only" disables drum machine. |
+| D02 | BPM seven-segment display | ✅ Keep | Maps to preset bytes 86–87 (BPM high/low byte). Range 40–240. |
+| D03 | Value knob (BPM adjust by dragging) | ✅ Keep | Alternative to +/- buttons, good UX for touch. |
+| D04 | −5, −1, TAP, +1, +5 BPM buttons | ✅ Keep | Maps directly to BPM CC. |
+| D05 | TAP tempo (no averaging logic) | ⚠️ Needs change | TAP button is present but `data-bpm="tap"` is a no-op in the mockup JS. Must implement: average last 4 tap intervals, convert to BPM, send to amp. |
+| D06 | Drum Machine module (style + Volume/Bass/Mid/Treble) | ✅ Keep | Maps to CC 78 (style), CC 79 (volume), CC 104/105/106 (bass/mid/treble). |
+| D07 | Style picker (LCD with ◀/▶ arrows) | ✅ Keep | CC 78 selects drum type. Number of styles depends on firmware. |
+| D08 | Metronome module (Click toggle + 1/2/3/4 beat switcher + Click Vol) | ✅ Keep | Uses drum CC 77-79 with a click pattern internally. Beat switcher selects time signature — confirm which CC controls this vs. purely visual. |
+| D09 | Looper module (waveform + transport + Loop Vol) | ✅ Keep | Maps to NO SysEx (NAMLNK25+). Fully supported in SPCNAM01. |
+| D10 | Looper waveform LCD (bar animation) | ✅ Keep | Visual feedback. Static waveform shape is fine; playhead/record state can be animated. |
+| D11 | Rec / Play+Dub / Undo transport stomp pads | ✅ Keep | Maps to NO SysEx transport commands. |
+| D12 | Loop Vol fader | ✅ Keep | Maps to CC 80 (LOOP level). |
+| D13 | Beat animation / sequencer playback | ❌ Remove | Deferred in DESIGN-CHANGELOG and confirmed in FEASIBILITY-ANALYSIS as "Very Hard". NUX drum machine runs fixed patterns autonomously in firmware. The app cannot drive individual beat animations. Remove expectations from scope. |
+| D14 | Smart Drummer features | ❌ Remove | Explicitly rated "Very Hard" / no firmware support. Not in V1 scope. No UI for this exists (correctly). |
+| D15 | Drum MIDI kit captures | ❌ Remove | "Research Needed" in FEASIBILITY-ANALYSIS. No technical approach identified. Dropped from V1 and likely all versions without major firmware work. |
+
+---
+
+### Screen 5 — SETTINGS
+
+| # | Feature | Status | Notes |
+|---|---------|--------|-------|
+| S01 | SPCNAM01 firmware banner (green LED + LCD) | ✅ Keep | Maps to firmware detection via NP SysEx page query. If SPCNAM01 responds, banner shows. See callout #8. |
+| S02 | "NAM FIRMWARE ACTIVE · 7 CAPTURES" subtext | ✅ Keep | "7 CAPTURES" is accurate for SPCNAM01. |
+| S03 | Stock firmware warning state | 🔧 Missing | No warning UI exists in the mockup for when stock firmware is detected. Must add: a red-LED banner + modal dialog "This app requires SPCNAM01 firmware…" with a link to flashing instructions. |
+| S04 | Device module (Connection, Firmware, Battery) | ✅ Keep | All three are feasible and essential. |
+| S05 | BLE connection indicator + "BLE · MIGHTY SPACE" | ✅ Keep | From BLE GATT device name. |
+| S06 | Firmware version display | ✅ Keep | From firmware identity string query on connect. |
+| S07 | Battery bar + % | ✅ Keep | Easy, from BLE device info. 0.5d effort. |
+| S08 | Tuner row (440 Hz, chevron) | ✅ Keep | NU SysEx tuner (NAMLNK15+). The sub-page is deferred in the mockup but must be implemented for V1. Full-screen overlay: note name, octave, −50 to +50 cent bar, in-tune indicator, reference pitch selector (432/440/442 Hz). See callout #6. |
+| S09 | Speaker EQ row (chevron) | ✅ Keep | CC 108–123 (Space-only feature). Sub-page deferred; can be V1.1. |
+| S10 | USB Routing row | ⚠️ Needs change | This is a recording-focused feature (Normal/Reamp/Dry-out routing). BLE-only app still benefits from showing/setting this. Keep the row but mark as lower priority for sub-page implementation. |
+| S11 | Delay Unit switcher (MS / BPM) | ✅ Keep | Maps to preset byte 85 (delay_time_flag). |
+| S12 | Appearance (Dark / Light) switcher | ⚠️ Needs change | Per CLAUDE.md: "Dark-only theme". The Light mode option in the mockup is cosmetically non-functional (no actual theme change). Either remove the Light option entirely for V1, or implement a true light theme. If removed, change to a single "Appearance: Dark" row (non-interactive). |
+| S13 | Keep Screen On toggle | ✅ Keep | Simple OS-level feature. `WakelockPlus` package. |
+| S14 | MIDI Controllers row (chevron) | ✅ Keep | For external MIDI foot controllers. V1 can show placeholder with "Coming soon". |
+| S15 | App version display | ✅ Keep | "SPACE TONES 1.0.0". |
+| S16 | BLE scan / connect UI | 🔧 Missing | The Settings screen shows connection status but there is no scan+connect dialog in the mockup. Per STATUS.md: "No scan/connect dialog yet". Must add: Scan button → device list → tap to connect flow. |
+
+---
+
+## 3. The 10 Specific Callouts
+
+### Callout 1 — Stereo Split Signal Chain
+
+**Current mockup state:** A `⇌ STEREO` toggle pill in the signal chain module header. Toggling it adds `.on` class (visual state only). The chain does not restructure into A/B parallel rows.
+
+**Hardware reality:** The SPCNAM01 signal path is **mono from input through the NAM model and cab**. Stereo begins only at certain effects that have inherently stereo output (Pan Delay, stereo chorus types, some reverb types). The firmware does NOT support parallel A/B NAM chains — running two simultaneous NAM inferences would require ~2× CPU budget which the Cortex-M7 cannot sustain at the current audio buffer sizes.
+
+**Verdict for V1:** The STEREO button should remain but be re-scoped. Rather than a parallel chain split (which is not feasible), it should become a "stereo hint indicator" — a visual annotation on the chain showing where the signal transitions from mono to stereo (based on the effect type definitions from the catalog — each effect is known to be stereo-capable or not). This is purely informational. Per FEASIBILITY-ANALYSIS.md: "Show a visual divider in the chain UI where mono becomes stereo…can be determined from the effect type definitions." This is 2–3 days effort, Medium risk. **Do NOT show A/B parallel rows in V1. Defer true parallel processing to firmware V3.**
+
+### Callout 2 — Drums / Looper / Metronome with SPCNAM01
+
+**Hardware reality:** The SPCNAM01 firmware injects NAM code into two specific retired regions:
+- `0x1e8fc–0x1ea84` (audio body, 392 bytes)
+- `0x1f35c–0x20730` (NAM engine, 5076 bytes)
+
+The stock NUX drum machine patterns, looper state machine, and metronome are stored in the main 15 MB firmware payload (the Cortex-M7 application code), **far outside** these injection regions. The SPCNAM01 patcher preserves 98.96% of the original firmware unchanged (per VERIFICATION-REPORT.md: "Zero unexpected changes in identical region").
+
+**Verdict:** Drum machine, looper, and metronome functionality **should survive** SPCNAM01 flashing. The firmware verification report shows 34/34 checks passed, vector table 100% preserved, all changes within allowlisted spans. However, **this requires physical hardware verification** — the drum/looper features cannot be confirmed from firmware analysis alone. When hardware testing begins, the drums/looper must be the first thing tested after NAM audio confirmation. The UI design is correct to include them.
+
+### Callout 3 — Optimize Chain Canonical Order
+
+**Proposed order in architectural decisions:** `gate → comp → drive → amp → cab → eq → mod → delay → reverb`  
+**Expanded 11-slot order:** `gate → comp → fxa → fxb → drive → nam → cab → eq → mod → delay → reverb`
+
+**Sound engineering assessment:**
+- **Gate first (✅):** Noise gate before compression prevents the gate from triggering on compressed transients. Standard practice.
+- **Comp before drive (✅):** Compression normalizes dynamics before gain stages. This is the pedal-board standard.
+- **FX_A/FX_B before drive (⚠️):** Pitch and wah effects typically go pre-drive. Chorus/flanger pre-drive can be interesting. This is the firmware's architectural constraint. Standard placement for most FX_A/B uses.
+- **Drive before NAM (✅):** Stacking a drive pedal into an amp input is a core guitar technique.
+- **NAM → Cab (✅):** Amp simulation → speaker simulation is mandatory.
+- **EQ after Cab (✅):** Final tonal shaping after the full amp+cab response.
+- **Mod after EQ (✅):** Modulation effects (chorus, phaser, flanger) in the effects loop — industry standard.
+- **Delay → Reverb (✅):** Delay feeds into reverb for natural-sounding space. Reversing this is unusual.
+
+**Exception case:** Some players deliberately put a drive pedal AFTER the amp to simulate power-amp saturation — a technique popularized in post-rock and shoegaze. The Drive slot could be placed after NAM for this. The Optimize function should implement the standard order but add a tooltip: "Applies conventional signal chain order. Rearrange manually for non-standard setups."
+
+**Verdict:** The proposed canonical order is sound engineering. Implement the Optimize button with this order. No exceptions needed in V1.
+
+### Callout 4 — Output / CPU Meters
+
+**Current mockup:** Shows `-6dB` output and `47%` CPU as hardcoded static values. The vertical bar meters in the patch header make them look like live readouts.
+
+**Firmware reality:** Per FEASIBILITY-ANALYSIS.md §2–3: "No existing metering protocol in either stock NUX or mighty-nam SysEx. The firmware does not currently report output levels." Similarly, "Nothing. The firmware has no CPU reporting mechanism."
+
+**What the app CAN do in V1:**
+- **CPU proxy:** Read the NB SysEx buffer size setting (8/16/32 samples). Display: 8 samples = "HIGH DSP LOAD", 16 = "MEDIUM", 32 = "LOW". This is a one-time read, not continuous. Show the buffer size setting as a configuration option in Settings → Audio.
+- **Output proxy:** Scale the meter to the master volume fader position (0–96). Not a true level meter but useful visual feedback.
+
+**V2 firmware change needed:** Add a lightweight SysEx status flag byte to an existing periodic response (e.g., the NP page query response) containing: a 1-bit clip indicator and an 8-bit DSP utilization estimate. This is 2–3 days firmware work, low risk.
+
+**Verdict:** Keep the meters in the UI for V1 as proxies (master vol → output meter, buffer size → DSP meter). Do NOT imply they are live amplitude measurements. Consider adding a small "~" prefix or asterisk with a "DSP Load" label instead of "CPU". File a V2 firmware ticket for real values.
+
+### Callout 5 — QR Code Share/Load for Presets
+
+**QR capacity:** Maximum ~4,296 bytes (QR binary mode, version 40). An SPCNAM01 preset record is 8,192 bytes, with 7,484 bytes of model weights alone. **NAM presets cannot fit in a QR code.**
+
+**Feasible approach (confirmed by FEASIBILITY-ANALYSIS.md §8):**
+The QR encodes a compact JSON payload (~150–200 bytes) containing:
+```json
+{
+  "v": 1,
+  "name": "Mesa High Gain",
+  "chain": [{"slot":"gate","type":"noise_gate","params":[...]},...],
+  "nam": {"hash": "sha256hex...", "name": "Mesa IIC+", "tone3000_id": 42}
+}
+```
+On load: app decodes QR → checks local Hive library for matching NAM hash → if found, applies preset chain → if not found, shows "NAM model 'Mesa IIC+' not installed. Download from TONE3000?" with a direct link.
+
+**Verdict:** Keep the Share QR / Load QR buttons. The implementation is feasible. The UI should communicate to the user that "QR shares your tone settings, not the amp model" to set correct expectations. The QR icon in the patch list row is correctly placed.
+
+### Callout 6 — Tuner
+
+**Documentation coverage:** Fully covered in both FEASIBILITY-ANALYSIS.md (#34, Medium, 3–4 days, Low risk) and MIGHTIER-APP-ANALYSIS.md. The NU SysEx protocol (`NAM Tuner`, since NAMLNK15+) streams chromatic tuner data from the guitar input. SPCNAM01 is based on NAMLNK29 so this is fully supported. Mightier Amp has a complete `TunerPage` reference implementation.
+
+**Current mockup state:** A "Tuner" row in Settings with "440 Hz" and a chevron but no sub-page.
+
+**Verdict:** The tuner should be in V1. It's a core guitar utility, the protocol is well-documented, and there's a full reference implementation. The Settings row entry point is fine. Add a full-screen tuner overlay (not a separate page — an overlay over whichever screen is active, triggered by a dedicated button in the appbar or long-pressing the BLE indicator). Components needed: large note name, octave number, −50 to +50 cent deviation bar, green/yellow/red in-tune indicator, reference pitch selector (432/440/442 Hz), mute toggle.
+
+**Missing from mockup:** No tuner button in the appbar. Consider adding a tuner icon to the appbar (next to the BLE indicator) for one-tap access. Mightier Amp does exactly this.
+
+### Callout 7 — Tone Generator / AI Tab
+
+**Documentation coverage:** FEASIBILITY-ANALYSIS.md #35–39 (Hard, 7–10 days) and explicitly deferred in PROJECT-PLAN.md §5: "AI tone generator (#35-39) — 7-10d, needs API key, costs money → V2". CURSOR-HANDOFF.md confirms: "Tone Generator tab (AI) — Not present in this mockup; planned as a 6th tab in the full Flutter app."
+
+**Verdict:** Correctly absent from V1. The mockup omits it. When added in V2, it should be a 6th tab in the navigation using the same Boss-AE visual language. The architectural work (TONE3000 integration via the OAuth PKCE client already built in `tone3000_client.dart`) lays the groundwork. The Gemini API client and prompt engineering can begin in a parallel track after V1 ships.
+
+### Callout 8 — Firmware Version Detection / SPCNAM01 Banner
+
+**How detection works:** Per FEASIBILITY-ANALYSIS.md §29: After BLE connect and handshake, the app queries the device identity. Stock NUX Space firmware returns `NGA30W` in the identity response. SPCNAM01 returns `SPCNAM01` in its identity string (confirmed by BUILD-STATUS.md: firmware identity is set to `SPCNAM01`). The NP SysEx page query will also fail on stock firmware (the NP prefix is NAM-firmware-specific).
+
+**Detection algorithm:**
+1. Connect via BLE, send connection handshake
+2. Query identity (NP SysEx page 0 or standard device identity query)
+3. If identity contains `"SPCNAM"` → NAM firmware detected → show green banner
+4. If identity contains `"NGA30W"` without SPCNAM → stock firmware → show red warning banner + modal
+
+**What the mockup shows:** Only the happy path (SPCNAM01 banner). The stock firmware warning state (S03 above) is entirely missing from the mockup. This must be implemented.
+
+**Verdict:** The detection approach is straightforward (Easy, 0.5d). The mockup correctly shows the SPCNAM01 banner. Add the warning state (red LED + modal) before Flutter build begins.
+
+### Callout 9 — 'To Mobile' / Phone Storage Permissions
+
+**What the action does:** Saves the current AMP state (preset chain config + NAM model reference) to Hive local storage on the phone. This is NOT transferring the NAM model weights from the amp — it's saving the patch recipe (which model + which settings) to the phone's app storage.
+
+**File system permissions needed:**
+- **Hive storage (app-internal):** No special permissions needed on iOS or Android. Hive writes to the app documents directory (`path_provider`'s `getApplicationDocumentsDirectory()`). This works without user grants.
+- **Export to user-visible location** (for `.mightytone` files): iOS needs `NSDocumentPickerUsageDescription` in `Info.plist`. Android 13+ needs `READ_MEDIA_AUDIO` or no special permission for app-created files.
+- **NAM model files** (`.nam` binary downloads from TONE3000): Same as above — store in app documents directory, no permission needed. Only require permission if exporting to user's Files app.
+
+**Verdict:** The "To Phone" button in the mockup is correctly positioned and scoped. Rename from "Mobile" to "To Phone" for clarity. The iOS permission requirements are already documented in MIGHTIER-APP-ANALYSIS.md §18 (iOS: file sharing enabled, documents-in-place, custom UTI). No showstopper issues for V1.
+
+### Callout 10 — Bank Color Assignment
+
+**Mockup colors (CSS vars `--bank-1` through `--bank-7`):**
+1. `#2ecc71` — Green
+2. `#e67e22` — Orange
+3. `#e74c3c` — Red
+4. `#3498db` — Blue
+5. `#1abc9c` — Teal (Cyan)
+6. `#e91e8a` — Pink
+7. `#9b59b6` — Purple (Lilac)
+
+**Firmware / mighty-nam mapping:** Per MIGHTIER-APP-ANALYSIS.md §13: "7 color-coded slots (Green, Orange, Red, Blue, Cyan, Pink, Lilac)." These are the **hardware bank colors** — the 7 physical bank slots on the NUX Mighty Space amplifier hardware have corresponding colored LEDs. The NS SysEx preset record stores slot index 0–6, and each slot's color identity is a hardware constant.
+
+**Verdict:** The mockup's color mapping (Green=1, Orange=2, Red=3, Blue=4, Teal=5, Pink=6, Purple=7) is **accurate and matches the hardware**. These are NOT app-only assignments — they reflect physical hardware bank colors. Maintain these exact colors in Flutter (they're already defined in `BossColors` per STATUS.md). The bank strip UI correctly maps phone-side library to hardware-side bank reality.
+
+---
+
+## 4. Prioritized Changes Required Before V1 Launch
+
+### P0 — Blocking (Must fix before any Flutter code for affected screens)
+
+| Priority | Change | Why Blocking | Effort |
+|----------|--------|-------------|--------|
+| 🔴 P0.1 | **Add 4 missing chain slots** (FX_A, FX_B, Drive, Mod) to signal chain zig-zag | The chain UI is the core of the app. Building Flutter with 7 blocks instead of 11 means rewiring the entire chain component later. Must define the 11-slot layout now. | 1–2 days UX iteration |
+| 🔴 P0.2 | **Replace "Parametric EQ" with Graphic EQ UI** (6 vertical band sliders, no Freq/Q controls) | The EQ sub-screen will be built wrong if the wrong paradigm is coded. All EQ parameter binding will be incorrect. | 1 day mockup update + 2–3 days Flutter |
+| 🔴 P0.3 | **Fix NAM storage display** ("7/14 SLOTS" → "7/7 SLOTS"; fix KB calculation) | Shows demonstrably wrong data to the user. Zero tolerance for wrong facts on a data display screen. | 30 min mockup fix |
+| 🔴 P0.4 | **Remove BOOST + MODE controls** (F009) | These will be built into the Flutter `showFx()` equivalent and will be baked into the effect editor architecture. Removing them later is expensive. Remove from mockup first. | 1 hour mockup fix |
+
+### P1 — High Priority (Before or during Flutter build)
+
+| Priority | Change | Why | Effort |
+|----------|--------|-----|--------|
+| 🟠 P1.1 | Add stock firmware warning state to Settings | Critical safety net — user must know the app won't work without SPCNAM01. | 2 hours mockup |
+| 🟠 P1.2 | Add BLE scan/connect dialog to Settings | No connection = no app. Must be in V1. | 3–4 days Flutter |
+| 🟠 P1.3 | Scope OUTPUT/CPU meters to proxies | Prevents user confusion about live vs. estimated data. Add "~" prefix or footnote. | 1 hour mockup |
+| 🟠 P1.4 | Add Tuner appbar button (access from any screen) | Core guitar utility, protocol is easy, reference implementation exists. | 3–4 days Flutter |
+| 🟠 P1.5 | Add preset rename UI (long-press or edit icon) | Without naming, all presets are "Mesa High Gain" etc. — unusable organization. | 1 day Flutter |
+| 🟠 P1.6 | Implement TAP tempo averaging | The TAP button is present but non-functional. It's a core feature for practice use. | 0.5 day Flutter |
+| 🟠 P1.7 | Rename "Mobile" button → "To Phone" | Clarity issue. Easy fix. | 10 min |
+| 🟠 P1.8 | Add Before/After compare button | Present in Mightier Amp, extremely useful for editing, easy to implement. | 1–2 days Flutter |
+
+### P2 — Recommended (For a complete V1)
+
+| Priority | Change | Why | Effort |
+|----------|--------|-----|--------|
+| 🟡 P2.1 | Patch detail view (read-only chain on tap) | Currently a chevron to nowhere. | 2–3 days Flutter |
+| 🟡 P2.2 | Mobile Library search bar | Required when phone library exceeds ~20 patches. | 1 day Flutter |
+| 🟡 P2.3 | NAM transfer progress bar | 55-second BLE transfer without progress = user thinks app is frozen. | 1 day Flutter |
+| 🟡 P2.4 | A2-Lite model validation on download | Prevents loading incompatible models. | 0.5 day Flutter |
+| 🟡 P2.5 | Delete/Offload UI for NAM library | Users will want to manage the 7 amp slots. | 3–4 days Flutter |
+| 🟡 P2.6 | ⇌ STEREO button — re-scope to "stereo hint" | Currently misleading. Visual annotation of mono→stereo transition point in chain. | 2 days Flutter |
+| 🟡 P2.7 | Light mode removal or implementation | CLAUDE.md says dark-only. Either remove the Light switcher or implement it. | 2 hrs (remove) or 3+ days (implement) |
+| 🟡 P2.8 | QR code user expectation copy | Add tooltip/subtitle: "Shares tone recipe — NAM model must be installed." | 1 hour UI copy |
+
+---
+
+## 5. Features to Defer Post-V1
+
+| Feature | Deferred To | Reason |
+|---------|-------------|--------|
+| AI Tone Generator (Gemini conversational) | V2 | 7–10d, requires API key + cost, non-trivial prompt engineering |
+| Smart Drummer (Logic-style pattern variation) | V3 or never | No firmware support for custom drum patterns |
+| Drum MIDI kit captures | V3 or never | Not a hardware concept; would require major firmware work |
+| Firmware flashing via app | V2+ | Bricking risk; use stock NUX updater for now |
+| Real-time Output/CPU meters | V2 (firmware mod) | Firmware doesn't report these; 2–3d firmware work needed |
+| True stereo A/B parallel chain | V3 (firmware mod) | Not feasible within current NAM CPU budget |
+| Parametric EQ | V3 (firmware mod) | Firmware only has graphic EQ; parametric needs DSP rewrite |
+| More than 7 NAM slots | V2 (firmware mod) | Need to find additional retired flash regions |
+| NAM pedal captures (Drive slot) | V3 | Second DSP inference slot; 5–10d high-risk firmware work |
+| Jam tracks / backing track player | V2 | 10–15d, native audio plugins, large scope |
+| Setlist management | V2 | Depends on jam tracks |
+| Cloud sync / TONE3000 preset sharing | V2 | PocketBase was WIP; design not finalized |
+| MIDI controller mapping (foot controllers) | V2 | Power-user feature; 5–7d |
+| Scenes (3 snapshot slots per preset) | V1.1 | Protocol exists (preset bytes 122–124); 3–4d effort |
+| Speaker EQ sub-page | V1.1 | CC 108–123, Space-only, 2–3d effort |
+| Firmware version banner for stock firmware warning | V1 (P1.1 above) | Actually should be V1 — but deferred from mockup, hence listed here |
+| Desktop/tablet responsive layout | V1 (Phase 8 per PROJECT-PLAN) | Planned, not yet in mockup |
+| USB Routing sub-page | V1.1 | Recording feature, low priority vs. core tone features |
+| Light mode theme | V1 or remove | CLAUDE.md says dark-only; decision needed |
+| Battery status in appbar | ✅ Already in mockup | Not deferred — it's already there |
+
+---
+
+*End of audit. All findings derived from source-of-truth documents and mockup analysis. No files were modified.*
+
+[L10 ASSISTANT FINAL_SUMMARY]
+Comprehensive feature validation audit complete. Key findings:
+
+**4 blocking issues before Flutter build:**
+1. Signal chain is missing 4 slots (FX_A, FX_B, Drive, Mod) — mockup shows 7 blocks but firmware has 11
+2. "Parametric EQ" is wrong — firmware only has Graphic EQ (6/10-band fixed centers, CC 31–42); must replace the EQ UI entirely
+3. NAM storage display shows "7/14 SLOTS / 364 KB" but firmware has exactly 7 slots / ~56 KB total
+4. BOOST + MODE controls per FX block (F009) have no protocol basis and must be removed
+
+**Other important corrections:**
+- OUTPUT/CPU meters cannot be live (firmware has no reporting SysEx) — use proxies in V1
+- QR codes must encode chain config + NAM hash only (not full weights — 8192 bytes exceeds QR max)
+- 7 bank slot colors correctly match hardware bank LEDs
+- Stereo button should be scoped to a "mono→stereo transition hint", not parallel A/B chains
+- Drums/looper/metronome should survive SPCNAM01 flashing (injections are in unrelated firmware regions), but hardware verification is required
+
+The full matrix covers 55 features across 5 screens with ✅/⚠️/❌/🔧/🔬 status, 10 detailed callouts, a P0/P1/P2 priority ladder, and a post-V1 deferral list.
+
+[L11 ASSISTANT]
+The comprehensive audit is complete. Here's a summary of the most important findings:
+
+## Key Takeaways
+
+**4 Blocking Issues (fix before writing any Flutter code):**
+
+1. **Missing 4 chain slots** — The mockup has a 7-block chain but SPCNAM01 has 11 slots. FX_A, FX_B, Drive, and Mod are entirely absent. The 3-row zig-zag layout needs to be redesigned around all 11 slots.
+
+2. **Wrong EQ paradigm** — "Parametric EQ" with Freq/Gain/Q is a UI invention. The firmware has **Graphic EQ only** (6/10-band fixed centers, CC 31–42). The EQ sub-screen needs to be rebuilt as vertical band sliders — the architecture from Mightier Amp's `EqualizerEditor` is the reference.
+
+3. **Wrong NAM storage numbers** — "7/14 SLOTS" and "364/728 KB" are both completely wrong. It's **7/7 slots**, **~56 KB total capacity**. Easy fix in the mockup, embarrassing if shipped.
+
+4. **BOOST + MODE controls are ghosts** — F009 injected a chrome footswitch "Boost" and a "Clean/Crunch/Lead" MODE switcher under every FX block. These have zero mapping in the BLE protocol and must be removed before they get baked into the Flutter component architecture.
+
+**Other critical callouts** include the OUTPUT/CPU meters (proxies only in V1), the QR code hash-based approach (full weights exceed QR capacity), the stereo chain (firmware can't do parallel NAM inference), and the missing stock firmware warning screen.

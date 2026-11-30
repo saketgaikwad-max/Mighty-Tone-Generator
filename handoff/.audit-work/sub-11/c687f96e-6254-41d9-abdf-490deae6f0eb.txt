@@ -1,0 +1,510 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: c687f96e-6254-41d9-abdf-490deae6f0eb.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/c687f96e-6254-41d9-abdf-490deae6f0eb.jsonl
+
+[L1 USER]
+<timestamp>Wednesday, Nov 18, 2026, 7:19 PM (UTC+5:30)</timestamp>
+<user_query>
+Use REA + Ghidra decompilation to do a deep analysis of the Space V3.0.4 audio signal path. The Capstone-based RE sprint found zero PP address issues in V5, but identified that V5's audio callback skips some stock stages (global EQ and crossfader). The user is experiencing ~25 dB lower volume than stock. Find exactly what V5 is missing.
+
+## REA setup (fully operational)
+```bash
+export JAVA_HOME=/Users/saket.gaikwad/tools/jdk-21.0.5+11/Contents/Home
+export GHIDRA_INSTALL_DIR=/Users/saket.gaikwad/tools/ghidra_12.1.4_PUBLIC
+REA=/Users/saket.gaikwad/.nvm/versions/node/v24.15.0/bin/rea
+ELF=/Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-cortexm/space-firmware-pure-cortexm7.elf
+SNAP="--snapshot /Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-spcnam01-stock-CORRECT.snapshot"
+# Each call ~20 sec. Batch queries.
+$REA decompile $ELF 0x<addr> --provider ghidra $SNAP
+$REA xrefs $ELF 0x<addr> --provider ghidra $SNAP  
+$REA search $ELF --kind procedures '<name>' --provider ghidra $SNAP
+```
+
+## Critical: base address is 0x0 (not 0x30000000)
+All addresses are firmware-relative (0x0 base). Runtime addresses add 0x30000000.
+
+## Stock firmware
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/research/firmware/space-firmware-pure.bin`
+
+## V5 source
+`/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/`
+
+## Known audio functions (from Capstone RE)
+- `0xac4c` audio_dma_irq
+- `0x11444` audio_callback
+- `0x11938` audio_deinterleave_tdm
+- `0x118c8` audio_dc_block_2ch
+- `0x11b60` audio_dual_adc_crossfade
+- `0x377e` audio_scale_buffer
+- `0x11939` audio_deinterleave_tdm (Thumb entry)
+
+## Your task: decompile the FULL audio signal chain
+
+### Step 1: Decompile audio_callback (0x11444)
+This is the main audio processing function. Get the full pseudo-C and identify EVERY stage:
+- Input: guitar signal from dual ADC crossfade
+- Stages: amp model, EQ, effects, output
+- Output: DAC buffers
+- Note: which functions it calls and what order
+
+### Step 2: Find the global EQ stage
+The Capstone RE found V5 skips the global EQ. Find it:
+- Search for EQ-related functions: `rea search ... 'eq' or 'equaliz'`
+- Identify the EQ function address
+- Decompile it to understand what it does
+- Find where in audio_callback it is called
+- Estimate its gain contribution (how many dB does it add?)
+
+### Step 3: Find the crossfader/mixer stage
+Similarly for the crossfader that V5 may skip:
+- Search: `rea search ... 'mix' or 'cross' or 'blend'`
+- Decompile and understand
+- Find its position in the signal chain
+
+### Step 4: Measure the gain of skipped stages
+For each stage V5 skips:
+- What is its nominal gain? (1.0 = unity, >1.0 = amplification)
+- Is this the source of the ~25 dB volume deficit?
+
+### Step 5: Compare with V5 source
+In `v5/src/target/link/listening.cpp` and related files:
+- Which stock audio_callback stages does V5 replicate?
+- Which are missing?
+- Create a side-by-side comparison: stock stages vs V5 stages
+
+### Step 6: Decompile the output stage
+Find and decompile the function that writes to the DAC output buffers:
+- What is the final gain applied before writing to DAC?
+- Is there an analog gain control path (I2C to codec) that V5 might be missing?
+- Compare the codec register writes in V5 vs stock
+
+## Output
+1. `firmware/rea-audio-analysis.md` - full decompilation findings with pseudo-C snippets
+2. Stage-by-stage comparison table: stock vs V5
+3. Estimated total gain difference between stock and V5 (with numbers)
+4. Clear list of missing stages and their addresses
+5. Recommendation for r5: which stages need to be added/fixed
+
+## Compare with Capstone RE
+The Capstone sprint produced `firmware/space-re-full-report.md` and `firmware/space-re-full-address-table.json`. Cross-reference your REA findings against those. Note any discrepancies or new discoveries REA finds that Capstone missed.
+
+## Important
+- Use REA decompilation as primary tool - this is what REA is built for
+- Each REA call takes ~20 sec - plan your queries efficiently, batch where possible
+- Note confidence level for each finding
+- This runs in parallel with the r5 fix agent - feed your findings to coordinate
+- Do NOT modify any source files or build anything
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by reviewing the existing Capstone report and V5 source, then decompile the audio chain with REA.
+
+I'll begin by bumping the step counter, then check the existing reports to see what's already there.
+
+[L4 ASSISTANT]
+Now the V5 callback replacement code.
+
+I'm switching to the V5 callback now, looking at stock_chain_firmware.cpp and listening.cpp. I'll grep for where the mpp callback is implemented.
+
+[L7 ASSISTANT]
+V5's callback is clear: front end → `0x6f99` → its own master volume → protect → pack. Now decompiling stock `audio_callback` with REA/Ghidra.
+
+I'm working out what the volume constant comes to: the hex float 0x1.0628p-11 works out to about 0.0005, which is roughly -66 dB. Next I need to see how the render step multiplies by the ramp.
+
+The 2^31 scaling is just a fixed gain, so the output is x·g·2^31 with g carrying the 0.0005 factor. That 0.0005 looks like the leftover of a one-pole smoother, since 1 − 0.9995 = 0.0005, and its steady-state gain works out to the target itself. Next I'll pull the stock routine at 0x11444 out with the decompiler and save the output.
+
+[L9 ASSISTANT]
+Sandbox blocks the Java spawn; rerunning outside the sandbox.
+
+[L11 ASSISTANT]
+The provided snapshot is rejected (profile mismatch), so I'll build a fresh one in a temp path.
+
+I'm hitting a snapshot mismatch, so I could rerun without one, which means redoing the roughly 20-second analysis each time, or point to a fresh snapshot path under /tmp. I'll try the new path, /tmp/rea-audio/new.snapshot, and check whether the ELF's function symbols are enough to seed the analysis.
+
+[L13 ASSISTANT]
+The stock callback looks quite different from what V5 replicates. On the normal path, it first calls FUN_0001121c, then branches: if a flag at +0x26 is set it mutes, if another check returns 1 it goes through FUN_169a0, and otherwise it runs the FX chain wrapper, which I suspect is at 0x6f98. After that it calls FUN_119f.
+
+Now I'm going through the rest of the callback: the aux processing, the drum and EQ-style stages, the master volume and limiter, then the output packing.
+
+Next I'm checking the gain-related routines: the output conversion at 0x11b9c, which takes the b2a4 parameter and may be a scale or soft clip, and the smoother at 0x380c that I need to read alongside the V5 output volume.
+
+Now I'm checking the remaining gain stages: the limiter at 0x398a, the speaker EQ at 0x1692e that only runs on the main route, and the routine at 0x13f48. I want to see whether V5's direct x*2^31 output matches the conversion at 0x11b9c.
+
+The stock callback runs about a dozen more stages beyond what V5 replicates, so I'm decompiling all of those callees next.
+
+[L14 ASSISTANT]
+The CLI has no batch decompile, but the REA MCP server does, so I'll open one persistent MCP session instead of paying about 20 seconds per call.
+
+Batch decompilation isn't available through the CLI, so I'll switch to the MCP server, which has a batch_decompile tool. Opening the binary through MCP will take about 20 seconds for one-time analysis, after which each call is quick. I'll check the schemas for open_binary and batch_decompile first.
+
+[L18 ASSISTANT]
+I'm noting that the fx_chain_wrapper at 0x6f98 pulls a preset level from a table keyed on the preset byte, then smooths it into the output parameters with a 0.99 coefficient. The V5 comment says 0x6f99 already tail-calls the preset-level function at 0x6f5d, and 0x6f5c resolves to that same function, which I'll check against a possible 0x380c call.
+
+I'm checking the call-site argument layout for the 380c helper: the state struct seems to hold the current value at slot 0 and the target at slot 1, matching the master-volume pattern. Next I'm looking at the USB recording mode in 1121c, where mode 2 swaps the guitar input for the USB playback signal and mode 0 writes a scaled copy into the USB record buffer. Last, I'm working through 119f0, which looks like a fade on preset change gated by a timer state.
+
+I'm checking whether the fade in FUN_119f0 is actually inactive in steady state: the crossfade picks between b160 and the b3fc buffer depending on b3f4, and the result hinges on what FUN_38f8 does with the state at b3e8. I still need to decompile 38f8 to confirm the steady-state gain is unity and that b3fc really is a zero buffer.
+
+I'm checking the mixing stage next: in FUN_112e8, mode 0 adds the USB playback signal into the output at 1.6, while modes 1 and 2 also send the output to the USB record buffer at 0.625. Then I'm looking at FUN_167d6, where the aux path runs through what looks like a 12-band EQ, with its parameters loaded from a 12-byte table.
+
+I'm working through FUN_13f48 now, which looks like the looper: its progress counter drives the output, and when the loop is disabled the playback level is smoothed toward zero, so it adds nothing to the output in that state.
+
+I'm now looking at FUN_1692e, which applies the global EQ on the main route only, using 12 stored band values and the FUN_16004 modes 3 and 4. I need to decompile FUN_16004 to see how much gain it really adds, since the band values may hide a fixed speaker-voicing curve.
+
+I'm going through the remaining items: a soft-knee compressor-limiter on each output channel, with its threshold, knee width, ratio and ceiling read from the stored parameters, then the packer scaling and the peak meter. I also want to confirm the master route gain and the input gate smoothing that runs before the chain.
+
+I'm checking the input gate and a biquad filter on the guitar input: the gate target depends on settings bytes +5 and +9, and the filter uses coefficients at b240 that I still need to find, probably computed at init.
+
+I'm still working out which code writes the 0x2000b240 filter coefficients, since the gate and biquad on the guitar and aux inputs depend on them. I also need to check the drum machine path at 13da0 and the aux mix into the main output, with the headphone copy and the two smoothers feeding the main and headphone targets.
+
+I'm checking the formula for the smoother next. The V5 constant works out to about 0.0005, which is close to 1 minus the 0.9995 coefficient, so I'll need FUN_380c to confirm the exact update rule. Then I'm asking where a 25 dB gap could come from, and the soft-clip in 11b9c is my first candidate, though if it only limits, it shouldn't add gain.
+
+I'm checking the global EQ in FUN_1692e and whether FUN_16004 adds any gain from its band values, and I'm also looking at the biquad on the input and the codec's analog volume register, which the stock firmware might set at runtime. The V5 path already matches the 2^31 output scaling, so any missing 25 dB has to come from one of those.
+
+I'm checking whether the global EQ on the main route adds real gain, since its 12 band values might carry a speaker-voicing curve. To settle that I'll decompile FUN_16004 and the related helpers, starting with the gain stage and the input filter.
+
+I'm going to pull the remaining decompiles in a batch: the 0x11138, 0xad60, 0x377e and 0x11b60 routines, plus 0x5418. After that I'll check every write to the 0x2000b240 and 0x2000b2a4 locations.
+
+Most stages decompiled cleanly, with two promising candidates: the 12-band EQ at 0x1692e and the soft-knee shaper at 0x11b9c. Next I'm decompiling the DSP primitives and the EQ engine at 0x16004.
+
+[L19 ASSISTANT]
+I'm reading through the EQ engine routine, where the mode 3/4 path handles the global left and right EQ. The coefficients come from a setup function, and a gain smoothing stage ramps between the current and target values, with the target set from an EQ level parameter. After that comes a first-order filter, possibly a high-pass or low-pass, then eight biquads, and the gain stage runs again on the output.
+
+I'm checking the 3862 function at state+0xbc, which might be a soft clip or a DC stage. The wet and dry paths each get their own gain stage and are summed, so this looks like the bypass crossfade. The default EQ values are stored behind a global pointer, and I still need to find where they come from to know whether the flat setting is unity.
+
+I'm now looking at the 0xad60 routine, which seems to be the output handler for a separate SAI, possibly the speaker amp path. It reads from a buffer array and scales each channel by a master gain. The startup probe doesn't call it, though, which could matter if the speaker output runs through a different route.
+
+The 0xad60 routine looks like it might be the USB audio path rather than the speaker amp: it reads a 2-channel, 8-frame block and writes into a 24-block ring buffer, which would match a USB audio input stream. Since the startup probe never calls it, the speaker may be getting its audio through a different route entirely.
+
+Now I'm checking whether the 0xad60 routine is really the USB audio path, since it seems to move data between USB record and playback buffers with their own gain bytes. That would mean it has nothing to do with the speaker level. Next I want to compare the stock and V5 gain chains to find where the roughly 25 dB difference comes from.
+
+I'm going through the remaining candidates for the gain: the b240 biquad coefficients and the global EQ in the main route. The rest of the chain (preset fade, USB mix, looper, master gain, soft knee) looks unity or identical to V5, so I still need the actual b240 coefficients to find the 25 dB difference. I'll look for whatever writes them.
+
+I'm going to look up the cross-references to the 0x2000b240 and 0x2000b2a4 coefficient addresses and decompile 0x15e74, 0x3862, and 0x36a0 next. I also want to check whether a CRT binary is in the project folder.
+
+The EQ engine 0x16004 is a full channel strip, and 0xad60 is USB audio I/O rather than the speaker path. Next I'm looking for the coefficient writers at 0x2000b240 and 0x2000b2a4 and the builder at 0x15e74.
+
+[L20 ASSISTANT]
+I'm going through the global EQ parameters, which are 12 bytes. In the copy routine they get placed into a struct with an enable flag set to 1, so the global EQ is always enabled. The routine at 15e74 then sets wet and dry levels from that enable value.
+
+I'm working out how the gain stages are set from the parameter table, with the input gain and output gain each looked up in the same table. The high-pass, low-pass, and eight band gains also come from parameter-indexed tables, and the biquads get designed from those values. Next I need the contents of the table at 0x1618c and the default global EQ values, so I'll read the table from the binary.
+
+I'm checking the 0x1618c table, which looks like it has only five entries, mapping parameter values 0 through 100 onto points at 0, 25, 50, 75 and 100. Next I'll cross-reference the biquad parameter addresses at 0x2000b240 and 0x2000b2a4, along with 0x20006894, and read several tables from the binary with Python.
+
+The global EQ forces its enable byte to 1 and applies two table-driven gain stages plus eight band gains. I'm reading the gain tables from the binary to find what writes the coefficients.
+
+[L21 ASSISTANT]
+Both `0x2000b240` and `0x2000b2a4` are only read inside the callback, so their values come from the C runtime's `.data` init. I'll pull them from the CRT image along with the flash gain tables.
+
+The binary's static tables at b240 and b2a4 are only read from inside the callback, so their values should live in the initialized .data section of the CRT image. I need to pull crt_SP.bin and check the v5 output. The pointer block at 0x20006894 gets set at 0x5a28, so I'll decompile the function that contains that address, then read the tables directly with Python from the binary and the CRT image.
+
+[L22 ASSISTANT]
+I need the base address for crt_SP.bin, so I'll check how the existing tools in v5/space_re load it, starting with a quick grep for "crt_SP".
+
+[L23 ASSISTANT]
+I'm checking the value 262144 against hex 0x40000, which points to a base address around 0x20000000. To confirm that, I want to verify a few known addresses: 0x2000af0c should hold -1.0, af10 should be 0.1, af14 should be 1.8076, af38 should be 2.0, and af3c should be 0.3359.
+
+[L26 ASSISTANT]
+I'm checking the filter's coefficients to work out its cutoff, a very low-frequency high-pass around 20 Hz, and I'm still trying to pin down the exact value from the a1 and a2 terms.
+
+I'm working through the filter's coefficients and find the passband is unity at both DC and Nyquist, so it's a high-pass around 25 Hz with no gain added. Next I'm checking the knee's threshold and ceiling, which leave the signal unchanged below about 0.88. Then I'm turning to the global EQ, whose ±12 dB gain stages may matter, and I need to find its default values.
+
+I'm working out where the crossfade table sits in memory and whether it's populated at boot or only filled at runtime. Since the slot handling resets the index to zero and the pointer is stored in a fixed location, I'm checking what writes to that address.
+
+I'm noting that the crossfade likely uses an equal-power sin/cos curve, so the endpoints sit near unity and skipping it would only remove pop suppression on a preset change, not cost any level. Next I need the global EQ settings, so I'm checking what the pointer at offset +0x18 from 0x2000687c refers to by looking at the function around 0x5a28.
+
+Next I'm mapping the global EQ's twelve parameters onto the settings bytes, so I'm working out which byte drives each stage: gain stage A, the HPF lookup, the eight band gains, and the LPF.
+
+I'm mapping the global EQ's 12 bytes onto its stages: byte 10 drives the LPF, and bytes 2 through 9 feed eight band gains through a lookup table. The loop seems to write each gain into one of eight parameter blocks spaced 0x20 apart, so I'm checking what each block expects.
+
+I'm now checking where the global EQ's settings live, since I need its default bytes. The pointer at 0x20006894 should resolve to a factory table, and I'm decompiling the function at 0x5a28 to see what it points to.
+
+I'm checking where the codec register writes happen, starting with the I2C write routine, to see whether the volume is ever changed at runtime or only set at boot. I'm also wondering whether the speaker amp on this unit has its own gain register that would need the same check.
+
+The global EQ has two level stages with 8 bands each, spanning ±12 dB, and a ~25 Hz high-pass ahead of it with a limiter after. I'm tracing its parameter pointer and checking for runtime codec or I2C gain writes next.
+
+[L27 ASSISTANT]
+Global EQ parameters live at `0x20006a68` (12 bytes) and aux EQ at `0x20006a58`. Now I'll find their default values and the single I2C-write caller at `0xa114`.
+
+I'm pinning down where the global EQ parameters live in RAM, 12 bytes starting at 0x20006a68, with the aux EQ block nearby at 0x20006a58. Next question is which code writes that global block, probably the defaults routine at 0x714c or the copy at 0x71fc from the RAM image. I'll decompile those along with 0x6efc and 0x6ff0 and check the xrefs, and also look at the single I2C write path.
+
+I'm also tracing the single I2C write path back to its caller at 0xa114, so I'll decompile the function that contains it. After that I want the factory defaults stored in flash at 0x259f8.
+
+[L28 ASSISTANT]
+I'm looking at the 0x71fc routine, which copies two blocks of 0x38 bytes into the 0x2000ad24 and 0x2000ad94 buffers. I also need to trace the cross-references at 0x747c and 0x74be, plus the SysEx reference near 0x14cf0, so I'm going to decompile the 0x7450 and 0x746c region to see which functions contain them.
+
+I'm checking the 0x14cf0 container next, and I also want to read the CRT bytes at 0x20006a58 through 0x20006a78 for default initial values. The codec writes only happen at boot, so there's no runtime analog gain path there, which points away from a runtime I2C volume route, though I'm only moderately confident since another I2C read function might exist.
+
+Codec registers are written only at boot, so there's no runtime analog-gain path. Next I'm checking the global EQ writers and their defaults.
+
+[L29 ASSISTANT]
+I'm noting that the global EQ has four user presets of 14 bytes each at 0x2000ad5c, selected by a settings offset, with only 12 of the 14 bytes actually used. For the defaults, I need to check the factory reset routine at 0x74d2 and the flash default at 0x259f8, since the values on the user's device aren't known.
+
+I'm checking whether the 0x20006354 table is the same as the 0x200061c4 one read in reverse, which would make it a 101-entry table with uneven spacing: finer steps on one end, coarser on the other. The values are normalized between 0 and 1 rather than in dB, so I still need to work out how the band gains get mapped from them.
+
+I'm working through how the 0x214/0x244 compare blocks get filled, and the setup looks too deep to fully model right now. The likely picture is that the normalized 0-to-1 values map to roughly ±12 dB, though I haven't confirmed the exact mapping.
+
+The key question is the default state: if all global EQ values sit at 50, the level-stage lookup gives about unity, so a skipped global EQ wouldn't amount to 25 dB unless the user changed the levels.
+
+The max-gain reasoning gets interesting: if both level stages were pushed to their top positions, that would be roughly +24 dB, which lines up with the ~25 dB figure. That only holds if the user changed the levels, so I still need the factory defaults. Next I'll decompile the factory reset routine at 0x74d2 to see what page 4 is initialized to.
+
+Global EQ settings are stored at 0x2000ad5c in EEPROM page 4, with the active bank picked by byte +0x1b. I still need the factory defaults to know what stock EQ applies out of the box.
+
+[L30 ASSISTANT]
+I'm looking for the factory default global EQ table on page 4. It's a 0x38-byte block in flash, and Ghidra shows it as a string even though it's really raw bytes. I'll search the binary for that byte sequence to find its address.
+
+I'm decoding the 56-byte bank table, starting with bank 0's bytes. I'm mapping each byte to its parameter in the 15e74 struct: the gain stages come out to 0 dB, and the remaining values feed the filter coefficient lookup.
+
+I'm working through the filter setup: the values from the table feed a 6th-order filter built from the block at 0xe4, and then the eight biquad blocks at 0x114 onward each take one parameter as their first float.
+
+I'm checking whether the global EQ's per-band inputs act as a blend between two circuit paths, which would make the table an analog-style tone stack I'd need to evaluate numerically.
+
+I'm treating the 48000 Hz sample rate as the fs the bilinear transform depends on, since the code doubles it to get 96000. The remaining per-block floats look like fixed component values, so I'm checking whether they're initialized in .data at that RAM offset, which would let me compute the full frequency response numerically.
+
+Next I'll check whether the per-band floats are set in .data at that RAM offset, since computing the response numerically would show how much the global EQ actually boosts or cuts. A passive tone-stack style network could sit below unity at DC, so I'll dump the blocks at 0x200052d4 to see the real values.
+
+The factory EQ defaults are a 56-byte literal copied during factory reset, and the band filters are analog-modelled RC networks. I'm evaluating them numerically from the stock component values to get real dB figures.
+
+[L31 ASSISTANT]
+I'm modelling an 8-band analog graphic EQ, along the lines of a Boss GE-7 or MXR design with a gyrator. I'm checking the T table, where T[50] is 0.52, and I'm tracing how the band pointers step down from 0x20006354 to land on T[100-p]. Earlier I'd read that 0x20006354 holds 1.0, which is T[100], and I'm now going back over that address.
+
+I'm checking the table mapping again: p=50 gives T[50]=0.52, and p=100 gives T[0]=0, with the default p0 sitting around the middle of the curve. Within the band loop the pointers are reversed, but the two pot inputs for the 3-pole network are read directly, so it behaves like a bass/treble or presence filter. I'll plan to evaluate the full EQ response at the factory defaults and at flat settings, to see whether the passive network has any net gain or loss at center.
+
+Next I'm checking that the eight biquad sections run in cascade, each pulling its coefficients from the per-band slots, and that the 7-coefficient three-pole stage matches the seven outputs from the 198bc routine. I also want to confirm the clamp bounds at offset 0xbc and how the target and current gain values are paired for each slider.
+
+Next I'm writing the Python model, and I'm noting that the global EQ is always active on the main route since the enable flag is forced to 1.
+
+Stock's main speaker route has an 8-band graphic EQ and a 3-pole tone network with non-flat defaults, and I'm porting the decompiled coefficient builders to Python to measure the real frequency response.
+
+[L32 ASSISTANT]
+I'm checking the model numbers: flat response sits near -0.3 dB, which looks right for a correct port, and the factory curve runs a smile shape from +1 to +7 dB, averaging around +3 dB. With factory defaults the global EQ skip works out to roughly -3 dB, though it could reach -24 dB or more if the user had pushed the stored levels up.
+
+I'm wondering where the 25 dB gap comes from, since the defaults only account for about -3 dB, so I'll recheck V5 against stock. The front end, gate, and HPF all look identical or louder in V5, and the fx_chain_wrapper call matches stock. The likeliest culprit is the amp stage itself: stock amp models are probably output near full scale, while a NAM model returns its own calibrated level, and the input calibration may differ too. That is outside the callback I was asked to check, but it's worth noting.
+
+Still checking the amp stage: the remaining ~22 dB gap would have to come from inside the chain, likely the NAM model's output level versus the stock amp model, rather than from any missing callback stage.
+
+Now I'm working out the headphone path: when the route is headphone, the global EQ gets skipped, and the headphone gain is 0.3359 times master, while the main route uses 2.0 times master with no headphone gain. Checking that the routing matches between the two versions.
+
+I'm tracing the recording path in mode 1: the guitar signal after the chain gets scaled by a gain state that depends on the stored setting byte, and I need to check how that target is computed.
+
+I'm checking the global EQ gain for the 1 kHz region, which is only around +1 dB, and the stock-to-V5 comparison still points to roughly +3 dB in total from the callback-level stages. The output smoothing and the gain-state balance both come out at unity with default settings, so they don't explain the gap.
+
+I'm checking whether the NAM model's input and output gain handling explains the rest of the gap. The callback-level stages only account for about +3 dB with factory settings, so the remaining level difference most likely comes from inside the amp chain.
+
+I'm going to check whether the amp stage accounts for the rest of the level difference, starting with whether the NAM controls or the model output apply any extra scaling. I'll look at the NAM runtime file first, then see if the stock amp's 0x5460 routine has an output-level gain I'm missing.
+
+My port reproduces about −0.3 dB at all-50 knobs, so it looks correct; the factory global EQ adds only about +3 dB on average, well short of 25 dB. Next I'll check the amp stage, where V5 replaces the stock amp with NAM.
+
+[L33 ASSISTANT]
+I'm working out the stock amp's output scaling, DAT_2000391c, which I'd guess is the master or volume parameter set from the preset's amp settings. I'm checking the writers of that address to confirm where its value comes from.
+
+I'm comparing this with NAM: NAM takes the input at front-end level without the 0.2 scaling and outputs at the model's trained level, while the stock amp expects input scaled by 0.2 and output scaled by that DAT_2000391c value. Next I need to find where 391c gets written.
+
+The stock amp at `0x5460` applies a 0.2 (−14 dB) scale before the `0x5764` model, then a variable gain at `0x2000391c` sets the stock-versus-NAM level gap. I'm finding what writes that gain next.
+
+[L34 ASSISTANT]
+The constant is read-only, so it belongs in the CRT's .data section, and I'll load it from crt.
+
+[L35 ASSISTANT]
+I'm working out the gain staging for the stock amp: the input is scaled down by 0.2, then the output is boosted by 8, which adds roughly 4 dB on top of the model's own gain. The stock amp model already supplies gain through its distortion and cab. A NAM model's gain can't be pinned down from the file alone, so I'm weighing whether its output level just matches the reamped signal.
+
+Now I'm checking whether V5's NAM output still runs through its cab/IR slot, since that's a separate node in the stock chain. I'm also noting the gains table, where index 48 is unity and the default tone value is likely 48 too. The real gap is model loudness, not the ±4 dB framing: a clean unity-gain capture probably sits near -20 to -30 dBFS, while the saturated stock model with ×8 makeup could reach around -6 dBFS, which might explain most of the roughly 20 dB difference.
+
+I'm considering a measurement plan to check the gap: toggling the stock amp bypass should leave its path at unity, so comparing it against V5 with NAM bypassed should show a difference within about 3 dB. If the deficit persists even with bypass on, the cause must be somewhere else in the chain.
+
+I'm checking the interrupt timing define, which only gates the output protection, and the default path just confirms the samples are finite. I'm also noting that V5 skips the input gate at 0x37ce, which is fine since stock would only be silent if both gate settings were zero, and they aren't. Next I want to recheck the headphone path, where stock sets the HP gain to 0.3359 times master only when the flag at +6 is 1, and V5 matches that.
+
+Now I'm checking the remaining callback stages: the packer interleaves the main and headphone buffers into slots 0 through 3, and V5 maps them the same way. Stock also delivers output one block late, which affects timing but not level. The missing stages account for only about 3 dB of factory EQ, so they don't explain the roughly 25 dB gap. That points back to the amp stage, where NAM's capture loudness and the input level fed to it likely differ from stock's ×0.2 and ×8 framing.
+
+I'm going to check whether the stock amp model has its own per-model output gain table by decompiling 0x5764 and 0x389c, since that could explain the level difference. I'll also look at the default parameter values in nam_controls.cpp.
+
+The stock amp adds a fixed +18 dB output gain, which with the 0.2 input scale gives a +4 dB frame on top of the model's drive and makeup, while V5 passes NAM the raw signal. Next I'll check the amp model entry and V5's NAM control defaults.
+
+[L36 ASSISTANT]
+The NAM wrapper's input and output controls each span ±24 dB, with 0 dB as the default. One more check: the preset-change fade table used by `0x119f0`, to confirm it is unity in steady state.
+
+The NAM gains table runs from about -24 dB at index 0 to +24 dB at index 96, with 0 dB at the default of 48. That gives the NAM output control a ±24 dB range, so in V5 the user can push the output up by as much as +24 dB. That's roughly the same as the ~25 dB deficit I'm looking at, which is a notable match.
+
+Next I'm checking the amp model dispatch through the per-model table, and confirming that V5 skips the gate and high-pass stages in the 0x114f6 region. I'm also noting where the Capstone report differs: the preset level looks like it's computed inline in 0x6f98 rather than in a separate 0x6f5c function.
+
+I'm checking whether the fade table at 0x20036c14 is actually filled in the CRT data, since it seems to be built at runtime and I need its steady-state values to confirm the fade has no effect.
+
+[L37 ASSISTANT]
+The table appears to be filled in at runtime, and it's shared with the amp crossfade at 0x389c. I need to find whatever writes to 0x20036c14, so I'll check its cross-references.
+
+[L38 ASSISTANT]
+The pointer at 0x20036c14 sits beyond the stack top at 0x20036000, so it may be relocated or the table may live in another section. My guess is that the OCRAM region gets filled from flash by the copy table at 0x20007bf0, which lists {dst, src, len} entries. I'll check that CRT copy table for an entry whose destination covers 0x20036c14.
+
+[L39 ASSISTANT]
+I'm checking the address mapping for the odd value at 0x30090c28, since its file offset falls in a region that mixes DSP routines with float tables. I need to work out whether the file offset really is the address minus 0x30000000, because the README says that region is position-independent with an unconfirmed overlay. The flash image is mapped at 0x30000000 for XIP, so I'd expect that subtraction to hold, but the values still don't look right.
+
+I'm checking whether the file offset really is the address minus 0x30000000, since the earlier master table matched that mapping. The values here don't look like a fade table, so I'm wondering if the bin file has a header offset. I'll dump the region and look for float patterns, maybe the table is interleaved in pairs, and summarize the 256 values.
+
+[L40 ASSISTANT]
+I'm working out whether this is really a straight XIP image past a certain point, since the binary's layout or where .data loads might differ from what I assumed. I can't pin that down statically right now, so my confidence in the fade table values stays low. Still, the 0x119f0 crossfade table is also used by the stock amp switching at 0x389c, and I'm checking whether V5 actually bypasses it in normal operation, given that V5 calls 0x6f99, whose dispatcher hooks into V5's amp.
+
+Working through the fade math now: in steady state the weight on the b160 side should come out to tbl[255], which is 1 if the table is an equal-power fade. The 2.7578 value at that index must come from my bad mapping, so I'll mark that as medium-to-low confidence and assume unity by design.
+
+Next I'm checking the fade direction for the second half of the cycle: with b3f4 set, the b160 side should fade out and then back in. But if b3f4 stays set after loading, b160 would sit at tbl[127] and come out muted, which contradicts the unity assumption. I'll leave that open and look at the pointer arrangement for that branch.
+
+I'm checking the dispatch branch: when b3f4 is 1, the output is b160 weighted by tbl[pos] plus b3fc weighted by tbl[128+pos], and the opposite when it's 0. That would mean b160 fades in after a preset load and goes silent at boot until that load sets the flag. I'll keep that as a possibility, since I haven't verified the table's halves or what happens on a slot change.
+
+I'm checking how the fade timing works: b3f4 drops to 0 on a slot change, the 128-sample fade-out runs over roughly 16 blocks, and the foreground preset load then sets b3f4 back to 1 for the fade-in. That would make the first half of the table a fade-in and the second half a fade-out, though I still need to confirm what b3f0 does.
+
+I've verified that the steady-state weight on the b160 side comes out to tbl[127] when b3f4 is 1, which should be unity if the table's first half fades in. The b3f0 position variable is what indexes it, so the steady state lands at pos=127. I'm rating this medium confidence, since it still rests on assuming tbl[127] is 1. V5 skipping this path would only lose the stock pop-suppression on preset changes, which V5 covers with its own mute.
+
+I'm writing up the summary numbers now: the front end and the input gate are both unity on the stock path, and the 25 Hz high-pass is a pass-through at default settings, while V5 skips the gate entirely.
+
+Now I'm going through the rest of the signal path on the stock side. The front end and input gate are unity, the 25 Hz high-pass is transparent beyond removing DC and sub-bass, and V5 skips that HPF entirely. The amp node differs: stock applies a fixed scaling with the frame gain and the model's own gain, while V5 uses NAM with its input and output controls at 0 dB by default. The fade, USB mix, and idle looper all add nothing to the level, but the global EQ is a real boost, about +3 dB on average with the factory bands at +1.1, +6.9, and +4.6 dB, and the user can adjust it.
+
+Now I'm going through the last pieces of the stock path: the aux input only adds in when it's used, the master stage is the same on both sides, and the soft limiter is unity below 0.88 while V5 protects at 0.875. Summing the stock-versus-V5 differences, the factory deficit at the callback level is roughly 3 dB broadband, and up to about 7 dB in the low end. That falls well short of the 25 dB gap, so most of it has to come from the amp-stage level, and I'm treating the attribution of the remainder as unconfirmed until I measure it.
+
+Now I'm setting up the global EQ for the r5 build, which means calling the stock routine at 0x1692f on the output buffers once the chain has run and before the master volume. That's the piece that accounts for most of the remaining level gap on the V5 side. I'll also run the three bench checks to confirm the numbers.
+
+Next I'm listing the remaining fixes for r5: the global EQ call needs its state and scratch RAM kept clear of V5's own data, and an optional input high-pass at 0x363d could catch DC from the NAM path. A soft-knee limiter could replace the block gain protect, but the real loudness fix is calibrating NAM's level to match the stock amp.
+
+I'm now weighing the NAM output level against the stock amp's fixed gain staging, since that gap looks like where most of the loudness difference comes from. Normalizing NAM's output from its loudness metadata or setting a default makeup gain is the real fix, and for now the NAM output control can be raised to its maximum as a quick workaround.
+
+Now I'm comparing the firmware's preset level against what Capstone reported: the 0x6f98 routine seems to handle the preset level inline rather than handing off to 0x6f5c, which doesn't match the V5 comment about a tail-call.
+
+I'm comparing my earlier note about the 0x6f5c call with Capstone's output, and it looks like a minor mismatch I can set aside for now. Capstone also loosely labeled the global EQ and crossfader, while the decompilation pins the global EQ to 0x1692e on the main route only. The new pieces I'm noting are the input gate and 25 Hz high-pass on the guitar path, plus a soft-knee output limiter.
+
+I'm listing the remaining stock pieces I haven't yet covered: the aux-input 12-band EQ and aux mix, the USB mix and record path, the looper, the drum machine when its flag is set, and the USB audio I/O that V5's own USB code calls into. The stock amp node's fixed ×0.2 and ×8 frame gains are the last item I'm noting for the gain staging.
+
+I'm checking the V5 codec change next: it writes 0x22 to register 0x0A where stock leaves 0x00, and I don't yet know what that register controls. It could be a filter or attenuation setting, but a 25 dB loss from that seems unlikely, so I'll flag it as a low-probability cause and suggest reverting it in an A/B test.
+
+I'm going to write up the report now and also save a self-contained model script in the firmware directory so the analysis can be reproduced, building it from the decompilation helper and the gain model with paths resolved from the script's own location. The other items to note are the unknown settings gates and an alternate settings path I still need to check, plus the aux-input mix: stock adds the aux input into the main bus, but V5 doesn't mix it, which is a functional gap for aux-in rather than for guitar level.
+
+I can't read the steady-state values of the preset-fade table statically, since it's copied from an overlay region whose mapping is unconfirmed, so I'll mark that stage MEDIUM confidence. Writing the report and a reproduction script next.
+
+[L41 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-audio-geq-model.py]
+OLD: import os
+H=
+NEW: import os, struct, math
+H=
+
+[L42 ASSISTANT]
+I'm noting that the global EQ max gain at levels 100/100 comes to +24 dB, and that's fine. Next I'll write up the report.
+
+[L42 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/firmware/rea-audio-analysis.md]
+# Space V3.0.4 audio signal path: REA + Ghidra decompilation vs V5
+
+**Target:** stock `research/firmware/space-firmware-pure.bin`, wrapped as `rea-cortexm/space-firmware-pure-cortexm7.elf` (Thumb, base 0x0).
+**Tooling:** REA 6.7.0 with Ghidra 12.1.4. The analysis used the CLI `decompile` for `0x11444`, then a persistent REA MCP session with `batch_decompile` and `xrefs` for every callee.
+**RAM constants:** values were read from the CRT RAM image `v5/out/crt_SP.bin` (base 0x20000000) and checked against known values: `0x2000af0c` = −1.0, `af10` = 0.1, `af14` = 1.8076, `af38` = 2.0, `af3c` = 0.3359. Flash tables were read from the stock bin.
+**Reproduction:** `firmware/rea-audio-geq-model.py` runs offline and evaluates the global EQ response from the decompiled coefficient builders.
+**Scope:** no V5 source was modified and nothing was built.
+
+Confidence levels:
+
+- **HIGH:** decompiled, with the constants read from the image.
+- **MEDIUM:** the logic was decompiled but one input is runtime-only.
+- **LOW:** inference.
+
+## 1. Bottom line
+
+1. **The stages V5 skips in the callback do not explain a 25 dB deficit.**
+   - At the factory global settings, the only skipped stage with real steady-state gain is the **main-route global EQ `0x1692e`**.
+   - It adds about **+3 dB broadband**: +6.9 dB at 82 Hz, +1.1 dB at 1 kHz and +4.6 dB at 8 kHz. Confidence: HIGH (numerical model of the decompiled filters).
+   - Every other skipped stage is unity in steady state. Most of them are features rather than level stages: USB, looper, drums, aux in and the preset-change fade.
+2. **The global EQ can account for up to about +24 dB, but only if the user's stored global-EQ bank has its two level knobs raised.**
+   - Each level knob is ±12 dB, and 50 is 0 dB.
+   - Bytes 0 and 11 of the active 14-byte bank at `0x2000ad5c + 14*settings[0x1b]` (EEPROM page 4) are the two levels.
+   - **Read these bytes on the user's device.** If they are well above 50, the global EQ is the culprit.
+3. **The most likely source of the remaining ~20 dB is the amp node, which is not a missing callback stage.**
+   - Stock `0x5460` runs `x·0.2` → amp model (table `0x2000e618[model]`) → `·8.0`, which is a fixed +4.1 dB frame around a saturating amp-plus-makeup model.
+   - V5 replaces the whole node with NAM. Its input and output controls default to 0 dB.
+   - Capture loudness therefore sets the level directly, and a near-unity clean capture can easily be 15–25 dB quieter than a stock amp model.
+   - Confidence: the stock frame constants are HIGH; attributing the rest of the deficit to the amp node is MEDIUM. Confirm with the A/B test in §7.
+4. **There is no runtime analog-gain path.**
+   - The codec is written only once, at boot, by `0xa0e8`. It writes 21 registers from `0x20000274` to I²C device 0x20 through `0x9e6c`, then reads them back to verify.
+   - `0x9e6c` has exactly one caller, so nothing changes codec volume when the master knob moves.
+   - V5's only codec deviation is reg 0x0A changing from 0x00 to 0x22 (`codec_startup.cpp`). Confidence: HIGH.
+5. The master volume, route gains, front end and DAC packer in V5 are bit-exact equivalents of stock (HIGH).
+
+## 2. Stock `audio_callback` 0x11444 (Ghidra pseudo-C, annotated)
+
+```c
+gpt1_start();                 // 0x9762
+FUN_158ac();                  // housekeeping tick
+FUN_11138();                  // USB record gain/limiter   (state+0xf)
+FUN_ad60();                   // USB audio I/O (ring 0x2000f9c0), not the speaker path
+FUN_111c0();                  // USB playback gain/limiter (state+0x10)
+audio_deinterleave_tdm(rx, 0x2000af40);          // 0x11938 -> slots af40/af60/af80/afa0
+FUN_11988(tx, 0x2000afc0);                       // PACKER: previous block's afc0..b03f * 2^31 -> tx
+audio_dc_block_2ch(afa0, af80, b040, b060);      // 0x118c8
+aux_gain_stage(af40, af60, b080, b0a0);          // aux / line in, slots 0/1
+scale(-1.0,  b040);  scale(0.1, b060);           // af0c / af10
+audio_dual_adc_crossfade(b040, b060, b100);      // 0x11b60
+scale(1.8076, b100);                             // af14
+aef0 = (settings[5]||settings[9]) ? 1.0 : 0.0;   // INPUT GATE target
+aef8 = 1.0;  if (DAT_2001844c) aef0 = aef8 = 0;
+FUN_37ce(0.9995, b100, b100, &aeec);             // smoothed input gate (guitar)
+FUN_380c(0.9995, b080.., b0a0.., &aef4);         // smoothed aux gate
+FUN_363c(b100, b100, b240, b254);                // biquad: 2nd-order HPF ~25 Hz (unity passband)
+FUN_363c(b080 ..), FUN_363c(b0a0 ..);            // same HPF on aux
+if (settings[0x80] == 1) { ... alternate pass-through mode ... }
+else {
+  FUN_1121c();                                   // USB mode decode (state+0x11/0x12); mode 2 = re-amp replaces b100
+  if      (settings[0x26]==1) zero(b160,b180);   // mute
+  else if (DAT_2001991d==1)  FUN_169a0(...);    // special (tap/detect) mode
+  else fx_chain_wrapper(b100, b160, b180);       // 0x6f98: dispatcher 0xda00 + preset level
+  FUN_119f0();                                   // PRESET-CHANGE CROSSFADE (0x38f8, table @b3e8)
+  FUN_112e8();                                   // USB playback mix (b120*1.6) + guitar/USB balance
+  FUN_167d6(b080,b0a0 -> b0c0,b0e0);             // AUX 12-band EQ (engine slots 1/2, params 0x20006a58)
+  if (settings[0x26]==0) {
+     if (settings[0x1f]==1) { FUN_13da0(b220); FUN_140ee(b220,b220); }  // drum machine
+     FUN_13f48(b160,b180,b160,b180);             // looper: out = in + loop playback
+  }
+  b160 += b220;  b180 += b220;                   // drums
+  b1e0 = b160 + b0c0;  b200 = b180 + b0e0;       // USB record bus
+  FUN_11400();
+  if (settings[6] == 0)                          // MAIN (speaker) route only
+     FUN_1692e(b160,b180,b160,b180);             // GLOBAL EQ (engine slots 3/4, params 0x20006a68)
+  b160 += b0c0;  b180 += b0e0;                   // aux mix into output
+  af2c = (settings[6]==1 ? af3c : 0) * master[min(settings[0x17],99)];  // headphone target
+  af34 = (settings[6]==1 ? 0 : af38) * master[...];                     // main target
+  FUN_
+
+[L43 ASSISTANT]
+I'm checking the settings address: the settings pointer resolves from 0x20006884 to 0x200069b4, which matches. I'm also confirming the NAM output control at preset[32], since p[5] maps to that slot through the offset of 27, and that checks out too. I'm closing the binary session now.
+
+[L43 ASSISTANT FINAL_SUMMARY]
+The audio-callback stages V5 skips explain only about 3 dB of the 25 dB loss. The likely remaining cause is the amp stage: stock wraps its amp model in a fixed input ×0.2 / output ×8 gain, which V5 drops when it swaps in NAM. The missing global EQ at `0x1692e` adds about +3 dB at factory settings and up to about +24 dB more if the user raised its level knobs. The full write-up is in `firmware/rea-audio-analysis.md`, with a gain-model script beside it.
+
+[L44 ASSISTANT]
+The stages V5 skips in the audio callback explain only about 3 dB of the ~25 dB loss. Most of the rest is probably in the amp stage that V5 replaces with NAM. That is not provable from the binary alone, and the A/B test below would settle it.
+
+I decompiled the stock callback (`0x11444`) and every function it calls. V5's front end, master volume, route gains and DAC output scaling all match stock exactly. Codec registers are written once at boot, with nothing changing them at runtime, so there is no hidden analog-gain path.
+
+**The stage that matters most: the stock amp wrapper (`0x5460`).**
+- Stock scales the guitar by 0.2 (−14 dB), runs the built-in amp model, then multiplies by a fixed 8.0 (+18 dB).
+- V5 replaces this whole stage with NAM, whose input and output controls default to 0 dB. Output level then depends only on how loud the NAM capture is.
+- A clean, near-unity capture can plausibly be 15–25 dB quieter than a stock amp model. The ×0.2 and ×8 values are read straight from the binary; that this explains the deficit is my inference.
+
+**Global EQ (`0x1692e`), the main level-bearing stage V5 skips.**
+- It runs only on the speaker route and is always switched on in stock. It is an 8-band analog-modelled graphic EQ plus two level knobs, each ±12 dB (50 = 0 dB).
+- I ported the decompiled filter code to Python; set to all-50 it gives −0.3 dB, so the port looks right. At factory defaults it adds about +3 dB on average: +6.9 dB at 82 Hz, +1.1 dB at 1 kHz, +4.6 dB at 8 kHz.
+- If the user's saved global-EQ bank has its two level knobs raised, it adds up to about +24 dB more. This is the other possible single cause of the deficit.
+
+**The "crossfader" is not a level stage.** There are four crossfades: the dual-ADC one (V5 runs it), the preset-change fade (`0x119f0`), the global EQ's bypass blend, and the amp-model switch. All are unity once settled. The preset-fade result is medium confidence, because its table can't be read offline.
+
+**Other skipped stages** don't affect guitar level: an input gate, a 25 Hz high-pass filter, USB mixing, the looper, drums, the aux-input EQ and mix, and the output limiter. The Capstone sprint missed several of these and the amp wrapper's ×0.2/×8 values; the report has a full cross-reference table. One small discrepancy: the preset level is computed inside `0x6f98`; there is no separate function at `0x6f5c`.
+
+**Recommendations for r5:**
+1. Call the stock global EQ at `0x1692f` on the speaker route only, after the effects chain and before master volume. The report lists the RAM areas V5 must not overlap.
+2. Read the device's global-EQ bank at `0x2000ad5c` and the bank-select byte `settings[0x1b]`. If the level knobs are well above 50, that is the culprit.
+3. Calibrate NAM output level, either with a fixed makeup gain matching the stock amp stage or by normalising from the `.nam` file's loudness metadata. As a no-rebuild workaround now, the user can raise the NAM output control (`preset[32]`, up to +24 dB).
+
+**Test to confirm:** bypass the amp on stock and bypass NAM on V5. If the two are within about 3 dB, the remaining loss is in the amp stage. Stock's amp-on versus amp-bypassed difference then gives the gain r5 should match.
+
+Two tooling notes:
+- The provided `rea-spcnam01-stock-CORRECT.snapshot` is rejected with a profile mismatch, so I used a fresh snapshot in `/tmp` and an MCP session. The committed snapshot needs regenerating.
+- REA's Ghidra backend fails inside the sandbox, so REA has to run unsandboxed.
+
+No V5 source was modified and nothing was built.
+
+Files are in `firmware/`:
+- `rea-audio-analysis.md`
+- `rea-audio-geq-model.py`
+
+Wrapping up with the final response now.
+

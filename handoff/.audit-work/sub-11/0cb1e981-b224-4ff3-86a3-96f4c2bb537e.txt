@@ -1,0 +1,733 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 0cb1e981-b224-4ff3-86a3-96f4c2bb537e.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/0cb1e981-b224-4ff3-86a3-96f4c2bb537e.jsonl
+
+[L1 USER]
+<timestamp>Monday, Nov 23, 2026, 11:34 AM (UTC+5:30)</timestamp>
+<user_query>
+You are doing a deep, surgical, evidence-based firmware analysis. No guessing. Read the actual source files, then answer definitively. This analysis will determine the entire roadmap for the project.
+
+## Mission
+
+Three questions need definitive answers from source evidence:
+
+1. Can we truly put ANY DaisySP effect in ANY of the 9 reorderable slots? What exactly are the blockers?
+2. Can we remove or stub out NUX stock effects entirely to free their memory, so we have more room for our DaisySP effects?
+3. What is the full scope of what we can and cannot modify in this firmware? Be specific about what's black box vs. what we control.
+
+---
+
+## Files to read (read ALL of them before forming any conclusions)
+
+All files in `mighty-tone/firmware/v5/src/target/link/`:
+- `stock_chain_firmware.cpp` — the main chain logic
+- `active_chain.cpp` and `active_chain.hpp` — the Plan struct, dispatch, our recent Plan A changes
+- `reply_transport.cpp` — SysEx transport
+- `nam_protocol.cpp` or similar NAM files
+- `fx_blocks.cpp` — the DaisySP FX A/B implementation (this is CRITICAL — understand HOW FX A/B hooks in)
+- `nam_controls.cpp` or similar — understand NAM slot override
+- `usb_nam.ld` — the linker script (shows ALL memory regions, sizes, what goes where)
+- Any other `.cpp` or `.hpp` files in that directory
+- Also look in `mighty-tone/firmware/v5/src/` for any research or reference docs
+- `mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — the full CC map and platform spec
+
+---
+
+## Question 1: Any DSP in any block — definitive analysis
+
+Read `active_chain.cpp` and `stock_chain_firmware.cpp` carefully.
+
+**A. The dispatch hook we wrote — is it correct?**
+- Find the `mpp_active_dispatch` function
+- Find where our Plan A intercept was added (the `if (g_slot_algo[slot_idx] != kStock)` check)
+- Does our hook fire INSTEAD OF the stock callback, or AFTER it?
+- If the stock callback runs first and we replace signal after: does the stock effect still consume CPU and DTCM state? Could that cause issues?
+- Is there a risk of double-processing?
+
+**B. The 9 reorderable slots — exact node IDs**
+- List ALL node IDs (0–10) with their exact function in Plan A
+- Which ones are truly reorderable vs. fixed?
+- Node 3 (AMP/NAM) — can Plan A intercept it, or does NAM handling happen separately before dispatch?
+- Node 9 (CAB) — can Plan A intercept it? Would putting a DSP effect in the CAB slot bypass cab simulation entirely?
+
+**C. Memory per light effect — recheck**
+- `g_light_state[9]` is 144 bytes and `g_slot_algo[9]` is 9 bytes — is this calculation correct?
+- Tremolo: does it really only need 16 bytes? Phaser: 60 bytes? AutoWah: 52 bytes?
+- For a 128-sample frame, do these effects need any additional frame-sized buffers?
+- Is 403 bytes free in STATE actually enough for all 9 slots to run simultaneously?
+
+---
+
+## Question 2: Can we remove stock effects to free memory?
+
+This is the most confused area. Answer precisely.
+
+**A. Where do stock effect states actually live?**
+- Read the linker script carefully. How many memory regions exist? List them all with addresses and sizes.
+- Which memory region does NUX stock code use for Gate state? Comp state? WAH state? Delay ring buffers? Reverb buffers?
+- Is it DTCM? OCRAM? ITCM? A separate region?
+- Is this memory region DIFFERENT from our STATE/OCRAM region? Or the SAME?
+
+**B. How does NUX allocate stock effect memory?**
+- Is allocation done at link time (static .bss) in the original NUX binary? Or at runtime (init function)?
+- If static: the memory is reserved whether the effect runs or not. We can't free it without modifying the original binary.
+- If runtime: could we intercept the init call and skip allocation?
+
+**C. The black-box question — what IS the original NUX binary?**
+- In our source tree, what is "our code" vs. "the original NUX binary blob"?
+- Is there an `.o` file, `.a` archive, or binary blob we link against? Or is the entire firmware our source?
+- Look at the linker script — does it link against any pre-compiled objects?
+- If there’s a NUX binary blob: its .bss is FIXED at link time and we can’t remove it
+- If we have full source: we can remove/stub anything
+
+**D. What WOULD happen if we stubbed the stock callbacks?**
+- In `mpp_active_dispatch`, each node calls a function pointer from the RAM table at `0x20000520`
+- If we replaced Gate’s function pointer with a NOP stub (function that just returns without touching signal):
+  - Does Gate’s DTCM state still exist? (Yes, unless we also remove its static allocation)
+  - Does that free any memory? (Only if the allocation was in a region we can shrink)
+  - Does it save CPU time? (Yes — Gate would become near-zero cost)
+- Net result: stubbing callbacks saves CPU but NOT memory, unless the memory was in our region
+
+**E. The honest answer to “remove stock effects to free space”:**
+After reading the linker script and source, state definitively:
+- How much of the total 2MB SRAM is used by NUX stock effect states?
+- Is ANY of that memory in our STATE/OCRAM region (the one with 403 bytes free)?
+- If we could magically remove all stock effect state, would it free space in OUR region?
+- Or are stock effects in a completely separate memory region that we have zero ability to reclaim?
+
+---
+
+## Question 3: Full scope of firmware modification capabilities
+
+**A. The binary composition — what can we actually change?**
+Map out EXACTLY what we can and cannot modify:
+- Lines of C++ source we control in `target/link/`: [list them]
+- Original NUX binary/blob we cannot modify: [list them]
+- Functions we have patched via RAM callback overrides: [list them]
+- Functions we have patched via linker symbol overrides: [list them]
+- Functions that are purely in the black-box NUX binary: [list them]
+
+**B. The main audio loop — do we control it?**
+- Find where the audio interrupt or DMA callback is — is it in our source or the NUX binary?
+- Can we modify the frame size (currently 128 samples)?
+- Can we add additional processing stages after the existing chain?
+
+**C. The initialization path — do we control it?**
+- Where does `mpp_init()` get called from? Our source or NUX binary?
+- Can we hook into the boot sequence to run code before the chain starts?
+- Can we intercept preset loading to modify bytes before the chain sees them?
+
+**D. Function pointer table at `0x20000520` — full audit**
+- How many entries does this table have? (node IDs 0–10 = 11 entries minimum, but are there more?)
+- Each entry is 12 bytes — what are the 3 fields? (function pointer + 2 state pointers? Or something else?)
+- Are ALL 11 entries in this table, or only the ones we override?
+- Can we write a NEW entry at index 11 and beyond? Or is the table fixed-size?
+
+**E. The holy grail question — can we replace the entire dispatch table?**
+- If we can write to `0x20000520` at runtime (RAM), we can replace ANY callback
+- This means we could: replace Gate callback with Chorus callback (if we had one)
+- BUT: this doesn’t free Gate’s SRAM — it only saves CPU
+- What would it take to also move the memory? Or is that not worth it?
+
+---
+
+## Question 4: FX A/B as the template — understand it deeply
+
+FX A/B already work. Two DaisySP engines run successfully in slots 11–12.
+
+- Exactly HOW do FX A and FX B hook into the audio chain?
+- Do they run AFTER the main 11-node chain? In a separate processing stage?
+- Do they have their own function pointer entries in the dispatch table?
+- Do they have their own SRAM allocations separate from the STATE region?
+- If FX A/B work at 16KB each, what’s different about them vs. what Plan A is trying to do in the 9 stock slots?
+- Is there anything stopping us from treating slots 0–8 the same way FX A/B work — i.e., the SAME mechanism, applied to main slots?
+
+---
+
+## Deliverable
+
+Return a DEFINITIVE analysis organized as:
+
+### 1. Plan A dispatch correctness
+- Does our hook work correctly? Any bugs or risks?
+- Full list of which nodes it can and cannot intercept
+
+### 2. Memory truth — the definitive map
+- ALL memory regions with addresses, sizes, what lives there
+- Exactly what NUX stock effects use and from which region
+- Exactly what Plan A uses and from which region
+- Definitive answer: does removing stock effects free memory in OUR region? Yes/No/Partially
+
+### 3. Full modification scope
+- Table: [Function/System] | [Can we modify?] | [How?] | [Risk?]
+- What is the most powerful modification we haven’t tried yet?
+
+### 4. The FX A/B insight
+- How do they work, and can their mechanism be applied to the 9 main slots?
+- Is this a better path than Plan A?
+
+### 5. Honest verdict on “any DSP in any block”
+- What is the REAL blocker (if any)?
+- What would it take to have all 7 DaisySP effects assignable to any slot with no SDRAM?
+- Minimum viable path with evidence
+
+Be direct. If something is impossible, say so and explain from source evidence why. If we were wrong about something before, correct it.
+</user_query>
+
+[L2 ASSISTANT]
+I'll start by inventorying the firmware link directory and reading the key sources.
+
+I'm starting a large analysis, so I'll begin by reading the relevant files and keep it efficient while still being thorough.
+
+[L4 ASSISTANT]
+Key early finding: the audio block is 8 samples, not 128. Reading the remaining sources now.
+
+I just caught that the frame size is 8 samples, not 128, so I need to correct my earlier assumption. I'll read through the rest with that in mind.
+
+[L5 ASSISTANT]
+Now the build pipeline and image builder — this decides what's "our code" vs the NUX blob.
+
+I'm moving on to the build script and how the binary gets assembled, along with the image builder and the main space_image_builder_v5.py, so I can see what gets patched. I'll also look at the research docs.
+
+[L7 ASSISTANT]
+I'm working out where our patched code sits in the stock NUX V3.0.4 firmware. The CODE range looks like an offset into the payload, and I'm checking whether those low addresses map to ITCM or to the flash base at 0x30040000.
+
+I'm checking the address ranges against the payload, where the stock code is copied from flash to ITCM at offset 0. The STATE region looks far larger than the 403 bytes the prompt mentions, so I want to check the actual bss size in the build output before trusting either number.
+
+The firmware is the stock NUX V3.0.4 binary with a few byte patches, so I'm checking the linked sizes and symbol map next.
+
+[L10 ASSISTANT]
+I'm checking whether this ELF build includes the Plan A change, comparing its timestamp against the source modification date. The build is from Nov 22, and active_chain.cpp was modified Nov 23, so it looks like the ELF predates Plan A.
+
+I'm confirming the 403 bytes free figure is plausibly derived from the 352 bytes plus the 200 byte cache trim, minus 153 for alignment. Next I'll check whether the current source builds, looking at the build script and the zig toolchain hinted at by the cache directory.
+
+I'm working out how much space is left in the retired amp arena above the bank code, which would be about 27 KB if the linker isn't using it, and I want to check whether any audit script or file already accounts for that region.
+
+Next I'm sizing up the remaining BSS buffers: the 84 KB model, the 33 KB of FX engine buffers, receiver, record, scratch, model slot, load scratch, and capture. I want to see which of these are only live at load time and could share space with something else. I'm also going to check the DTCM addresses for the stock delay and reverb state and look for the space-re reports that describe them.
+
+I'm going to look through the space-re docs next, the platform reference and the full report, along with the reclaimed-space audit script and its JSON output, to see what they record about the memory regions.
+
+Measured STATE at 176,096 B against 175,744 B of `.bss` in the last build, leaving 352 B free; my NAM model, FX engines and receiver use most of it. Next I'm checking where the NUX stock effect state lives and what the reclaimed-region audit reports.
+
+[L13 ASSISTANT]
+Now locating where stock effect states (gate, delay, reverb) physically live.
+
+I'm moving on to locating where the stock effect states are stored. I'll search the research reports for state addresses and buffer-related terms like delay, ring, SDRAM, and OCRAM, starting with a specific address like 0x20003ba0.
+
+[L15 ASSISTANT]
+Stock effect headers are in DTCM (`0x20003ba0`, `0x200043c4`). To pin down where delay/reverb ring buffers live, I'll scan the stock binary directly for SDRAM and OCRAM address literals.
+
+Now I'm working out where the stock effects keep their state: one header sits at 0x20003ba0 for the delay at stage 7, and another at 0x200043c4 for stage 8. Next I need to find where the delay ring buffers actually live, probably in SDRAM or OCRAM, so I'll check the v5-pp-audit notes.
+
+I'll also check the rea-audio-analysis notes for how SDRAM gets used. The stock binary is at research/firmware/space-firmware-pure.bin, so I could scan its literal pools for the 0x80xxxxxx and 0x202xxxxx addresses with capstone. First I'll confirm that file is there.
+
+[L16 ASSISTANT]
+Raw word scans are noisy, so I'll disassemble each stock node callback (one level of callees deep) and collect only the PC-relative literals it actually loads.
+
+I'm sorting out the noise from the instruction bytes and want only the real PC-relative literal loads. The plan is to decode linearly with capstone and keep just the ldr targets that land in SDRAM or OCRAM, noting which function each belongs to. I'm especially interested in what reads 0x80000000 around 0x1d2xx to 0x1d6xx, and I'll also check the stock effect callbacks.
+
+I'm writing a recursive-style disassembly helper that walks each stock effect callback, plus one level of the calls it makes, and gathers the PC-relative literals to pin down the state addresses.
+
+[L17 ASSISTANT]
+I'm guessing the delay node's real work happens through indirect calls into per-model descriptor tables, since the 0x20003ba0 header alone doesn't do the processing. The ring buffers would need to be large, around 384KB for two seconds at 48k, so I'm considering SDRAM at 0x80000000 or OCRA as the place they'd live.
+
+The tables at 0x20014558 look like the place to start, since they hold the model process functions for delay, and they're filled in from flash during boot. Running the C runtime in the emulator should let me read them out directly. I'll also check the descriptor table at 0x1da60, which might have a similar layout for the effect models.
+
+Delay, reverb and modulation dispatch run through per-model DTCM tables, so I'm running the stock C runtime in the emulator to read them and trace them to the real buffer addresses.
+
+[L20 ASSISTANT]
+The emulator crashed with SIGILL, which is likely the sandbox blocking Unicorn's JIT. Retrying outside the sandbox (read-only analysis, no device access).
+
+Exit code 132 means SIGILL, an illegal instruction fault, so the unicorn emulator is probably crashing because the sandbox blocks executable memory that its JIT needs. I'll retry with the full set of permissions.
+
+[L21 ASSISTANT]
+I'm reading the callback table as 11 entries of 12 bytes each, with a function pointer, a flags byte that might encode channel configuration, and a next index. The chain-order bytes after index 10 confirm the table ends there.
+
+I'm checking whether index 11 and beyond would run into the default order array and the routing struct that follows it, which would mean the table really stops at 11 entries. Looking at entry 10, its third field reads as the start of a byte array of chain order values rather than a normal field, so I'm working out how those bytes are laid out.
+
+I'm checking the entry 10 layout: the third field doesn't follow the k+1 pattern of entries 0 through 9, so it may be a separate order array or a clobbered field. I'm working out which of these fits, and I'm treating my reading as tentative.
+
+I'm noting that the 0x200005b8 block looks like a second runtime structure, a node record whose first field is the function pointer 0xda75. Its input and output buffer pointers seem to match the dispatcher's reads at 0x200005c0 and 0x200005c4.
+
+I'm looking at where the model effect tables at 0x20014558 get their contents, since they're zero after the CRT and must be filled at runtime. I'll find the code that writes to that address and see how it registers each model's function pointers.
+
+I'm going to find the functions that reference the 0x20014558 literal, since that's where the model tables get filled in at runtime. Then I can check the delay models' state and buffer literals.
+
+The callback table has exactly 11 entries with no room for an index 11, and its per-model tables are still zero after the C runtime, so they must be filled during init. I'm tracing who fills them and where the delay/reverb buffers live.
+
+[L22 ASSISTANT]
+Let me read the delay node's helper (`0xe264`) and the delay callback directly to see how the per-model table is used.
+
+[L23 ASSISTANT]
+I'm tracing the delay node's state: its header sits at 0x20003ba0, and the model process pointer at offset 0x24 gets loaded when the type changes. The per-model engine works off pointers into that state and a parameter block at 0x20014558, and I still need to find what gets loaded into the delay line buffer pointer.
+
+I'm checking the code at 0xe50c onward for anything that stores to the delay node's +0x24 slot, since that's where the per-model pointer would be written.
+
+[L24 ASSISTANT]
+The delay model loader at 0xe518 clears a 256 KB region at 0x2025c000, then copies overlays from a flash table into place, so stock delay seems to run out of an OCRAM arena starting at 0x2025c000.
+
+The loader at 0xe518 clears a 256 KB region at 0x2025c000 and copies overlay code and data from flash into it on type change, so stock delay uses that OCRAM arena. The AMP arena sits higher, around 0x202e4000. Next I'm checking which other effects have similar loaders by finding all the calls to 0x5418 and the values set in r0 and r1 beforehand.
+
+The stock delay model loader clears a 256 KB OCRAM arena at 0x2025c000 and copies per-model overlays into it, so stock effects get dedicated arenas. Next I'll find every other arena loader that calls the clear routine at 0x5418.
+
+[L25 ASSISTANT]
+The stock firmware gives each effect family its own OCRAM arena. Now I'll map the rest of OCRAM (gaps between arenas, and above the amp arena) using only real PC-relative loads.
+
+I'm mapping each address to its arena, and 0xdc9e falls between the CMP and EFX entries, so it's the CMP model loader. That gives the CMP arena at 0x20204000 to 0x2020c000, 32KB. Next I'm checking the EFX loader at 0x0defe.
+
+Next I'm checking the remaining arenas: the DELAY region at 0x2025c000 to 0x2029c000 and REVERB at 0x2021c000 to 0x2025c000, with AMP already in place. The boot code also clears 16MB of SDRAM, so I want to see whether stock uses that space for anything, such as a looper buffer in the unused OCRAM between 0x2029c000 and 0x202e4000.
+
+I'm checking the CAB code, which seems to use 0x20012ddc as an IR buffer in DTCM, along with 0x200008e8. Next I'm looking at the RT1176 memory layout, where OCRAM1 and OCRAM2 sit at 0x20240000 and 0x202C0000, with a configurable FlexRAM region starting at 0x20200000.
+
+I'm looking at the RT1176 memory map, where 0x20200000 to 0x2023FFFF appears to be the M4 core's 256KB TCM, which M7 could use as OCRAM if M4 isn't running. Next I want to check whether stock uses that region.
+
+Next I'm checking the remaining stretch of RAM, from 0x2029c000 to 0x202e4000 and the small slices around 0x20200000 and 0x2031b000, to see whether the stock firmware puts anything there.
+
+I'm narrowing the search to PC-relative literal loads that point into the OCRAM range, and I want to see who uses each one, so I'll skip the raw word matches.
+
+[L26 ASSISTANT]
+Two more things to resolve: what uses SDRAM at `0x80100000–0x80144100` (code around `0xb000`), and what `0x20210000/0x20211000` are (referenced near the chain wrapper `0x6f99`).
+
+I'm tracing what the SDRAM region around 0x80100000 is used for in that 0xb0xx–0xbc38 block. My guess is the looper, or possibly USB or the drums, so I want to pin down which function covers 0xb000–0xbc40. I'll check the callers of the function containing 0xb062 to see whether it's the USB path.
+
+I'm disassembling the code around 0xb050 to see what those audio buffers are doing. I also want to look at the 0x6f36 area, where the 0x20210000 and 0x20211000 addresses sit just before the 0x6f99 wrapper, which might be the mono input or master volume path.
+
+[L27 ASSISTANT]
+I'm noting that SDRAM is in use by a stream that has a 256 KB circular buffer setup, probably a looper or USB/BT audio path rather than the effect chain. That means the stock firmware does use SDRAM, which is relevant here, so it clearly exists on this board, and I'm now looking at the user's claim that there's "no SDR"
+
+I'm checking whether the stock firmware calls any effect callbacks in the V5 chain, since that decides which SDRAM-backed arenas actually stay live. Node 4 always dispatches to the cut EQ, so I need to see whether cut_eq.cpp falls back to the stock EQ for other types. If the reverb or delay loader isn't triggered, its 256 KB arena would be free in practice.
+
+I'm checking the stock overlay loader path: the main loop calls it when a state flag is set, and that flag only gets set from the type-change callback. So if the callback is never invoked, the loader shouldn't fire again after boot, and the arena could sit unused. Boot-time default overlays still complicate this, though, so the answer to whether removing stock effects frees that memory in our region is no.
+
+I'm working out whether retiring a stock effect would free its whole arena, the way the amp arena was freed by hooking every amp entry point. The STATE region doesn't hold stock effect state, but new linker regions could, so I'm going to check who else calls the delay loader before I trust that.
+
+I'm now tracing the callers of the delay loader at 0xe4f0 and the matching loaders for reverb, mod, EFX, and comp, starting from 0xe518 and the stock dispatch addresses. I want to know whether the main loop is what triggers them, and whether boot also loads any of them. To settle that I'll scan for BL instructions and compute the start of each containing function.
+
+SDRAM is present and stock uses it only for a ~512 KB streaming ring buffer, and boot clears all 16 MB. Next I'm checking who calls each stock arena loader, to see whether retiring a node frees its whole arena.
+
+[L28 ASSISTANT]
+I'm tracing where each loader gets called from, and the callbacks at 0xdaf2 look like the first-call path. Something at 0xe4d8 may be a separate boot-time init function, since it doesn't start with a push lr, and I'm not sure yet whether it sits inside the function at 0xe3d6.
+
+I'm now checking where the 0xe4f0 handoff poller is called from, around 0x7000 to 0x7040. I also want to see who calls the boot-init-style functions like 0xe4d8 and 0xdc54.
+
+Each arena loader has two callers, an init stub and a foreground handoff function called from one place near 0x7018–0x702c. I'm checking that dispatcher and the init stubs now.
+
+[L30 ASSISTANT]
+I've got 0x7012 pinned as the foreground overlay handoff, called once from the main loop at 0x5cc4. It hands off to the cab, comp, efx, mod, dly, and rvb routines. Now I'm wondering who calls the init stub at 0xe4d8 in delay, since my BL search didn't turn it up, so it may be reached from something near 0x7000.
+
+I'm checking the code just before 0x700e, since the function there seems to call the init stubs. I'll look at the range 0x6fe0 to 0x7012 to see how 0xe4d8 is reached, because the callers list for it came back empty.
+
+[L31 ASSISTANT]
+I've confirmed the boot init routine loads the starting overlays for the CMP, EFX, MOD, DLY, and RVB blocks, plus the EQ and CAB ones. I'm now tracing how the foreground handoff reloads overlays when a type change sets the request flag, and how the IRQ callbacks feed into that flag.
+
+I'm working out how to retire the reverb arena: the plan is to skip node 8's stock callback, neutralize the foreground handoff call to 0xe75c, and also remove the stage 8 writes from the tail resume. I'm checking whether boot-time overlay loading at 0x7002 runs before our init at 0x5b30, which would let us claim the arena afterward, and wondering whether our zero-initialized globals are safe if the region isn't cleared.
+
+I'm now asking whether the STATE region gets zeroed at all, since the C runtime here is stock and won't clear our .bss, so whatever power-up left in that memory may be what the arena holds at boot. That matters for the plan: if g_slot_algo isn't actually zero, its garbage values could fall into the switch default and route through passthrough.
+
+I'm checking whether anything zeroes .bss, since the C runtime is stock and won't clear our STATE region, and if g_slot_algo holds garbage at boot, its out-of-range values would fall into the switch default and route to passthrough. I'll search for __bss_start in the sources and in the link directory, along with the build script.
+
+A boot routine loads the initial overlays for each effect family, and a main-loop routine reloads them on type-change flags. Before drawing conclusions, I'm checking whether anything zeroes our .bss in STATE at boot, since that would break Plan A.
+
+[L32 ASSISTANT]
+I'm checking whether anything zeroes the .bss in STATE. The linker script has no __bss_start, and the stock CRT's zero-init tables seem to cover only stock regions, so I'm wondering whether the amp arena falls under them.
+
+I'm checking whether the emulator's CRT actually zeroes the region at 0x202e4000, or whether that memory still holds the 0xA5 prefill. The verification check only looks at DTCM, so it won't tell me that. I'll run the emulator CRT outside the sandbox and inspect that address range directly.
+
+The linker script has no `.bss` zeroing symbols and the stock C runtime is untouched, so I'm checking in the emulator whether OCRAM gets zeroed.
+
+[L33 ASSISTANT]
+The stock CRT zeroes the amp arena range, so our STATE .bss gets cleared there too. The BANKCODE copy happens later at codec startup, after CRT has finished, so that part is fine.
+
+The 288 KB gap from 0x2029c000 to 0x202e4000 has no direct literal references in the code I've scanned, so I'm checking whether overlay code loaded into the arenas could reach it through a computed address. The overlays sit in flash past 0x2c000, which my earlier scan didn't cover, so I'll dump the per-model (dst, src, len) loader tables and scan the overlay source ranges for literals pointing into that gap.
+
+Checking the remaining memory ranges now: the gap from 0x2031b000 up to 0x20400000 looks large, but I need to know where physical OCRAM actually ends on this chip. If OCRAM2 stops at 0x2033FFFF, the free area is only about 148 KB, so I'm verifying the RT1176 memory map before counting on any of it.
+
+I'm working out the on-chip memory map: the M4 TCM aliases, OCRAM1 and OCRAM2, and the ECC regions. Adding up FlexRAM, OCRAM1, OCRAM2, TCM and ECC gives about 1.9 MB, which I'm treating as roughly 2 MB.
+
+I'm going through the remaining memory regions now: the M4 TCM alias holds the CMP, EFX and MOD arenas, and the reverb arena straddles TCM and OCRAM1, with the delay arena following in OCRAM1. The 288 KB block after that has no literal references in the code I've checked, so I'm leaving it as unknown until the overlay scan is done, and the 148 KB at the end of OCRAM2 still needs checking against the MPU region.
+
+Next I'm going through the overlay loader tables, starting with the one at 0xe518 that reads triplets from 0x24250 plus a per-model offset. I'm treating each triplet as (dst, src, len) for the copy routine, and I'll parse each loader's table base and stride to see which arenas the overlays fill.
+
+The stock C runtime zeroes the amp arena, so Plan A's initializers are safe at boot, but the effect arenas are cleared only by their loaders. I'm dumping the overlay tables next to see how much of each arena is used and whether the overlays touch the unexplained gaps.
+
+[L35 ASSISTANT]
+I'm going through the table layouts now: the CMP block has a 0x6c stride with 9 triplets and a cap of 4 models, while EFX and MOD use 0x54 strides, and DLY and RVB have their own sizes. I'll read the literal tables as they are.
+
+[L36 ASSISTANT]
+Some overlay tables live in DTCM (filled by the C runtime), so I'll read them from the emulator after the C runtime runs.
+
+The CMP tables live in DTCM as CRT-initialized data, so I'll place the DTCM tables in emulator RAM once CRT has run. This needs to run outside the sandbox.
+
+[L37 ASSISTANT]
+I'm laying out how each effect family's overlay pages are mapped: a 4KB code page in ITCM for each of CMP, EFX, MOD, DLY and RVB, a matching 4KB data/state page in DTCM, and an OCRAM arena alongside them.
+
+I'm mapping the per-family memory layout: CMP has its ITCM page at 0x39000, a DTCM page at 0x20039000, and a 32KB OCRAM block, while EFX follows the same pattern one page over at 0x3a000 and 0x2003a000.
+
+I'm checking the remaining memory layout numbers: the ITCM and DTCM pages for MOD, DLY and RVB, plus the OCRAM arenas for each family. I also want to confirm the 0x1000 page size for the first two copies, and note the DTCM stack top and scratch area near 0x20036000 and the overlay data pages from 0x20039000 onward.
+
+I'm noting that the payload's 0x39000 to 0x3e000 range is just an overlay target that gets overwritten at runtime, which makes the ITCM overlay pages for each stock family reclaimable if one is retired. I still want to confirm the copy lengths for the first two overlay copies.
+
+Each effect family gets a 4 KB code page, a 4 KB data page and an OCRAM arena, with delay and reverb copying up to 38 KB of tables; I'm confirming the page sizes next.
+
+[L38 ASSISTANT]
+Overlay layout confirmed. Now I'll try building the current source (which includes Plan A and the trimmed reply cache) to get real section sizes instead of estimates.
+
+I'm confirming the previous step, then checking STATE for free memory and Plan A. To get the real bss size, I'm considering building the current source, so I'll look at build_link_firmware.py to see which compiler it uses, possibly zig, and check build.json for the same.
+
+[L39 ASSISTANT]
+Possible bug spotted: `build_elf.sh` builds with `--active-chain`, but the Plan A SysEx handlers are wrapped in `#ifdef MPP_ACTIVE_CHAIN_PROTOTYPE`. Checking which macros each flag defines.
+
+Build_elf.sh turns on the `--active-chain` flag (NAMLNK20), so the `--active-chain-prototype` name doesn't apply here. The Plan A code sits behind `#ifdef MPP_ACTIVE_CHAIN_PROTOTYPE` in stock_chain_firmware.cpp and in the extern declarations in active_chain.hpp. I need to find out which macro `--active-chain` actually defines, since the release build might not set the prototype one.
+
+The release build seems to define only MPP_ACTIVE_CHAIN_RELEASE, so the SysEx NC/NW handlers likely won't compile. The g_slot_algo definitions in active_chain.cpp are unconditional, though, so the dispatch intercept still builds and g_slot_algo stays at kStock since nothing sets it. That would make Plan A dead code in the shipped binary. I want to confirm which macros --active-chain actually defines.
+
+[L40 ASSISTANT]
+The `--active-chain` flag sets both MPP_ACTIVE_CHAIN_PROTOTYPE and RELEASE, so the Plan A code should compile without trouble. Next I'll build the current source into the build directory under out/analysis-build, using the flags from build_elf.sh. Only that directory gets written to, so the sources stay untouched.
+
+The `--active-chain` flag defines both prototype and release macros, so the Plan A SysEx handlers do build in release; I'm now compiling the current source to measure the real sizes.
+
+[L41 ASSISTANT]
+I've found that the current Plan A source won't compile under -Werror. Since this is an analysis task and I shouldn't touch the sources, I'll copy the source tree into out/analysis-src, patch the copy by adding (void)iR, and build there to take the measurements.
+
+The current Plan A source fails to compile under the project's -Werror flags because of unused variables in phaser and autowah. I'm leaving the real source alone and will check sizes on a scratch copy with those two warnings silenced.
+
+[L42 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/out/analysis-src/target/link/active_chain.cpp]
+OLD:                             float* oL,float* oR){
+ for(unsigned i=0;i<8;++i){
+  s.phase+=s.param0*(1.0f/48000.0f);
+  if(s.phase>=1.0f)s.phase-=1.0f;
+  float a=
+NEW:                             float* oL,float* oR){(void)iR;
+ for(unsigned i=0;i<8;++i){
+  s.phase+=s.param0*(1.0f/48000.0f);
+  if(s
+
+[L44 ASSISTANT]
+Everything compiled; only the linker hit the sandbox (zig's cache sits outside the workspace). Re-running the link step outside the sandbox. It still writes only to the scratch directory.
+
+[L45 ASSISTANT]
+Plan A fails to link for two reasons. The pre-kernel `.text` section is 84 bytes too big for the fixed kernel anchor at 0x204b8. I suspect the culprit is active_chain.o, since its static non-BANK functions like process_light and the tremolo routines land in `.text` because they have no section attribute.
+
+Plan A is not buildable, so code space rather than RAM is the real constraint. The BANKCODE region could grow by about 3 KB before hitting the owned-flash limit at 0x303ac000, though I'd need to check what sits past that address before relying on it.
+
+Code space is still the limit, so I'm looking at whether flash or ITCM can be freed beyond the roughly 3 KB the BANKCODE region can grow by. Retired amp models each hold their own flash data, and the NUX payload is large, so reclaiming some of those pages could open more room. An ITCM overlay page could also become free code space if a stock effect family is retired.
+
+I'm going to measure how much each object contributes to the overflow, comparing the current active_chain.o and stock_chain_firmware.o against the build-v5 versions. I'll check whether llvm-size or llvm-objdump is available, and if not, sum the section sizes per name prefix with pyelftools.
+
+Even with the warnings silenced, Plan A still won't link because code space overflows (.banktext by 328 bytes, pre-kernel .text by 84 bytes). I'm comparing per-object code sizes against the last good build to see what grew.
+
+[L46 ASSISTANT]
+I'm tallying the size added by each plan: about 588 bytes of banked code from the inlined process functions, 412 from the NC/NW handlers, and 100 in plain .text from light_sin, which spills past the CODE anchor. That needs roughly 1000 bytes of bank code, but only 656 are free, so I'm about 328 bytes over, before counting gaps.
+
+I'm checking the RAM budget: active_chain adds 156 bytes of BSS while the reply cache frees 200, so STATE free grows to about 396 bytes, which is fine. For the bank overflow, I could raise BANKCODE to 0x6000, which adds 3072 bytes but means updating the ld script and the builder constants, or I could mark light_sin as BANK or inline it.
+
+I'm checking whether the stock delay and reverb going silent while Plan A runs causes trouble when they come back. Their state may be stale, and the plan only resets them when the node mask changes, not when the algorithm changes, so reverting could release old buffered audio. I'm also confirming that the NAM slot is fully replaced by the intercept.
+
+I'm checking the node-by-node intercepts now: slot 2 maps to NAM and would be replaced outright, which I'll flag as probably unwanted. The EQ intercept sits ahead of the EQ callback, so it takes effect there, and the CAB intercept would drop the IR simulation and its level and tone controls. I also notice nodes 0 and 10 never get into the plan, since compilation only pulls ids from the stock positions 1 through 9, so I need to confirm how those two are reached.
+
+I'm checking the node-zero and node-ten positions now: the compile loop fills the eleven slots with nine stock nodes and two effect slots, so those two stock callbacks never run in the active chain, and they're trivial anyway. Processing doesn't double up, since the intercept skips the stock callback, and the ping-pong buffer handling matches the stock path. Next I'm turning to the correctness of the light effects, starting with the phaser.
+
+I'm checking the phaser's update math, which looks like it reduces to a pure integrator: the state picks up a*x on every sample with nothing pulling it back. That would let DC accumulate without bound, so the output could drift until it blows up.
+
+I'm now going through the light effects' behavior: the AutoWah output is just the low-pass signal scaled by sensitivity, so it acts more like a dark filter than a real wah, and it goes silent at zero sensitivity. The tremolo and the sine approximation look fine, and I'm also starting to wonder whether the light effect state written from the foreground handler could race with the audio interrupt reading it.
+
+I'm checking the interrupt handling next: the NC handler lacks the IRQ-context guard the other handlers use, though the mpp_probe_query path runs from the main loop, so that's likely fine. The NW float writes look atomic on this core, and the IRQ reads the slot algorithm each block without trouble. I'm also wondering whether the missing volatile on the slot algorithm variable could let foreground writes get reordered.
+
+I'm checking how the 9-node slot memory adds up: each light effect state takes 16 bytes, so nine of them come to 144 bytes, and the slot algorithm table is 9 bytes, which checks out. I also see that the "128-sample frame" figure is off, since frames are 8 samples, and the effects can work in place on the existing ping-pong buffers without extra allocation. Next I want to verify the per-effect footprints the user asked about.
+
+I'm now comparing the toy light effects' per-effect state sizes against what the real DaisySP equivalents would need, since the Tremolo is basically an oscillator plus a few floats and the Phaser pulls in an allpass chain and a delay line.
+
+I'm recalling DaisySP's real footprints for comparison: the phaser keeps an array of engines, each with a 2400-sample delay line, which would come to roughly 77 KB, while the chorus and flanger use much smaller delay lines.
+
+I'm recalling the memory footprints of DaisySP's real effects: a pitch shifter's delay line can run to around 128 KB, while the FX engine here shares one 16 KB delay buffer across all seven modes.
+
+I'm checking whether the delay-based effects actually need the full 16 KB buffer, since the tremolo, phaser and autowah have no delay line and need under 100 bytes each.
+
+I'm weighing whether a third delay-based engine could fit if I reclaim STATE: the load scratch, receive buffer, and other buffers might be candidates, though I'd need to confirm they're only live at certain times before aliasing anything.
+
+Next I'm checking which files the record, scratch, model_slot and capture buffers live in, since those foreground-only buffers are the candidates for overlaying.
+
+Code growth is about +1.1 KB (BANKCODE and SysEx handlers) with RAM net down 44 B, so I'm now looking for large foreground-only STATE buffers that could share memory.
+
+[L47 ASSISTANT]
+Two more quick checks: what the stock SDRAM ring buffer serves, and the free OCRAM between the delay and amp arenas.
+
+The probe file isn't part of the build, so it doesn't matter here. The stock firmware clears 16 MB of SDRAM at boot and uses a stream buffer in the 0x80100000 range, so the memory is present and already configured. The user wants a no-SDRAM path, so I'll note that the stock code proves SDRAM is there and is set up before anything runs.
+
+I'm checking the stock code's memory use again: SDRAM is confirmed by the boot clear and the buffer at 0xb0xx. Next I want to identify the stream at 0x20006414 that the function at 0xb046 uses. It could be the looper or USB, so I'm weighing whether to trace its callers or skip it, since time matters more than the label.
+
+[L48 ASSISTANT]
+The 288 KB gap at `0x2029c000–0x202e4000` has no direct references from the resident code, but overlay code pages loaded from flash could still point into it. Scanning every overlay source range:
+
+Checking the 0x2031b000 references: they're just the end of the amp arena. The 0x83d4 and 0x83ee hits are MPU configuration. That means the 288 KB range from 0x2029c000 to 0x202e4000 has no direct PC-literal references from ITCM code. Overlay code loaded from flash into ITCM could still reference it, so I'm going to scan the overlay source pages next.
+
+I'm checking whether the overlay pages, which were saved to a pickle in an earlier run, can be loaded, so I'll scan all the source ranges for literal words in the 0x2029c000 to 0x202e4000 and 0x2031b000 to 0x20340000 spans.
+
+[L49 ASSISTANT]
+I'm checking the overlay references to 0x20201000 and 0x20201804, which point into a zeroed shared scratch buffer. The two odd single hits look more like float or coefficient coincidences than real pointers, so it's still inconclusive, and I'm turning to the 288 KB gap next.
+
+I'm looking at the 288 KB gap at 0x2029c000..0x202e4000, which nothing in resident code or overlays seems to touch apart from one odd-valued word. That could still be ROM, USB, DMA, or stack data, so it isn't conclusive. Since OCRAM1 and OCRAM2 are contiguous there, I'll treat the region as a candidate for unused RAM and need to verify it with a canary-pattern test. I'll check probe_ram_fill.py for prior results.
+
+The 288 KB gap appears unreferenced, apart from one odd-valued word in the compressor overlay that is most likely data. I'm checking the existing probe_ram_fill.py for hardware results on these regions.
+
+[L50 ASSISTANT]
+I've got the F2-04a requirement in front of me: each stock node's state buffer address and size, borrowable when the node is overridden. My analysis already answers that. Next I'll check whether a DAISY-OVERLAY-DESIGN.md exists and look at audit_stock_overlays.py, since that tool may already cover overlay mapping.
+
+I'm checking whether a design doc or existing overlay audit already answers the open item F2-04a on borrowing stock node buffers.
+
+[L51 ASSISTANT]
+I'm checking the CPU budget next: about 150 ticks of 166.7 µs per 8-sample block, with NAM taking roughly 50 to 60 ticks. I also want to confirm how the FX A/B path is wired in the active chain, since mpp_fast_dispatch isn't installed there and those nodes run through the same dispatcher loop instead.
+
+I'm checking whether the cut EQ in the active chain always goes through mpp_cut_eq_process for node 4, and whether cut_eq_runtime falls back to stock for any other type. I'm also noting the memory footprint of the two FX engines in our state, about 33 KB total.
+
+Node 4 is always redirected to `mpp_cut_eq_process` in the active chain, and I'm checking whether other types fall back to the stock EQ, which Plan A would need too.
+
+[L52 ASSISTANT]
+I have enough source evidence. One last check: is DaisySP source in the repo, so I can quote real effect state sizes rather than recalled ones?
+
+I'm tracing the audio interrupt path: the stock trampoline jumps to my link handler, which runs the original IRQ body and then reaches my probe routine, so I own the whole audio callback. Each frame carries 8 samples, with 32 int32 values in the transmit buffer, which works out to 4 TDM slots per frame.
+
+I'm checking the audio buffer layout: the RX and TX DMA buffers hold 32 words each, which matches 8 samples across 4 channels. Changing the frame size would mean reconfiguring the stock DMA/SAI driver, which is possible but involved, so I'm keeping processing at 8. The extra EQ, volume, and protection stages are all mine, running after the chain.
+
+I'm working through the memory budget now: the ITCM code region is fully used, and the overlay pages could be reclaimed only if a stock family is retired, though the boot init would write to them first. I'm also tallying the static RAM figures to see how much headroom remains after the planned changes.
+
+I'm checking the memory totals: the old BSS figure plus the growth from the new objects and the cache cut puts roughly 396 bytes free. That's an estimate from object sizes, since the link failed and the number isn't exact. I'll say so in the answer, and I still need to check whether DaisySP is in the repo to verify its sizes.
+
+[L53 ASSISTANT]
+I just realized DaisySP isn't part of the repo. The only thing there is daisy_wah.hpp, an adaptation, and it isn't in the build_elf.sh flags. So the FX A/B in the shipping v5 build doesn't use DaisySP at all, which is a big correction.
+
+I also need to decide about the scratch directories I made, out/analysis-src and out/analysis-planA. They sit in out/ with the build artifacts. I'm leaning toward removing the analysis-src copy so it doesn't cause confusion later.
+
+I'm weighing whether to delete the scratch copy in out/analysis-src, since a duplicate source tree could confuse later greps. I'm leaning toward keeping the analysis-planA object files, which may help the parent task, and I'll note how to reproduce the evidence.
+
+DaisySP isn't in the repo, only a DaisySP-derived auto-wah adaptation (`daisy_wah.hpp`), which the v5 build doesn't enable. I'm removing my scratch build directories before writing up.
+
+[L54 ASSISTANT FINAL_SUMMARY]
+Plan A's dispatch hook is wired correctly, but the current source doesn't compile and doesn't fit the code regions. The real limit is code space and an arena-reclaim strategy, not the 9-slot mechanism. Stock effects don't touch our STATE region; each family has its own OCRAM arena (delay and reverb get 256 KB each), and those arenas can be retired the same way V5 already retired the amp arena. FX A/B are in-chain C calls that can be generalized to any slot, and apart from an optional auto-wah port that the v5 build doesn't enable, they are not DaisySP.
+
+[L55 ASSISTANT]
+## Summary
+
+Plan A's dispatch hook is wired correctly, but **Plan A as written does not build**. The real blockers are code space and where the DSP memory comes from, not the slot mechanism itself.
+
+Several premises behind the questions were wrong:
+
+- **The audio frame is 8 samples, not 128.** That is 166.7 µs per block at 48 kHz, and the firmware's fault latch silences the amp at ≥150 timer ticks per block.
+- **FX A/B are not DaisySP.** They are custom code in `fx_blocks.cpp`. The only DaisySP-derived piece is the auto-wah in `daisy_wah.hpp`, behind the `MPP_DAISY_WAH` flag, which `build_elf.sh` does not enable. DaisySP source is not in the repo.
+- **Free STATE is about 396 B, not 403 B.** The last linked image (built before Plan A) has 352 B free. Plan A adds 156 B and the reply-cache trim saves 200 B. I computed this from object sizes because the Plan A image doesn't link.
+- **Stock effect memory is not in our region.** Its big buffers are separate OCRAM arenas (memory areas the stock firmware reserves at fixed addresses), described in section 2.
+- **The firmware is the stock NUX V3.0.4 binary, not our source.** `space_image_builder_v5.py` requires the exact stock binary (checked by SHA-256), overwrites 10 sites in it, and drops our separately linked code into reclaimed holes. No NUX `.o`/`.a` files are involved.
+
+I didn't change any source. I built a scratch copy (since deleted) to measure sizes, and ran the stock binary in the repo's emulator to read runtime tables.
+
+---
+
+### 1. Plan A dispatch correctness
+
+**The hook replaces the stock callback; it doesn't run after it.** For each node in the compiled plan, Plan A checks the slot first and `continue`s past the stock call:
+
+```148:162:/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/active_chain.cpp
+  if(id>=11){mpp_fx_graph_process(id-11,audio[at][0],audio[at][1]);++mpp_graph_stats[3];}
+  else{
+   // Plan A: intercept stock slots 1..9 when a light algo is assigned
+   if(id>=1&&id<=9){
+    const unsigned slot_idx=id-1; // node ids 1..9 → slot_idx 0..8
+    if(g_slot_algo[slot_idx]!=SlotAlgo::kStock){
+     process_light(g_slot_algo[slot_idx],g_light_state[slot_idx],
+                   audio[at][0],audio[at][1],audio[at^1][0],audio[at^1][1]);
+     at^=1;++mpp_graph_stats[2];
+     continue; // skip stock callback for this slot
+    }
+   }
+   auto callback=(void(*)(const float*,const float*,float*,float*))(uintptr_t)word(0x20000520+id*12);
+   if(id==4)callback=mpp_cut_eq_process;
+```
+
+There is no double processing. The stock effect costs zero CPU while it is overridden. Its state stays in memory, frozen.
+
+**Bugs and risks I found:**
+1. **Doesn't compile:** `-Werror` rejects the unused `iR` parameter in `process_phaser` and `process_autowah`.
+2. **Doesn't link once that's fixed:**
+   - `.banktext` overflows BANKCODE by 328 B. Plan A adds about 588 B to the dispatcher (the light effects get inlined into it) and 412 B for the NC/NW SysEx handlers, against 656 B free.
+   - `light_sin` lands in `.text` (100 B), which overflows the fixed `0x204b8` kernel anchor by 84 B.
+3. **The phaser is an integrator, not an allpass.** Working through the code: `y = a·x + (1−a)·z`, then `z' = y + a·z = z + a·x`. The state grows without bound on any DC or low-frequency content, which eventually trips output protection.
+4. **Auto-wah outputs only a low-passed signal times sensitivity**, with no dry path. Sensitivity 0 means silence, and it is a dark filter rather than a wah. Phaser and auto-wah also drop the right channel.
+5. **Slot index 2 is node 3, so NC can replace NAM entirely.** Slot index 8 (node 9) replaces cab simulation entirely: IR, level and cuts all disappear.
+6. **A light effect only runs if the stock node's bypass bit is clear.** `compile()` drops bypassed nodes, so the stock enable bit doubles as the on/off switch.
+7. **Assignments live in RAM only.** They aren't saved per preset, survive preset changes, and clear on reboot.
+8. **Reverting delay or reverb to stock can resume stale tails.** `mpp_tail_resume` only runs when the active-node set changes, not when the algorithm changes.
+
+**Which nodes Plan A can intercept:**
+
+| Node | Block | Plan A? | Notes |
+|---|---|---|---|
+| 0 | WAH (dummy on Space) | No | Never dispatched; `compile()` only emits ids from `p[90..98]` |
+| 1, 2, 5, 6, 7, 8 | CMP, EFX, NG, MOD, DLY, RVB | Yes | Reorderable |
+| 3 | AMP/NAM | Yes | NAM runs inside this node's callback (`0x5461` jumps to `mpp_stock_amp_process`), so overriding it removes NAM |
+| 4 | EQ | Yes | Checked before the cut-EQ redirect |
+| 9 | CAB | Yes | Bypasses cab simulation completely |
+| 10 | SR | No | Never dispatched |
+| 11, 12 | FX A/B | n/a | Our direct calls, placed at absolute positions |
+
+Nine nodes (1–9) are reorderable. FX A/B take 2 of the 11 positions.
+
+**Memory per light effect:** 144 B + 9 B is correct. Every implemented algorithm uses only its 16-byte `LightState`. No frame buffers are needed, because blocks are 8 samples and processing runs in the existing 128 B `audio[2][2][8]` ping-pong. For reference, the DaisySP-derived wah state is 9 floats, 36 B. All 9 slots fit in about 396 B, but there is **no room for any delay-based effect**: chorus, flanger, vibrato and pitch each need a 16 KB ring buffer in the current engine.
+
+---
+
+### 2. Memory map
+
+| Region | Range | What lives there |
+|---|---|---|
+| ITCM (fast code RAM) | `0x0–0x3FFFF` | Stock code. Ours: CODE `0x1f35c–0x20730` (5,076 B, full) and AUDIO_BODY `0x1efe8–0x1f170`. Stock effect code overlays: 4 KB pages at `0x39000` (CMP), `0x3a000` (EFX), `0x3b000` (MOD), `0x3c000` (DLY), `0x3d000` (RVB) |
+| DTCM (fast data RAM) | `0x20000000–0x2003FFFF` | All stock globals: callback table `0x20000520`, effect headers (DLY `0x20003ba0`, RVB `0x200043c4`, …), stack top `0x20036000`, stock effect data pages `0x20039000–0x2003DFFF` |
+| OCRAM | `0x20204000–0x2020C000` | Compressor arena, 32 KB |
+| | `0x2020C000–0x20214000` | EFX arena, 32 KB |
+| | `0x20214000–0x2021C000` | Modulation arena, 32 KB |
+| | `0x2021C000–0x2025C000` | **Reverb arena, 256 KB** (at most 38 KB is copied tables; the rest is runtime working memory) |
+| | `0x2025C000–0x2029C000` | **Delay arena, 256 KB** (at most 1.6 KB copied; the rest is delay lines) |
+| | `0x2029C000–0x202E4000` | 288 KB with no references from resident code or any overlay. **Unverified as free.** |
+| | `0x202E4000–0x2031B000` | Retired amp arena (ours). STATE `0x202E4020–0x2030F000` (176,096 B), BANKCODE to `0x20314400`, and **27,648 B unused** from `0x20314400` to `0x2031B000` |
+| SDRAM | `0x80000000`, 16 MB | **Present and used by stock**: boot clears all 16 MB (`0x59ee`), and a stock ring buffer lives around `0x80100000–0x80184100` (`0xb046`) |
+
+**How stock allocates effect memory:** the addresses are fixed constants (no allocator), but the contents are loaded at runtime. Each effect family's loader clears its arena and copies code and data overlays from flash. Exactly three writers reach each loader:
+- the node callback itself;
+- the boot routine at `0x6ff0`, called once from `0x5a3c`;
+- the main-loop handoff at `0x7012` (called from `0x5cc4`), which only acts when the callback has raised a type-change flag.
+
+The stock C runtime zeroes only the amp arena, which is why Plan A's `= {}` initializers are valid at boot. The effect arenas are cleared by their own loaders instead.
+
+**Does removing stock effects free memory in our region? No.** Not one byte of STATE.
+
+**But it frees whole new regions, the same way V5 already retired the amp arena.** Retiring a family (never calling its callback and patching out its two loader calls) frees its OCRAM arena plus a 4 KB ITCM page and a 4 KB DTCM page. Stock effects use about 608 KB of OCRAM plus 40 KB of TCM pages. Stubbing a callback alone saves CPU only.
+
+---
+
+### 3. Full modification scope
+
+| System | Can we modify? | How | Risk |
+|---|---|---|---|
+| Audio IRQ entry | Yes | IRQ word `0x25fe0` points to `mpp_link_irq`; the stock DMA body `0xac4d` then calls `0x11444`, which is our `mpp_probe_audio` | Medium |
+| Whole per-block audio path | Yes, fully ours | Front end, chain call, global EQ, volume, protection, output, all in `mpp_probe_audio` | Low |
+| Chain dispatcher `0xda00` | Yes, replaced | `mpp_active_dispatch`; any node can be swapped here (cut EQ already does) | Low |
+| Extra stages after the chain | Yes | Add them in `mpp_probe_audio` | Low |
+| Frame size (8 samples) | Practically no | Baked into the stock eDMA/SAI driver and 0x80-byte DMA halves. Output staging of 8/16/32 already exists | High |
+| Boot and init | Partly | `0x5672` (our init, called from `0x5b30`) and `0xa114` (copies BANKCODE). Stock overlay init at `0x5a3c` is stock | Low |
+| Preset load | Yes | `0x73d0` (`mpp_stock_preset_select`) and the bank recall; bytes can be rewritten before the chain sees them | Low |
+| SysEx | Yes | Command 4 handler at `0x24407` points to `mpp_probe_query` | Low |
+| Callback table `0x20000520` | Read-only in practice | Exactly 11 × 12 B entries. Field 1 is the Thumb callback; field 2 looks like an in/out channel config (`0x11`/`0x12`/`0x22`); field 3 is k+1. The default chain-order bytes and routing records follow immediately, so **no index 11+** | High if written |
+| Stock effect DSP, CC apply, USB/BLE/MIDI, EEPROM, flash, clocks, DMA driver, route manager `0xd909`, front end | No (black box) | Can only be called by address or bypassed | n/a |
+
+What we control:
+- **Source:** about 3,365 lines across `target/link/`, plus the NAM model code (`a2_lite`).
+- **Patch method:** flash-image byte patches only (jumps at `0x5460`, `0x5672`, `0x568a`, `0x73d0`, `0x11444`, `0xda00`; BLs at `0xd2e8` and `0xa114`; plus the IRQ word and the SysEx table word). There are no linker symbol overrides and no runtime writes to the callback table.
+
+**The most powerful modifications we haven't tried yet:**
+- **Free and already proven safe:** add a second `.bss` region at `0x20314400–0x2031B000` (27.6 KB). It sits inside the already-audited retired amp arena; only the linker script and the builder's BSS bounds check need to change.
+- **Bigger:** borrow an overridden node's own arena (see section 5).
+- **Code space:** raising the BANKCODE cap to `0x6000` gives +3,072 B. The load span reaches `0x303AC000`, which is still inside the builder's own owned-flash limit.
+
+---
+
+### 4. How FX A/B work
+
+- `compile()` inserts node ids 11/12 at absolute positions `fx[2]` and `fx[18]` among the 11 chain positions.
+- The same dispatcher loop calls `mpp_fx_graph_process` in place. They run in-chain, not after it.
+- They have no callback-table entries and no stock memory.
+- State is `engines[2]` in our STATE `.bss`: 33,048 B, which is 16,524 B per engine. Almost all of that is a 2 × 2048-float delay ring shared by all 7 modes.
+
+They differ from Plan A in one way: they add a node instead of replacing one. The call mechanism is identical, so **nothing stops slots 1–9 from using the FX engine**. Reusing `mpp::fx::Engine::process` instead of new light-DSP code would:
+- remove most of Plan A's code growth;
+- give all 7 modes at real quality.
+
+The only cost is the 16 KB ring per instance that needs one. That makes it a better path than Plan A's separate toy DSP, provided the engine is split into small per-slot state plus a ring attached from a pool only when the mode needs a delay line.
+
+---
+
+### 5. Verdict on "any DSP in any block"
+
+**There is no architectural blocker; the dispatcher is ours.** The real blockers are:
+- the build (warnings and code overflow);
+- RAM for delay-based modes;
+- CPU under the 150-tick fault latch. NAM takes about 50–60 ticks; multiple pitch shifters still need measuring with the profiler pages.
+
+**Minimum viable path, in order:**
+1. Fix the `-Werror` issues and keep `light_sin` out of `.text`. Raise the BANKCODE cap to `0x6000`. Fix the phaser, reset stock tails when a slot reverts, and decide whether NAM's slot should be assignable.
+2. Run the 7 FX-engine modes per slot. Tremolo, phaser and auto-wah need under 100 B each, so they fit in today's ~396 B for all 9 slots.
+3. Add the 27.6 KB second `.bss` region. That gives one delay-based effect (chorus, flanger, vibrato or pitch) in any slot.
+4. Borrow arenas. While slot 1, 2, 6, 7 or 8 is overridden, nothing writes its arena, so the slot's ring can live there. One 256 KB delay or reverb arena alone holds 16 rings. On revert, force the stock reload the way `mpp_tail_resume` already does: the loader clears the arena and reloads it. Slots 3, 4, 5 and 9 have no arena and draw from the pool.
+5. If we want all 9 slots running delay-based modes at once (about 144 KB) whatever is overridden, run a hardware fill-pattern test on the 288 KB gap before claiming it.
+
+SDRAM remains a proven fallback if we ever need it, but nothing above requires it.
+
+Now I'm drafting the final write-up: clear, organized as requested, with tables for enumerable items and code references where they help. The corrections go at the top, starting with the frame being 8 samples rather than 128.
+
+I'm checking the remaining corrections: Plan A fails to compile and, once fixed, still doesn't link, and the "403 bytes free" figure should be about 396 B after the cache trim. I'm also confirming that the phaser's integrator bug holds up in the math, and that AutoWah is functional but not really a wah.
+
+I'm noting the remaining Plan A risks: the slot 2 assignment replaces the NAM entirely, and node 9 replaces the cab sim. The intercept only runs while the stock node is enabled, so the stock bypass bit acts as the on/off switch, which needs documenting. Since g_slot_algo is RAM-only and survives preset changes, a stale stock delay or reverb tail could resume on return, so I'd call mpp_tail_resume(id) there.
+
+Now I'm putting together the node table: which stock nodes the hook can intercept, and which it can't.
+
+Now I'm working through the memory figures. The 144 bytes plus 9 checks out, and the 16 bytes for the tremolo is right for the version I actually built. The phaser and autowah numbers I'd listed don't match that version, since both use 16 bytes there.
+
+Now I'm laying out the memory map, starting with ITCM at 0x00000000 to 0x0003FFFF, which holds the stock code image.
+
+Now I'm mapping out where the code and data live in memory: the reclaimed code region at 0x1f35c to 0x20730, the audio body block, and the stock effect overlay pages.
+
+Now I'm laying out the on-chip SRAM regions, the 0x20201000 shared overlay scratch and the 32 KB compression arena at 0x20204000.
+
+Now I'm going through the on-chip SRAM map further down: the EFX arena, the MOD arena, and the larger RVB and DLY arenas with their copied and working portions. The block from 0x2029C000 to 0x202E4000 looks unreferenced in any resident code or overlay, so I'm treating it as free but not yet confirmed.
+
+Now I'm mapping the remaining OCRAM tail: the retired amp arena's state and bank-code regions are claimed by our build, with a final stretch past 0x20314400 left unused by the linker scripts. Beyond the end of OCRAM there are no stock references, though that's still unverified. In SDRAM, the stock boot clears 16 MB and sets up a ring buffer around 0x80100000, and the flash payload sits at 0x30040000.
+
+Now I'm going through the remaining memory regions: the OCRAM bank boundaries for the RT1176 haven't been re-verified here, and the stated 0x20314400 to 0x2031B000 range as unused needs a recheck against the amp arena, which the CRT zeroes and only the hooked stock amp functions use.
+
+I'm considering a second read-write region, STATE2, in the leftover 27 KB at 0x20314400–0x2031B000, since that space sits inside the retired amp arena and its writers are all hooked. Before relying on that, I'm going to check that the BSS bounds in the builder still hold against the code base address.
+
+I'm noting that the builder would need to allow a second no-bits section above the bank code, up to the end of the retired amp arena, and the existing ASSERT comments would need updating to match. Stock effect memory isn't part of our region, so removing stock effects wouldn't grow STATE. Even so, about 27.6 KB of the retired amp arena sits unused right now, and retiring the stock delay or reverb would free a 256 KB arena each, which we'd claim with a new linker-script region.
+
+I'm sizing the stock effect memory: roughly 650 KB in total, mostly the delay and reverb arenas plus the effect code and data pages. I'm also checking how those arenas get filled, since the addresses are fixed constants but the contents are loaded at runtime by the boot init, the foreground handler, and the callbacks.
+
+I'm checking the boot order now: whether the stock boot init that writes the RVB arena at 0x6ff0 runs before our init at 0x5b30. If it does, its writes are harmless since we initialize afterward. Retiring the stock reverb would mean either patching the RVB init and handoff calls at 0x7002 and 0x702c, or never calling the node callback so the request flag stays unset and the handoff never runs.
+
+I'm weighing whether to retire the stock reverb or delay, which would mean patching the two call sites that run its init and handoff, or simply never firing the callback so the handoff never runs. The cleanest route is NOPing those two branches. Retiring either effect costs users six models, so it's a trade-off rather than a free win. A middle path would be borrowing an idle reverb arena while a delay-based effect occupies that node, then restoring it on return.
+
+Borrowing the arena only works for the node it belongs to: while the RVB node is overridden, its arena sits idle. Returning to stock forces a reload through the existing reload path, which clears the arena, so Plan A slot N can reuse node N's memory.
+
+Now I'm checking whether the delay-based effects can borrow the idle reverb and delay arenas in slots 1, 2, 6, 7, and 8, while slots 3, 4, 5, and 9 would need the 27.6 KB tail of the retired amp arena. I still have to confirm how the foreground handoff interacts with the family flags before trusting that borrowing is safe.
+
+Now I'm checking whether the handoff only runs when a family flag is set, and confirming that only the callback sets that flag, so overriding the node keeps its arena free. Mpp_tail_resume also clears the flags for stages 7 and 8, which I need to account for.
+
+Now I'm weighing the borrowing approach against the CPU budget: 150 ticks, with NAM taking 50–60, and the stock reverb and delay costs unknown. I'll check the profiler before assuming the pitch shifter fits in any slot. I'm also checking the patch sites at 0x5460 and 0x5672 for the stock amp process.
+
+Now I'm listing the stock hook sites that our build patches: the boot init, the main-loop bank service, preset recall, the audio callback, the chain dispatcher, the DWT reset, the IRQ link, the codec startup write, and the SysEx probe query.
+
+Now I'm listing the stock call addresses our code jumps to by absolute address, and noting that the RAM callback table at 0x20000520 is bypassed by replacing the dispatcher rather than overwritten. I'm also starting to tally how many lines of C++ the link directory holds, though that count is still cut off.
+
+Now I'm listing the stock code that sits outside our build: the effect DSP for most nodes, the route manager, the mono-in and master wrapper that calls our dispatcher, the front-end ADC path, the USB, BLE and MIDI stack, and the SysEx router.
+
+I'm listing the stock pieces that stay outside our build: the audio IRQ body that drives the DMA and SAI, which hands off to our audio callback, and the 8-sample frame size, which is hardwired into the buffer sizes and the driver, so changing it would mean reprogramming the SAI.
+
+Next I'm checking the init path: the stock amp init hook runs from the boot sequence, and the codec startup hook copies the bank code earlier on. I'll also see whether the preset-load hook can rewrite the 128-byte preset before the chain reads it, since that would let us change settings at recall time.
+
+Still mapping the RAM layout: each callback table entry holds a function pointer, a config word, and a sequence number, and I'm checking the default order bytes and the node records that follow.
+
+Checking whether the callback table has room for new entries: entry 11 would land on the order bytes and node records, so there's no space there. Whether stock code reads the extra fields is still uncertain, but our dispatcher only needs the function pointer. Since I can swap in any callback inside the dispatcher, there's no reason to touch the table, and writing to it wouldn't free any memory anyway.
+
+Now I'm checking how the FX graph is wired in: the compile step places node ids 11 and 12 into the 11-slot chain at the positions recorded in the fx table, so they take two of those slots. The dispatcher then calls the graph processor on the current buffer in place, inside the same loop, rather than after the chain. That needs no callback table entries, and the state is a pair of engines in our BSS totaling about 33 KB, with double-buffered settings alongside.
+
+Now I'm checking whether the FX engines can share the same slots as the stock effects. Inserting them as extra nodes is the same direct-call mechanism I'd use for Plan A, but the memory cost differs: the FX engine needs a 16 KB delay ring, while Plan A needs only about 16 bytes of light state. Nothing in the dispatcher prevents applying them to slots 1 through 9, so the real constraint is whether there's room for that ring.
+
+Now I'm weighing a better route: reuse the existing FX engine for every slot instead of writing new light DSP code. That would avoid the extra code growth and cover all seven modes, but each engine instance carries a 16.5 KB delay ring. I'm considering whether the ring could instead be borrowed from a shared pool, attached only for the modes that need delay.
+
+Now I'm sorting out the verdict: Plan A doesn't build yet, the code space is tight but can be raised within the audited flash, and the RAM for delay-based effects is the real constraint, since each instance needs a 16 KB ring. CPU budget is also a concern, so I'll measure with the profiler before committing to multiple pitch shifters.
+
+Now I'm settling on a minimal first step: fix the -Werror failure, move light_sin into the bank or mark it always_inline, and raise the BANKCODE cap to 0x6000 alongside the builder constants. I'd also fix the phaser integrator and block slot 2 (NAM) unless that's deliberate, then reset the stock tails on revert. A better follow-up would route delay-free modes like tremolo, phaser, and autowah through the FX engine's mode dispatch, using a small per-slot state struct, which means refactoring the engine to separate its state first.
+
+Now I'm planning the next stage: the frame stays at 8 samples, and I'm laying out how to borrow the stock arenas for delay rings on overridden slots, then restore them on revert.
+
+I'm weighing what a no-SDRAM version would need: nine slots running delay-based modes would take about 144 KB of rings, and the 27.6 KB amp tail alone won't cover that. I'm considering whether arenas borrowed from overridden slots, plus a canary test to confirm the large unused gap is actually unused, could close the difference.
+
+I'm working out how the arenas cover the slots: the overridden slot's own arena serves the 1, 2, 6, 7 and 8 cases, while slots 3, 4, 5 and 9 have none and would have to draw from the 27.6 KB pool or a neighboring overridden slot's arena. If either DLY or RVB is overridden, its 256 KB arena can hold all nine rings, but with neither overridden only one ring fits the pool, unless the 288 KB gap is proven free. I still need to run the CPU check, and I'm checking whether the two 16 KB FX A/B engines are worth adding.
+
+Writing up the final answer now, with the corrections at the top and the memory and modification tables after. I'll keep the code references to the few spots that matter.
+

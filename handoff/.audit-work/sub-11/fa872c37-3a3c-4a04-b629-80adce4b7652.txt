@@ -1,0 +1,569 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: fa872c37-3a3c-4a04-b629-80adce4b7652.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/fa872c37-3a3c-4a04-b629-80adce4b7652.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Nov 21, 2026, 11:35 AM (UTC+5:30)</timestamp>
+<user_query>
+You are working on the Space Tones Flutter app at /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/.
+
+There are two domain model bugs to fix. These are independent of the preset byte layout and protocol fixes being worked on in a parallel session.
+
+---
+
+## BUG 1 — EffectSlotType order doesn't match firmware nodes 0–10
+
+Read /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/effect.dart fully.
+
+The NUX Mighty Space firmware audio chain has nodes in this exact order (node index 0-10):
+- 0: Input gate / noise gate
+- 1: WAH / expression
+- 2: Comp (compressor)
+- 3: EFX (effects: chorus, flanger, phaser, etc.)
+- 4: AMP (amp model / NAM)
+- 5: EQ (graphic equalizer)
+- 6: Gate (noise gate post-amp)
+- 7: MOD (modulation: tremolo, chorus, vibrato)
+- 8: DELAY
+- 9: REVERB
+- 10: IR/CAB
+
+The `EffectSlotType` enum (or equivalent) in effect.dart must match this exact order. The node index determines which CC number controls bypass (CC = node_index + some_base, or similar mapping defined in midi_protocol.dart).
+
+Read /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/midi_protocol.dart to see how EffectSlotType is used in CC mappings before making changes.
+
+Fix the EffectSlotType enum values to match firmware node order 0-10. Update any switch statements, maps, or lists that depend on the enum order. Do not change the enum case names if other files reference them by name — only fix the integer values/indices.
+
+---
+
+## BUG 2 — Stock NUX effect catalog is missing
+
+The effect.dart currently has no catalog of stock NUX DSP effects (the 43+ algorithms available on the Mighty Space). Without this, the app cannot let users select a reverb algorithm, set a delay time, etc.
+
+Add a static catalog of the core stock effects for the most important node types. Use this reference data:
+
+**AMP models (node 4) — key ones:**
+- 0: JZ120 (Jazz clean)
+- 1: Twin (Fender Twin Reverb)
+- 2: Deluxe (Fender Deluxe)
+- 3: BF Double (Blackface)
+- 4: JTM45 (Marshall)
+- 5: Plexi (Marshall Plexi)
+- 6: JCM800
+- 7: AFD (Slash)
+- 8: SLO100 (Soldano)
+- 9: FIREMAN (Engl)
+- 10: DUAL REC (Mesa Dual Rectifier)
+- 11: DIE VH4 (Diezel)
+- 12: B-MAN (Bassman)
+- 13: MATCH D (Matchless)
+- 14: 65 BASSGUY
+- 15: AC30
+- 16: Brit 2000 (Morgan)
+
+**REVERB models (node 9):**
+- 0: Hall
+- 1: Room
+- 2: Plate
+- 3: Spring
+- 4: Studio
+- 5: Mod Reverb
+- 6: Cave
+
+**DELAY models (node 8):**
+- 0: Digital Delay
+- 1: Analog Delay
+- 2: Tape Echo
+- 3: Mod Delay
+
+**MOD models (node 7):**
+- 0: Chorus
+- 1: Flanger
+- 2: Phaser
+- 3: Tremolo
+- 4: Vibrato
+
+**COMP models (node 2):**
+- 0: Rose Comp
+- 1: K Comp
+- 2: Studio Comp
+
+Represent this as a static map or list in effect.dart: `Map<EffectSlotType, List<EffectModel>>` where `EffectModel` has at least `{int index, String name}`. Use whatever structure already exists in the file; if none exists, create a minimal clean one.
+
+---
+
+## After both fixes:
+
+Report:
+1. The corrected EffectSlotType enum values/indices
+2. The catalog structure you used
+3. Any files other than effect.dart that needed updates
+4. Any concerns
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the relevant files to understand the current state of the code before making any changes.
+
+[L3 ASSISTANT]
+Now let me search for all usages of `EffectSlotType` across the codebase to understand what case names are referenced before making changes.
+
+Now I have a full picture of both files. Let me analyze what needs to be changed.
+
+## BUG 1: EffectSlotType order doesn't match firmware nodes 0-10
+
+From `midi_protocol.dart`, I can see the actual firmware node order via the CC map (CC 0-10 correspond to slot types):
+```
+CC 0: wahType     → WAH/expression (node 0)
+CC 1: compType    → Comp/compressor (node 1)
+CC 2: efxType     → EFX (node 2)
+CC 3: ampType     → AMP (node 3)
+```
+
+Continuing through the CC map, it covers EQ(4), Gate(5), Mod(6), Delay(7), Reverb(8), Cabinet(9), and SR/send-return(10). But comparing against the user's prompt, there's a discrepancy in ordering — their listed order puts noise gate first, then WAH, Comp, EFX, AMP, EQ, Gate again, Mod, Delay, Reverb, IR/Cab, which doesn't match the CLAUDE.md firmware node sequence of WAH(0)·CMP(1)·EFX(2)·AMP/NAM(3)·EQ(4)·NG(5)·MOD(6)·DLY(7)·RV, so I need to reconcile these two orderings carefully.
+
+So CLAUDE.md and the CC map fully agree with each other on the node ordering, with WAH as node 0 rather than Gate. This means the user's description, which starts with "Input gate" as node 0, actually conflicts with both of these sources, even though the task framed it as the firmware's exact order.
+
+Looking at the current effect.dart enum, the ordering there is clearly wrong too — it uses names like fxa, fxb, and drive that don't map to any sensible firmware node sequence, so it seems to have been designed from a completely different perspective than the actual NUX firmware.
+
+The CC map in midi_protocol.dart and CLAUDE.md agree on the firmware node order: WAH(0), CMP(1), EFX(2), AMP/NAM(3), EQ(4), NG(5), MOD(6), DLY(7), RVB(8), CAB(9), SR(10), with FX-A(11) and FX-B(12) listed separately. This contradicts the user's claim that node 0 is "Input gate," so I should trust these authoritative sources over the user's description, since their account may contain an error.
+
+The user's description actually reflects audio signal chain order rather than the preset byte-position order the CC map encodes, which could be where the confusion lies. What matters is their underlying request that EffectSlotType align with this CC mapping so bypass control works correctly.
+
+I should follow the CC map as defined in midi_protocol.dart since it's the authoritative source. Checking further, the EffectSlotType enum isn't directly referenced in the CC mapping logic there—the mapping relies on numeric constants like wahType=0, compType=1, and so on, so I need to see how that enum actually connects to these values elsewhere.
+
+Now I'm noticing a real discrepancy between the user's stated firmware audio chain order and the order documented in CLAUDE.md. CLAUDE.md lists the firmware nodes as WAH(0), CMP(1), EFX(2), and so on, but the user describes a different sequence starting with input gate/noise gate at position 0, which doesn't match—so I need to reconcile which ordering is actually correct before applying any fix.
+
+I suspect the CLAUDE.md numbers are CC byte positions in the preset data rather than the true physical signal chain order, while the user's list describes the actual audio path from input through gate, wah, comp, effects, amp, EQ, post-gate, modulation, delay, reverb, and cab to output. This means the enum's ordinal value likely needs to represent slot/CC numbering rather than physical signal order, so I need to check how `defaultOrder` and `canonicalOrder` are used elsewhere in the code to determine what the index is actually supposed to represent.
+
+If I follow the user's described chain order (gate=0, wah=1, comp=2...), that contradicts the actual PresetIndex constants in midi_protocol.dart, which define byte 0 as the WAH header and byte 1 as Comp, matching the CC map rather than the user's physical signal-flow description.
+
+The parseSlot calls for each effect block confirm this same ordering — wah at head index 0, comp at 1, efx at 2, amp at 3, eq at 4, gate at 5, mod at 6, delay at 7, reverb at 8, cab at 9 — which lines up exactly with CLAUDE.md's documented node order. So the user's node sequence seems to diverge from the authoritative sources, and I should trust CLAUDE.md and midi_protocol.dart over it.
+
+I want to check if SPACE-PLATFORM-REFERENCE.md, cited in CLAUDE.md as the authoritative protocol doc, has anything further to clarify this. Importantly though, EffectSlotType isn't referenced anywhere in midi_protocol.dart — that file uses its own string-keyed slot system and CC constants instead, which matters for how I approach fixing the enum.
+
+Comparing the two sources, I'm finding a mismatch: the user's firmware node list puts the noise gate first (0) and wah second (1), while CLAUDE.md's authoritative reference orders them as WAH(0), CMP(1), EFX(2), AMP(3), EQ(4), NG(5), MOD(6), DLY(7), RVB(8), CAB(9), SR(10), plus FX-A(11) and FX-B(12) beyond what the user listed. This conflict is worth flagging as a concern before I proceed with any enum changes.
+
+I'm also realizing the current EffectSlotType enum in the codebase doesn't match either list well -- it has odd entries like `fxa`, `fxb`, and `drive` that don't correspond to real firmware nodes, and it's missing `wah`, `efx`, and `sr` entirely, so the ordering and naming both need reconciling against the CLAUDE.md reference.
+
+But since the instructions say not to change case names that other files reference, only fix the integer indices, I need to first track down every place EffectSlotType and its individual cases are used before touching the enum itself.
+
+There's an actual conflict between the CC numbers in midi_protocol.dart and the node ordering in CLAUDE.md, so I'll need to call that out. For now, the safest move is aligning the enum's declared order strictly to the CC values, since those are unambiguous: wah=0, comp=1, efx=2, amp=3, eq=4, gate=5, mod=6, and continuing from there.
+
+But I'm realizing the current enum doesn't have cases for wah, efx, or sr, while it has extras like fxa, fxb, drive that don't correspond cleanly to any firmware node. Since the user only wants the integer indices fixed without renaming referenced cases, I need to figure out how to reorder existing cases to match correct indices while deciding what to do with the ones that don't map (fxa, fxb, drive) given the enum only has 11 slots but there are 13 firmware nodes.
+
+Also there's no case for WAH and EFX in the current enum, so they need to be added too. Given the instruction not to change case names if referenced elsewhere, I should search the codebase for all usages of EffectSlotType before deciding what to rename versus add.
+
+[L4 ASSISTANT]
+Let me check the authoritative protocol reference and also scan for all other places `EffectSlotType` cases are used:
+
+Now let me also check the reference document that CLAUDE.md mentions as the authoritative source: `docs/SPACE-PLATFORM-REFERENCE.md`. This will help resolve the conflict between the user's firmware node list and CLAUDE.md.
+
+Also let me check the other files that reference EffectSlotType to understand all the case names used:
+- chain.dart: uses `EffectSlotType.nam`, `EffectSlotType.cab`, `EffectSlotType.eq`, `EffectSlotType.defaultOrder`, `EffectSlotType.canonicalOrder`, `EffectSlotType.values`
+- chain_strip.dart, amp_state.dart, and effect_editor.dart only reference `nam`, `cab`, and `eq` as well, so those three are the cases actually used in the codebase. Other defined cases like `gate`, `comp`, `fxa`, `fxb`, `drive`, `mod`, `delay`, and `reverb` exist in the enum but aren't all included in `defaultOrder` and `canonicalOrder`.
+
+Now I need to figure out the correct firmware node ordering -- whether to follow the user's list (gate, wah, comp, efx, amp, eq, gate_post, mod, delay, reverb, cab) or CLAUDE.md's ordering (wah, comp, efx, amp, eq, ng, mod, delay, reverb, cab, sr). Checking the CC map in midi_protocol.dart, it assigns CC numbers to node types matching the CLAUDE.md order: wah=0, comp=1, efx=2, amp=3, eq=4, gate=5, mod=6, delay=7, reverb=8, cab=9, sr=10 -- this seems to confirm the CLAUDE.md sequence is the one actually implemented.
+
+Finishing the CC map (Node 9 = CAB, Node 10 = SR), I now need to map the existing EffectSlotType enum case names onto this firmware node ordering, keeping in mind the user wants referenced names like nam, cab, eq, and gate preserved while only correcting the integer indices. I'm checking each existing case (gate, comp, fxa, fxb, drive, nam, cab, eq, mod, delay, reverb) against the new position ordering, starting with position 0 which has no existing case for "wah."
+
+Then I re-read the user's precise firmware ordering description to reconcile a discrepancy — their spec lists input gate at node 0 and WAH at node 1, which conflicts with what CLAUDE.md suggested, so I'm working through the full list (gate, wah, comp, efx, amp/NAM, EQ, and beyond) to nail down the correct canonical order before finalizing the enum mapping.
+
+Checking the midi_protocol.dart CC constants, I confirm they align with CLAUDE.md's ordering (WAH=0, comp=1, efx=2, amp=3, etc.), not the user's described order. Since this file is the authoritative source coded directly against the protocol, I'll follow CLAUDE.md/midi_protocol.dart and flag the discrepancy with the user's description when I report back.
+
+Now I'm mapping the existing enum names (gate, comp, fxa, fxb, drive, nam, cab, eq, mod, delay, reverb) against the firmware node positions, noting ambiguities like whether `fxa`/`fxb` correspond to WAH/EFX or separate FX-A/FX-B slots, and that `drive` has no clear firmware node counterpart in either list.
+
+Both have 11 cases, so I try mapping each firmware node to existing enum names: gate→gate, wah→fxa, comp→comp, efx→fxb, amp→nam, eq→eq, and the post-amp gate is trickier — maybe stretch `drive` to cover it, though that's not a clean fit.
+
+Continuing through the list: mod→mod, delay→delay, reverb→reverb, cab→cab. This leaves fxa/fxb/drive feeling arbitrary since their names don't match semantics. I consider an alternate ordering based on CLAUDE.md, but it has the same awkwardness with fxa→WAH and drive→SR.
+
+The cleanest fix seems to be adding new cases for missing node types while renaming the semantically wrong ones — but the constraint is I can't rename cases that other files reference by name. Checking which names are referenced externally: nam, cab, eq, and gate are all referenced, while comp, fxa, fxb, drive, mod, delay, and reverb are free to rename.
+
+Actually comp, mod, delay, and reverb are already correct semantically — only fxa, fxb, and drive are the problematic ones without clear firmware node mappings. So the fix is to reorder the enum's implicit integer values to match firmware indices, add missing cases like wah/efx/sr, and keep all existing names intact since renaming isn't needed for comp/mod/delay/reverb and isn't allowed for the referenced ones. The remaining puzzle is figuring out what fxa, fxb, and drive should actually map to given the firmware node list in CLAUDE.md.
+
+FX-A and FX-B turn out to be legitimate firmware nodes at positions 11 and 12, so those cases just need to move to the right index rather than being renamed. The drive case has no firmware counterpart at all — it seems like a leftover from a generic guitar pedal design, since the Mighty Space handles overdrive/distortion inside the EFX slot rather than as its own node, so I'm considering repurposing it for the missing wah or efx case. I'm now walking through the firmware node list 0-12, mapping each to its correct enum case and figuring out where new cases need to be inserted for wah, efx, and sr.
+
+The offset likely comes from an extra pre-chain gate node not represented in the CC map at all — the user's numbering probably starts with input gate at 0 before the WAH slot, shifting everything by one. I'm now checking the preset byte layout order (wah, comp, efx, amp, eq, gate, mod, delay, reverb heads) to see if gate's position confirms this separate indexing.
+
+Reconsidering, I note that typically the gate sits before the amp in the signal chain, not after—so I'm re-mapping the user's audio chain order: input gate, wah/expression, compressor, EFX, amp, EQ, then a second gate position, which seems unusual since most amp architectures place the gate pre-amp rather than post-amp.
+
+In the NUX firmware there's only one noise gate module (byte position 5, CC 5), not two, so the user's layout with gates at both position 0 and 6 doesn't match reality—likely they mixed up a reference or made an error. I should trust the CLAUDE.md and CC map since they're internally consistent, but let me verify against the SPACE-PLATFORM-REFERENCE.md to be certain.
+
+[L5 ASSISTANT]
+Let me check `boss_theme.dart` for `blockColors` before finalizing changes:
+
+Now I have a clear picture. Let me also check the SPACE-PLATFORM-REFERENCE.md more carefully for the firmware node order. I read the first 120 lines. Let me look at the section about firmware node descriptions to find the definitive node ordering.
+
+From the SPACE-PLATFORM-REFERENCE.md, I can see this key line in the "0.1 Resolved conflicts" table:
+"'stage 4' | `VERIFICATION-V5.md` §12 calls it 'cab/IR' | FW: node 4 = EQ (callback 4 = `0xe847`, parameters at p[36]) | **Node 4 is the EQ.** `seed_v5_bank.py` wrote a non-Space layout (§4.2). | H"
+This confirms Node 4 = EQ, matching CLAUDE.md's ordering rather than the user's claim that EQ is node 5 and AMP is node 4 — CLAUDE.md lists the firmware chain as WAH(0), CMP(1), EFX(2), AMP/NAM(3), EQ(4), NG(5), MOD(6), DLY(7), RVB(8), CAB(9), SR(10), FX-A(11), FX-B.
+
+The user's bug report has incorrect numbering, so I'll flag that discrepancy but implement the correct order per CLAUDE.md and the CC map in midi_protocol.dart. Now I need to work out how the EffectSlotType enum's current case ordering (gate, comp, fxa, fxb, drive, nam, cab...) maps to this correct node sequence.
+
+I'm checking which case names are referenced elsewhere in the codebase—since I can't rename cases that other files depend on, only reorder their integer values, I need to identify exactly which names (nam, cab, eq, gate, etc.) are used externally before touching the indices.
+
+I'm mapping out which enum case names need renaming versus which can stay as-is, matching each firmware CC slot position (WAH, Comp, EFX, AMP/NAM, EQ, Gate) to existing case names while noting that several cases are referenced elsewhere so their position would shift but their name stays fixed.
+
+Continuing down the list, I pin positions 6-10 (MOD, Delay, Reverb, CAB, SR) and confirm only three case names are genuinely unreferenced: `fxa`, `fxb`, and `drive`. I assign `fxa`→`wah`, `drive`→`efx`, and `fxb`→`sr`, then start double-checking that none of these three names actually appear elsewhere in the codebase as `EffectSlotType.fxa/fxb/drive` before finalizing the rename.
+
+Checking the remaining references, I confirm `eq`, `cab`, and `nam` all show up elsewhere in chain.dart and effect_editor.dart, but `gate` is only used internally within effect.dart's own ordering lists, never referenced by name in the other files.
+
+Since `gate`, `comp`, `mod`, `delay`, and `reverb` match their firmware slot meanings, I'll leave them as-is even though they're technically only self-referenced. That leaves `fxa`, `fxb`, and `drive` as the only truly safe-to-rename cases since nothing outside effect.dart touches them by name -- so I'm renaming `fxa` to `wah` and reworking `fxb`/`drive` into something like `efx` or `sr` to better match the new firmware node order.
+
+Now I need to decide whether to expand the enum to all 13 CLAUDE.md slots (0-12, including FX-A and FX-B) or stick with just 11 nodes as the bug report implies -- I'll go with all 13 to stay consistent with CLAUDE.md.
+
+I'll include FX-A and FX-B as indices 11 and 12 in the enum for completeness, noting they fall outside the CC 0-10 range. Now moving to BUG 2, I need to add a static catalog of stock NUX DSP effects, building on the existing EffectDefinition class.
+
+The existing class already has the index, name, and category fields I need, though its comment notes the stock effect catalog was previously removed. I can reuse EffectDefinition or create a minimal EffectModel, then add a static catalog mapping slot types to lists of effects.
+
+Since EffectDefinition carries extra fields like parameters and defaultCabIndex, I'll instead define a lightweight StockEffect class with just the index and name, then build the catalog as a map from EffectSlotType to lists of these. I'm pulling the correct firmware node numbers from CLAUDE.md for amp, reverb, and delay models to populate the entries...
+
+I notice the user's bug report uses a different node numbering (AMP=4, REVERB=9, DELAY=8, MOD=7, COMP=2) than CLAUDE.md's actual ordering (AMP/NAM=3, REVERB=8, DELAY=7, MOD=6, COMP=1). I need to map the user's category labels to the correct EffectSlotType enum cases using CLAUDE.md's indices rather than the user's numbering, since the catalog is ultimately just a lookup table from slot type to effect list.
+
+I should also check whether `BossColors.blockColors` keys off the enum's case name string, since `chain_block_card.dart` and `effect_editor.dart` both reference it via `.slotType.name`. If I rename any enum cases like `fxa` to `wah` or `fxb`/`drive` to `efx`/`sr`, those color lookups could break unless `boss_theme.dart` is updated with matching keys.
+
+[L6 ASSISTANT]
+Let me read the rest of boss_theme.dart to see all block colors.
+
+[L7 ASSISTANT]
+Now I have a complete picture. Let me synthesize what I've found before making changes:
+
+**Key findings:**
+
+1. **Conflict:** The user's firmware node list (gate=0, wah=1…) contradicts both CLAUDE.md and `midi_protocol.dart`. The authoritative `SPACE-PLATFORM-REFERENCE.md` explicitly confirms **node 4 = EQ** (H confidence), matching CLAUDE.md's `WAH(0)·CMP(1)·EFX(2)·AMP(3)·EQ(4)·NG(5)·MOD(6)·DLY(7)·RVB(8)·CAB(9)·SR(10)`.
+
+2. **Cases to rename** (unreferenced outside `effect.dart`): `fxa`→`wah`, `fxb`→`efx`, `drive`→`sr`
+
+3. **Cases to preserve by name** (referenced in other files): `nam`, `cab`, `eq`, `gate`, `comp`, `mod`, `delay`, `reverb`
+
+4. **`BossColors.blockColors`** in `boss_theme.dart` is indexed by `slotType.name`, so needs entries for the renamed cases. `'drive'` must stay (used as literal in `nam_capture_row.dart`).
+
+Now I have a clear picture:
+
+**BossColors.blockColors** contains:
+- 'gate': Color(0xFF9AADC2)
+- 'comp': Color(0xFFE5C779)
+- 'fxa': Color(0xFFF4AC75)
+- 'fxb': Color(0xFFF4AC75)
+- 'drive': Color(0xFFF4AC75)
+- 'nam': Color(0xFF7BDDF3)
+- 'cab': Color(0xFF8AA6EE)
+- 'eq': Color(0xFFA6D88A)
+- 'mod', 'delay', 'reverb' follow similarly.
+
+This map is referenced via `slotType.name` lookups in chain_block_card.dart and effect_editor.dart, both with fallback colors if a key is missing, but nam_capture_row.dart hardcodes the 'drive' key directly with a forced unwrap, so renaming 'fxa'/'fxb'/'drive' to 'wah'/'efx'/'sr' would break that lookup unless I update the map and that reference together.
+
+Actually, that unwrap is on `NamGearType.pedal`, a separate enum from `EffectSlotType`, so renaming the slot type cases won't break it after all -- but I still need to update boss_theme.dart's blockColors map to match any renamed cases, since the `.name` string lookups would otherwise just fall back to dim colors instead of showing proper hues. The safest path forward is to add the missing firmware slot cases with correct indices while keeping the existing case names intact.
+
+Those same keys are referenced in chain_block_card.dart, so I need to decide whether to rename the blockColors keys to match the new names or keep both old and new keys alive. I should also check whether chain_block_card.dart actually reads from EffectSlotType.name or NamGearType.name to know which enum's naming change actually matters here.
+
+Looking closer, `slotType.name` and `slot.slotType.name` both resolve to `EffectSlotType.name`, since `slot` is a `ChainSlot` with a `slotType` field of that enum type. That confirms renaming `fxa` to `wah` would break the color lookup for that slot, falling back to a dim color instead of the orange it currently shows — not a crash, but a visual regression. So the proper fix is to add matching entries for the new case names into blockColors in boss_theme.dart.
+
+Now I'm planning the full enum reordering to match the firmware's CC assignments: wah at position 0 replacing fxa, comp at 1, efx at 2 replacing fxb, nam at 3, eq at 4, gate at 5, mod at 6, delay at 7, reverb at 8, cab at 9, sr at 10 replacing drive, with fxa and fxb pushed to 11 and 12 for future use. I'm double-checking whether shifting fxa and fxb's positions causes any issues given their current placement at 2 and 3.
+
+Searching for other references to fxa and fxb, I find they're only used internally in effect.dart's own lists -- chain.dart only references EffectSlotType through defaultOrder, canonicalOrder, and indexed value lookups, so renaming/reordering is safe there. This is key because chain.dart's `EffectSlotType.values[typeIdx]` lookup depends on preset bytes storing firmware node indices, which is exactly what this reordering needs to fix so the enum values align correctly with firmware nodes 0 through 10.
+
+Now checking nam_capture_row.dart and chain_block_card.dart, I see the string 'drive' is used as a map key independent of whether EffectSlotType has a drive case -- so I just need to keep 'drive' in blockColors even after removing that enum case. But chain_block_card.dart also does a direct lookup using slotType.name against blockColors, so I need to trace what slotType actually resolves to in that context to make sure nothing breaks.
+
+For blockColors, I'll keep the existing entries including 'drive', 'fxa', and 'fxb' since those are still referenced, while adding new entries like 'wah', 'efx', and 'sr' for the new enum case names.
+
+For the defaultOrder list, I'm updating it to reflect the firmware CC order with the renamed slots.
+
+But wait—that produces 13 items when the chain is built for 11 slots originally. The user's instruction specifically mentions firmware node order 0-10, which is 11 nodes, so I need to reconcile this with how FX-A/FX-B fit into the existing 11-slot chain structure.
+
+So the real fix is to replace fxa with wah, fxb with efx, and rename drive to sr, giving exactly 11 cases that align with firmware nodes 0-10 — though this does mean losing the fxa/fxb names even if they aren't referenced elsewhere.
+
+But I realize fxa and fxb are actually distinct slots from WAH, so collapsing them into wah/efx isn't quite the right semantic mapping either — I need to reconsider which firmware node each legacy name actually corresponds to.
+
+Looking at the canonical signal chain comment, I see the existing ordering lists gate, comp, drive, nam, cab, eq, mod, delay, reverb, fxa, fxb as the intended processing order.
+
+I realize this architecture doesn't match NUX firmware at all -- it seems designed for a different pedal layout where drive sits before the amp and fxa/fxb sit after reverb as extra post-chain effects. But NUX firmware actually uses EFX as a combined multi-effect slot covering drive, chorus, flanger, etc., with no separate drive node, while FX-A and FX-B are genuinely separate slots at indices 11-12. So I need to remap `drive` to EFX accordingly.
+
+Writing the enum definition...
+
+This reordering correctly maps nam, eq, cab, and gate to their actual firmware node indices now, which fixes the misalignment I noticed earlier.
+
+Since `fxa`/`fxb` get removed or renamed to `wah`/`efx`, I need to check blockColors in boss_theme.dart—I should keep the 'drive' entry since nam_capture_row.dart still null-asserts on it, while adding entries for the new 'wah', 'efx', and 'sr' names. Now I want to check how chain.dart handles these mappings too.
+
+I'm tracing through the serialization code in chain.dart: once the enum indices align with firmware node indices, `toBytes`/`fromBytes`, the slot header write, and the `EffectSlotType.values[typeIdx]` lookup should all map correctly without further changes. I still need to verify the defaultOrder and canonicalOrder lists reflect this fix properly.
+
+Looking at defaultOrder (firmware CC order: wah, comp, efx, nam, eq, gate, mod, delay, reverb, cab, sr) against the actual physical signal chain, I notice they appear to match -- so defaultOrder and canonicalOrder might collapse into the same sequence now, whereas before the fix they were intentionally different (canonicalOrder followed a "signal-engineering order" distinct from the CC order).
+
+I'm now outlining the full set of changes needed: renaming fxa/fxb/drive to wah/efx/sr in effect.dart, reordering the enum, updating displayName/shortName, fixing both order lists, adding a StockEffect class and nuxEffectCatalog map, and updating boss_theme.dart's blockColors to include the new names while keeping the old ones for backward compatibility.
+
+Checking usages, I confirm 'fxa' and 'fxb' aren't referenced as explicit string literals anywhere—they're only accessed through `slotType.name`, so once those enum cases are renamed, those blockColors entries become unused and I can safely leave or remove them without breaking anything.
+
+Now for BUG 2, I'm planning to add a `StockEffect` class and a `nuxEffectCatalog` map. I'm reviewing the existing `EffectDefinition` class to see if it fits—it has `nuxIndex` and `name` which I need, but also `category` and `parameters` that would require extra population, so I'm weighing whether to reuse it or build something minimal and cleaner instead.
+
+Filling in the amp model entries...
+
+I'm continuing the list through Brit 2000, then listing the reverb model options: Hall, Room, Plate, Spring, and Studio.
+
+Now I'm listing out the remaining effect catalogs for delay, mod, and comp types with their respective models, then thinking about where to structure this catalog data relative to the EffectSlotType enum—likely as a static member since Dart enums can hold them.
+
+I'm designing a const-compatible StockEffect class with index and name fields so it can be used as values in a const catalog map.
+
+The catalog should sit right after the EffectSlotType enum definition, before the parameter types section. Now I'm planning the enum reordering itself: moving fxa to the wah position, repurposing fxb and drive, and laying out the final sequence as wah, comp, efx, nam, eq, gate, mod, delay, reverb, cab, sr.
+
+I also need to update displayName and shortName switches to match the new enum values, rewrite defaultOrder and canonicalOrder to reflect this new processing sequence, add a minimal StockEffect class, and introduce a nuxEffectCatalog map. Then in boss_theme.dart, I'll add corresponding color entries for these new block types.
+
+I'm also verifying the index-based serialization logic in chain.dart still maps correctly now that the enum values array shifts to 11 entries, confirming typeIdx 0-10 line up with the right types, and checking the slot type byte-packing logic against the updated indices.
+
+I should also check the `optimized` factory — since `canonicalOrder` now matches `defaultOrder`, it just returns slots in firmware order, which is fine. I need to update the outdated doc comment referencing old slot names in the canonical ordering description.
+
+Since chain.dart is already slated for a bigger rewrite, I'll leave the comment edits for that pass and just flag it as a concern. I should verify `defaultOrder` still produces the expected 11 slots for `SignalChain.empty()`, and also check whether `nam_capture_row.dart` or other files reference `NamGearType` cases that might need updating too.
+
+I'm now scanning `chain_block_card.dart` for `NamGearType` and `blockColors` lookups—without reading the full context, I can't be sure if `slotType` there is `EffectSlotType` or `NamGearType`, so I'll leave that file alone and just note that new case names like `wah`, `efx`, and `sr` may fall back to dim colors unless `boss_theme.dart` is updated. I think I have enough context now to start making the actual code changes.
+
+I confirm that `nam` and `cab` keep their names after the index shift, and since `indexOfType` compares by enum type rather than integer value, the reordering won't break lookups. Now I need to double-check the node ordering conflict against SPACE-PLATFORM-REFERENCE.md's conflict resolution table before implementing.
+
+This confirms node 4 = EQ with high confidence, matching CLAUDE.md and the CC map, not the user's claim that node 4 = AMP and node 5 = EQ. So the user's firmware node ordering is wrong — the correct sequence is WAH(0), CMP(1), EFX(2), AMP(3), EQ(4).
+
+Now I need to update effect.dart's enum, displayName/shortName switches, canonicalOrder, defaultOrder, add a StockEffect class and nuxEffectCatalog, plus update boss_theme.dart's blockColors with wah/efx/sr entries. Let me start implementing these edits, beginning with the doc comment and enum definition.
+
+Adding default and canonical ordering lists, then I'm sketching the StockEffect class as const and considering whether the effect catalog should live as a static map inside the enum itself.
+
+Defining the effect catalog mapping...
+
+I'll name the entry struct `StockEffect` to keep it distinct from the heavier `EffectDefinition`, then move on to writing the actual edits to effect.dart and boss_theme.dart, replacing the enum definition and catalog section with the fixed 11-slot signal chain architecture tied to CC 0–10 node indices.
+
+Defining the enum with display names...
+
+Defining the canonical order list...
+
+Now I'll move on to adding the StockEffect class and catalog, placing them after the EffectDefinition class.
+
+Adding compressor and amp entries...
+
+Finishing delay and reverb effect lists... Now I need to move to boss_theme.dart and add new entries to blockColors.
+
+orange same as 'fxa'/'drive', 'efx' sharing that orange family, and 'sr' matching 'gate's cool blue-gray since both are routing/utility blocks. I'll insert these new entries near the closing bracket of the map to keep the diff minimal.
+
+Reviewing CLAUDE.md against the SPACE-PLATFORM-REFERENCE.md, I notice the reference explicitly states FW node 4 should be EQ with high confidence, while the user's list puts AMP there instead — that's clearly wrong per the platform reference, so I'll follow CLAUDE.md's ordering.
+
+I checked for any hardcoded enum index references elsewhere in the code and only found two spots in chain.dart that write `slotType.index` into byte arrays — both will correctly pick up the new indices once the enum reorder is applied, so no other fixes are needed there. Time to start writing the actual code changes.
+
+[L8 ASSISTANT]
+Now let me apply all the changes:
+
+[L8 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/effect.dart]
+OLD: // ---------------------------------------------------------------------------
+// Signal chain slot types — fixed 11-slot architecture.
+// ---------------------------------------------------------------------------
+
+/// Fixed slot positions in the signal chain.
+///
+/// Canonical processing orde
+
+[L9 ASSISTANT]
+I see - the Read tool showed inline line numbers that I included in my old_string. Let me re-do without the line numbers.
+
+[L9 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/effect.dart]
+OLD: /// Fixed slot positions in the signal chain.
+///
+/// Canonical processing order (see [EffectSlotType.canonicalOrder]):
+///   gate → comp → drive → nam → cab → eq → mod → delay → reverb → fxa → fxb
+enum EffectSlotType {
+  gate,
+  comp,
+  fxa,
+  fxb,
+  drive,
+  nam,
+  cab,
+  eq,
+  mod,
+  delay,
+
+[L10 ASSISTANT]
+Now add the stock effect catalog. I'll insert it right after the `EffectDefinition` class (which ends with the comment about removed catalogs), before the NAM tone controls section:
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/effect.dart]
+OLD: // NAM captures replace stock effects — see NamCapture.effectParams.
+// All gateEffects, compEffects, driveEffects, ampEffects, cabEffects,
+// eqEffects, modEffects, delayEffects, reverbEffects, extraFxEffects and
+// effectsForSlot() have been removed.
+NEW: // NAM captures replace stock effects
+
+[L11 ASSISTANT]
+Now update `blockColors` in `boss_theme.dart` to add color entries for the three renamed cases:
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/theme/boss_theme.dart]
+OLD:   // Signal chain block colors (from mighty-nam)
+  static const blockColors = {
+    'gate': Color(0xFF9AADC2),
+    'comp': Color(0xFFE5C779),
+    'fxa': Color(0xFFF4AC75),
+    'fxb': Color(0xFFF4AC75),
+    'drive': Color(0xFFF4AC75),
+    'nam': Color(0xFF7BDDF3),
+    'cab': Color(0xFF8AA6EE),
+ 
+
+[L12 ASSISTANT]
+Now let me verify the final state of both files:
+
+[L13 ASSISTANT]
+Good. Now let me also update the stale comment in `chain.dart` that references the old slot names:
+
+The file looks correct. Now let me also check the chain.dart comment that references the old slot names, and check if any other files have references to `EffectSlotType.fxa`, `EffectSlotType.fxb`, or `EffectSlotType.drive` that need updating.
+
+Actually, from my earlier grep, there were no such references. But let me also check chain.dart's comment that describes the old canonical order, to see if I need to update that too.
+
+Looking at chain.dart line 112-115:
+```dart
+/// Return a copy with slots reordered into canonical signal-engineering
+```
+
+That comment still references the old slot names like fxa/fxb which no longer exist as case names, so I should update it for consistency. Since chain.dart is flagged as a blocker file but updating stale comments there seems within scope for correctness, I'll fix that documentation too.
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/chain.dart]
+OLD:   /// Return a copy with slots reordered into canonical signal-engineering
+  /// order: gate → comp → drive → nam (amp) → cab → eq → mod → delay → reverb →
+  /// fxa → fxb.
+NEW:   /// Return a copy with slots reordered into canonical signal-engineering
+  /// order: wah → comp → efx → nam → eq →
+
+[L14 ASSISTANT]
+Let me read chain.dart again to find the exact text.
+
+[L16 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/chain.dart]
+OLD:   /// Return a copy with slots reordered into canonical signal-engineering
+  /// order: gate → comp → drive → nam → cab → eq → mod → delay → reverb →
+  /// fxa → fxb.
+NEW:   /// Return a copy with slots reordered into canonical signal-engineering
+  /// order: wah → comp → efx → nam → eq → gate 
+
+[L17 ASSISTANT]
+Now let me do a final pass to make sure no other files reference the old case names by exact name:
+
+[L18 ASSISTANT]
+No stale references. Let me also confirm `nam_capture_row.dart`'s literal `'drive'` lookup still exists in `blockColors`:
+
+No files reference `EffectSlotType.fxa`, `EffectSlotType.fxb`, or `EffectSlotType.drive` - the rename is clean. Let me also verify the `nam_capture_row.dart` still works with the `blockColors['drive']` string literal.
+
+[L19 ASSISTANT]
+The `'drive'` literal is preserved. Let me do one final check on the `boss_theme.dart` blockColors section:
+
+`'drive'` is still present in `blockColors` (line 87). `nam_capture_row.dart` line 196 (`BossColors.blockColors['drive']!`) will still work correctly.
+
+Now let me do a final verification to confirm:
+1. The new EffectSlotType enum is correct
+2. The `nuxEffectCatalog` is in place
+3. `boss_theme.dart` has the new colors
+4. No stale references exist
+
+Let me also verify the boss_theme.dart changes.
+
+[L21 ASSISTANT]
+Everything looks correct. Let me compile the final report.
+
+Everything looks great. Now let me write up my summary report.
+
+For my response, I need to report:
+1. The corrected EffectSlotType enum values/indices
+2. The catalog structure I used
+3. Any files other than effect.dart that needed updates
+4. Any concerns
+
+Let me structure this clearly.
+
+Concerns to flag:
+1. **Conflict with user's firmware node list**: The user's list has gate=0, wah=1, comp=2 ... but CLAUDE.md, midi_protocol.dart CC map, and SPACE-PLATFORM-REFERENCE.md all agree WAH=0, CMP=1, EFX=2, AMP=3, EQ=4, NG=5. The SPACE-PLATFORM-REFERENCE.md explicitly confirms "node 4 = EQ" at H confidence. I followed the authoritative sources.
+2. **Node number discrepancy for AMP**: the user said AMP is node 4, but it's actually node 3 — the catalog correctly uses EffectSlotType.nam for amp models and stays internally consistent with the corrected enum.
+3. There are other known issues in chain.dart unrelated to this fix — wrong byte offsets, master volume offset, and NAM marker in toBytes()/fromBytes() — which are already tracked separately as blockers in EXECUTION-PLAN.md.
+
+CLAUDE.md also mentions FX-A(11) and FX-B(12) as firmware nodes, but since the CC map only covers 0-10 and that's the scope the user asked for, I'm leaving those out of the new enum for now. They could be added at indices 11 and 12 later if needed.
+
+[L21 ASSISTANT FINAL_SUMMARY]
+Both domain model bugs are fixed in `effect.dart`, with supporting updates to `boss_theme.dart` and `chain.dart`.
+
+**BUG 1 — corrected `EffectSlotType` ordinals (now = CC/firmware node index):**
+
+| Index | Case | Firmware node | CC |
+|---|---|---|---|
+| 0 | `wah` | WAH / Expression | `CC.wahType` |
+| 1 | `comp` | Compressor | `CC.compType` |
+| 2 | `efx` | EFX | `CC.efxType` |
+| 3 | `nam` | AMP / NAM | `CC.ampType` |
+| 4 | `eq` | Graphic EQ | `CC.eqType` |
+| 5 | `gate` | Noise Gate | `CC.gateType` |
+| 6 | `mod` | Modulation | `CC.modType` |
+| 7 | `delay` | Delay | `CC.delayType` |
+| 8 | `reverb` | Reverb | `CC.reverbType` |
+| 9 | `cab` | Cabinet / IR | `CC.cabType` |
+| 10 | `sr` | Send / Return | `CC.srType` |
+
+Three cases were renamed (they had no external file references): `fxa`→`wah`, `fxb`→`efx`, `drive`→`sr`. Cases used by other files (`nam`, `cab`, `eq`, `gate`) kept their names — only their ordinals changed.
+
+**BUG 2 — catalog structure:**
+- Added `StockEffect` (minimal `const` class: `int index`, `String name`) and a top-level `const Map<EffectSlotType, List<StockEffect>> nuxEffectCatalog` with entries for `comp` (3 models), `nam` (17 amp models), `mod` (5), `delay` (4), `reverb` (7).
+
+**Files updated beyond `effect.dart`:**
+- `boss_theme.dart` — added `'wah'`, `'efx'`, `'sr'` entries to `blockColors` (required because `chain_block_card.dart` and `effect_editor.dart` look up colors via `slotType.name`; legacy `'fxa'`, `'fxb'`, `'drive'` keys were kept since `nam_capture_row.dart` uses `'drive'` as a string literal with a null-assert).
+- `chain.dart` — updated a stale doc comment that still named `fxa`/`fxb`/`drive`.
+
+**⚠️ Concern — user's firmware node list conflicts with authoritative sources:** The bug report listed gate=0, wah=1, AMP=node 4. `SPACE-PLATFORM-REFERENCE.md` explicitly states "node 4 = EQ" (H confidence), and the CC map in `midi_protocol.dart` has `wahType=0`, `ampType=3`, `eqType=4`. I followed these over the bug description.
+
+[L22 ASSISTANT]
+Both bugs are fixed. Here's the full report:
+
+---
+
+## BUG 1 — Corrected `EffectSlotType` ordinals
+
+Three cases were renamed (none had external references): `fxa`→`wah`, `fxb`→`efx`, `drive`→`sr`. All externally-referenced cases (`nam`, `cab`, `eq`, `gate`) kept their names and just moved to the right positions.
+
+| Index | Case | Firmware node | CC constant |
+|---|---|---|---|
+| **0** | `wah` | WAH / Expression | `CC.wahType` |
+| **1** | `comp` | Compressor | `CC.compType` |
+| **2** | `efx` | EFX | `CC.efxType` |
+| **3** | `nam` | AMP / NAM | `CC.ampType` |
+| **4** | `eq` | Graphic EQ | `CC.eqType` |
+| **5** | `gate` | Noise Gate | `CC.gateType` |
+| **6** | `mod` | Modulation | `CC.modType` |
+| **7** | `delay` | Delay | `CC.delayType` |
+| **8** | `reverb` | Reverb | `CC.reverbType` |
+| **9** | `cab` | Cabinet / IR | `CC.cabType` |
+| **10** | `sr` | Send / Return | `CC.srType` |
+
+---
+
+## BUG 2 — Catalog structure
+
+```131:216:mighty-tone/app/lib/core/models/effect.dart
+class StockEffect {
+  final int index;
+  final String name;
+
+  const StockEffect(this.index, this.name);
+}
+// ...
+const Map<EffectSlotType, List<StockEffect>> nuxEffectCatalog = {
+  EffectSlotType.comp: [ StockEffect(0,'Rose Comp'), StockEffect(1,'K Comp'), ... ],
+  EffectSlotType.nam:  [ StockEffect(0,'JZ120'), ..., StockEffect(16,'Brit 2000') ],
+  EffectSlotType.mod:  [ StockEffect(0,'Chorus'), ..., StockEffect(4,'Vibrato') ],
+  EffectSlotType.delay:[ StockEffect(0,'Digital Delay'), ..., StockEffect(3,'Mod Delay') ],
+  EffectSlotType.reverb:[ StockEffect(0,'Hall'), ..., StockEffect(6,'Cave') ],
+};
+```
+
+A minimal `const`-compatible `StockEffect` class — just `{int index, String name}`. The catalog is a top-level `const` map keyed by `EffectSlotType`.
+
+---
+
+## Files updated beyond `effect.dart`
+
+| File | Why |
+|---|---|
+| `boss_theme.dart` | Added `'wah'`, `'efx'`, `'sr'` entries to `blockColors` (chain_block_card and effect_editor look up colors via `slotType.name`). Legacy `'fxa'`/`'fxb'`/`'drive'` entries kept — `nam_capture_row.dart` uses `blockColors['drive']!` as a string literal with a null-assert. |
+| `chain.dart` | Updated one stale doc-comment that still referenced `fxa`/`fxb`/`drive`. Code was already correct (uses `EffectSlotType.canonicalOrder` by reference). |
+
+---
+
+## ⚠️ Concerns
+
+1. **Conflict with the bug report's node list.** The report listed gate=0, wah=1, AMP=node 4. `SPACE-PLATFORM-REFERENCE.md` explicitly resolves "node 4 = EQ" at **H** (highest) confidence, and `midi_protocol.dart`'s CC map has `wahType=0`, `ampType=3`, `eqType=4`. I followed the authoritative sources — your AMP catalog will correctly land on `EffectSlotType.nam` (index 3).
+
+2. **FX-A / FX-B (nodes 11–12 per CLAUDE.md).** Not included in the new 11-case enum since the CC map only covers 0–10 and the user asked for nodes 0–10 only. If needed, they can be appended as `fxa` / `fxb` at indices 11 and 12 later.
+
+3. **`chain.dart` serialisation is a separate blocker.** Its `toBytes()`/`fromBytes()` still use wrong byte offsets (125 bytes, master at 100, NAM marker at 33) — but those are independent of the enum fix and are already tracked as blockers in EXECUTION-PLAN.md.

@@ -1,0 +1,218 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: a71dceb7-312b-4ae4-b359-6f08a7bb20b6.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/a71dceb7-312b-4ae4-b359-6f08a7bb20b6.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 10, 2026, 4:05 PM (UTC+5:30)</timestamp>
+<user_query>
+Make a targeted update to CLAUDE.md at /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md.
+
+Read the file first, then make ONLY the following corrections. Do not rewrite sections that don't need changing.
+
+## Corrections to make
+
+### 1. Signal Chain Architecture section — replace the CPU constraint paragraph
+
+Replace any text that says '44.5% per slot' or 'max 2-3 active NAM slots' with the following accurate framing:
+
+```
+**CPU + RAM constraint (critical):**
+- Per-model CPU cost: ~30-40% of the Cortex-M7 interrupt budget (NOT 44.5% — the 44.5% figure measured the whole audio interrupt including driver overhead, not one model's marginal cost).
+- Proven ceiling: 1 active NAM block. 2 blocks (e.g. drive + amp) is borderline — needs hardware measurement on the Space.
+- RAM is the binding constraint, not CPU: each NAM instance needs 84,024 bytes of RAM. SPCNAM01 currently has ~780 bytes free. A second NAM instance requires a ~84KB RAM remap of the firmware layout.
+- Removing stock DSP frees **flash**, not CPU or RAM. Bypassed stock blocks already do not execute.
+- NAM cannot model delay, reverb, or LFO modulation (receptive field ~130ms). Those slots MUST use conventional DSP.
+- Practical V1 chain: 1–2 NAM slots (drive + amp are the best candidates). All other slots use the stock NUX DSP pipeline or are left empty.
+```
+
+### 2. Signal Chain Architecture section — correct the 'All slots = NAM capture' claim
+
+The previous phrasing said 'ALL slots use NAM captures from TONE3000'. This is wrong for V1. Replace with:
+
+```
+**Hybrid chain (V1 reality):**
+- NAM-capable slots: drive and/or amp. These load TONE3000 captures. Max 1–2 active NAM slots due to RAM/CPU constraints.
+- DSP slots: gate, comp, cab, eq (graphic EQ), mod, delay, reverb — these use the stock NUX DSP pipeline already in firmware. FX_A and FX_B are also DSP slots.
+- All 11 slots exist in the app model. NAM-capable slots show TONE3000 browse on tap. DSP slots show the stock effect picker.
+- Long-term goal (firmware V2+): expand NAM-capable slots as RAM layout is remapped and smaller custom model architectures are trained.
+```
+
+### 3. Add or update an EQ note
+
+Under the chain section or in a separate 'EQ' note:
+```
+**EQ slot (V1):** Graphic EQ only — 6 or 10 fixed-frequency bands, controlled via MIDI CC 31–42. This matches current SPCNAM01 firmware capability. A parametric EQ (per-band freq/gain/Q) requires firmware Change B (medium-hard, ~84KB BANKCODE space audit needed first) and is deferred to V2.
+- peq_model.dart exists in the codebase and is correct for the V2 parametric EQ.
+- For V1, build a GraphicEQ model/widget using vertical sliders per band (6 or 10 bands, fixed centres like 100Hz/200Hz/400Hz/800Hz/1.6kHz/3.2kHz for 6-band).
+```
+
+### 4. Add a 'What hardware measurement is needed' note at the bottom of the file
+
+```
+## Hardware Measurements Needed Before Firmware V2
+1. NAM kernel cycles alone: read cycle counter before/after A2Lite::process on the Space (not Plug Pro).
+2. Fixed interrupt overhead: measure whole interrupt with everything bypassed.
+3. Two-instance feasibility: run same model twice to measure stacking + cache effects.
+4. True deadline: raise load until timing-fault mute fires to find actual cycle ceiling.
+5. RAM audit: confirm free on-chip RAM after a proposed SPCNAM01 layout remap.
+```
+
+---
+
+Return: confirm the file was updated, line count before and after, and quote the first line of each changed section so I can verify accuracy.
+</user_query>
+
+[L2 ASSISTANT]
+Let me read the CLAUDE.md file first, then make the targeted updates.
+
+[L3 ASSISTANT]
+Good, I have the full file. Let me now make the four targeted replacements.
+
+Now I have the full file content. Let me count the lines and identify the sections I need to modify.
+
+The file has about 180 lines (the cursor rules section at the end is not part of the file itself).
+
+Let me identify the sections:
+
+1. **Signal Chain Architecture section — CPU constraint paragraph** (lines ~30-37):
+```
+### CPU constraint
+Each A2-Lite NAM model consumes **~44.5% Cortex-M7 CPU**. Max 2–3 simultaneously
+active NAM slots. The app must enforce a CPU budget:
+- Show a live CPU meter in the amp screen
+Now I'm listing the remaining checks for the CPU constraint: warn as usage nears the ~90% limit, and block any slot activation that would push past the budget.
+
+I'm noting the remaining points for the EQ section: the band count, per-band ranges, and that its state stays in the signal chain rather than in the slot.
+
+I'm restating the CPU constraint with corrected figures: about 30–40% per model rather than 44.5%, with one active block proven safe and two borderline. RAM looks like the real limit, so I'll need hardware measurements to confirm.
+
+Now I'm going through the CPU and RAM numbers: RAM is the binding limit rather than CPU, since each NAM instance needs about 84KB and only around 780 bytes are free. Removing the stock DSP frees flash, not CPU or RAM. NAM can't model delay, reverb, or LFO modulation, so those slots need conventional DSP, and the practical V1 chain is one or two NAM slots.
+
+I'm rewriting the hybrid-chain section: the stock DSP text in the next chunk finishes the signal-path description, so I'll describe the DSP effects that remain in the signal path.
+
+I'm checking the old EQ section and the hardware-measurement note against the revised CPU and RAM figures, so the stated limits stay consistent.
+
+I'm turning to the EQ slot for V1: a graphic EQ with 6 or 10 fixed bands controlled over MIDI CC 31–42, since that's what the current firmware supports. The parametric version waits for V2 because it needs a firmware change and a BANKCODE space audit first. The existing peq_model.dart stays for V2, and I'll build a vertical-slider graphic EQ widget for now.
+
+I'm going to replace the old "All-NAM signal path," CPU constraint, and EQ sections with the revised wording, then add a hardware measurements section at the end of the file.
+
+I'm going to swap out the old all-NAM signal path, CPU, and EQ sections for the revised wording, then append a hardware measurements section at the end. Next I'll check the EQ bullets: the 4-band figure and the 10-band pending variant, plus the per-band ranges.
+
+I'm counting the file's lines by section: the project, architecture, signal chain, NAM controls, protocol, directories, design rules, references, and the Flutter note. That puts it at roughly 182 lines, so I'll make the edits now.
+
+[L4 ASSISTANT]
+181 lines before. Now applying the four changes in sequence:
+
+**Change 1 — Replace "All-NAM signal path" section:**
+
+[L4 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: ### All-NAM signal path
+**ALL slots use NAM captures from TONE3000** — no stock NUX DSP effects anywhere
+in the signal path.
+NEW: ### Hybrid chain (V1 reality)
+**Hybrid chain (V1 reality):**
+- NAM-capable slots: drive and/or amp. These load TONE3000 captures. Max 1–2 active NAM slots due to RAM/CPU constraints.
+- DSP slots: gate, comp, cab, eq (graphic EQ), mod, delay, reverb — these use the stock NUX DSP pipeline already in firmware. FX_A and FX_B are also DSP slots.
+- All 11 slots exist in the app model. NAM-capable slots show TONE3000 browse on tap. DSP slots show the stock effect picker.
+- Long-term goal (firmware V2+): expand NAM-capable slots as RAM layout is remapped and smaller custom model architectures are trained.
+
+[L5 ASSISTANT]
+**Change 2 — Replace CPU constraint section:**
+
+[L5 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: ### CPU constraint
+Each A2-Lite NAM model consumes **~44.5% Cortex-M7 CPU**. Max 2–3 simultaneously
+active NAM slots. The app must enforce a CPU budget:
+- Show a live CPU meter in the amp screen
+- Warn when approaching ~90% limit
+- Block activating a slot that would exceed the budget
+NEW: ### CPU + RAM constraint (critical)
+**CPU + RAM constraint (critical):**
+- Per-model CPU cost: ~30-40% of the Cortex-M7 interrupt budget (NOT 44.5% — the 44.5% figure measured the whole audio interrupt including driver overhead, not one model's marginal cost).
+- Proven ceiling: 1 active NAM block. 2 blocks (e.g. drive + amp) is borderline — needs hardware measurement on the Space.
+- RAM is the binding constraint, not CPU: each NAM instance needs 84,024 bytes of RAM. SPCNAM01 currently has ~780 bytes free. A second NAM instance requires a ~84KB RAM remap of the firmware layout.
+- Removing stock DSP frees **flash**, not CPU or RAM. Bypassed stock blocks already do not execute.
+- NAM cannot model delay, reverb, or LFO modulation (receptive field ~130ms). Those slots MUST use conventional DSP.
+- Practical V1 chain: 1–2 NAM slots (drive + amp are the best candidates). All other slots use the stock NUX DSP pipeline or are left empty.
+
+[L6 ASSISTANT]
+**Change 3 — Replace Parametric EQ section with EQ V1 note:**
+
+[L6 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: ### Parametric EQ (special slot — not a NAM capture)
+The `eq` slot is **firmware-baked DSP**, not a NAM capture. It is always present
+regardless of which captures are loaded.
+- **Currently implemented**: 4-band (`ParametricEQ` in `lib/core/models/peq_model.dart`)
+- **Pending**: 10-band variant
+- Per band: `centerFreqHz` (20–20 000), `gainDb` (-18 to +18), `Q` (0.3–10.0), `enabled`
+- State lives in `SignalChain.peq`, **never** in `ChainSlot.loadedCapture`
+NEW: ### EQ slot (V1)
+**EQ slot (V1):** Graphic EQ only — 6 or 10 fixed-frequency bands, controlled via MIDI CC 31–42. This matches current SPCNAM01 firmware capability. A parametric EQ (per-band freq/gain/Q) requires firmware Change B (medium-hard, ~84KB BANKCODE space audit needed first) and is deferred to V2.
+- peq_model.dart exists in the codebase and is correct for the V2 parametric EQ.
+- For V1, build a GraphicEQ model/widget using vertical sliders per band (6 or 10 bands, fixed centres like 100Hz/200Hz/400Hz/800Hz/1.6kHz/3.2kHz for 6-band).
+
+[L7 ASSISTANT]
+**Change 4 — Append Hardware Measurements section at the bottom:**
+
+[L7 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: The following cursor rule files are relevant to the files you just read:
+NEW: ## Hardware Measurements Needed Before Firmware V2
+1. NAM kernel cycles alone: read cycle counter before/after A2Lite::process on the Space (not Plug Pro).
+2. Fixed interrupt overhead: measure whole interrupt with everything bypassed.
+3. Two-instance feasibility: run same model twice to measure stacking + cache effects.
+4. True deadline: raise load until timing-fault mute fires to find actual cycle ceiling.
+5. RAM audit: confirm free on-chip RAM after a proposed SPCNAM01 layout remap.
+
+---
+
+The following cursor rule files are relevant to the files you just read:
+
+[L8 ASSISTANT]
+That text was the tool's output annotation, not part of the file. Let me check the actual end of the file:
+
+The "The following cursor rule files are relevant to the files you just read:" text was part of the Read tool output formatting, not the actual file content. Let me check what's actually at the end of the file.
+
+[L9 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: ```bash
+which flutter && flutter --version
+```
+NEW: ```bash
+which flutter && flutter --version
+```
+
+---
+
+## Hardware Measurements Needed Before Firmware V2
+1. NAM kernel cycles alone: read cycle counter before/after A2Lite::process on the Space (not Plug Pro).
+2. Fixed interrupt overhead: measure whole interrupt with everything bypassed.
+3. Two-instance feasibility: run same model twice to measure stacking + cache effects.
+4. True deadline: raise load until timing-fault mute fires to find actual cycle ceiling.
+5. RAM audit: confirm free on-chip RAM after a proposed SPCNAM01 layout remap.
+
+[L10 ASSISTANT]
+Now let me verify all changes and get the final line count:
+
+[L13 ASSISTANT FINAL_SUMMARY]
+All four targeted corrections applied to `mighty-tone/app/CLAUDE.md`. Line count: **181 → 192** (+11 lines). First line of each changed section:
+
+- **Change 1 (hybrid chain):** `### Hybrid chain (V1 reality)` — line 26
+- **Change 2 (CPU+RAM):** `### CPU + RAM constraint (critical)` — line 33
+- **Change 3 (EQ V1):** `### EQ slot (V1)` — line 42
+- **Change 4 (hardware measurements):** `## Hardware Measurements Needed Before Firmware V2` — line 187
+
+No other sections were touched.
+
+[L14 ASSISTANT]
+Done. Here's the confirmation:
+
+**Line count:** 181 → 192 (+11 lines)
+
+**First line of each changed section:**
+
+| # | Section | First line | Line |
+|---|---------|-----------|------|
+| 1 | Hybrid chain | `### Hybrid chain (V1 reality)` | 26 |
+| 2 | CPU + RAM constraint | `### CPU + RAM constraint (critical)` | 33 |
+| 3 | EQ slot | `### EQ slot (V1)` | 42 |
+| 4 | Hardware measurements | `## Hardware Measurements Needed Before Firmware V2` | 187 |
+
+No other sections were modified. The old "All-NAM signal path", "CPU constraint" (44.5% / 2–3 slots), and "Parametric EQ (special slot)" headings are gone and replaced with the accurate V1 framing you specified.

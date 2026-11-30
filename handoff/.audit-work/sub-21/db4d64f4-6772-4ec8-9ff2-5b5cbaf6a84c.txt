@@ -1,0 +1,323 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: db4d64f4-6772-4ec8-9ff2-5b5cbaf6a84c.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/db4d64f4-6772-4ec8-9ff2-5b5cbaf6a84c.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Nov 28, 2026, 10:59 AM (UTC+5:30)</timestamp>
+<user_query>
+Update `mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` with a new session entry covering everything done in this session. Read the file first to understand its structure and append the new session at the top (after the header/status block).
+
+## What to document
+
+### r24 Firmware — Final state
+
+The r24 firmware went through several iterations this session:
+
+**Changes from r23 to r24:**
+1. **NAM controls linear remap** (`nam_controls.cpp`): Added `remap_eq(v)=v*24/100` and `clamp96(v)`. Widened `valid()` to accept 0–100 for all 6 controls. Updated `decode()` to remap bass/mid/treble and clamp gain/out. This makes all 6 amp block knobs (CCs 23–28) work over full 0–100 range from NUX stock app without silent reset. Bass/mid/treble stored as 50=flat (maps to internal 12). Gain/out stored as 0–96 unchanged.
+2. **NV write bug fix** (`nam_controls_runtime.cpp`): The NV write (recording path) was decoding stored 0–100 values back to 0–24 and re-writing them, causing irreversible drift. Fix: NV write now only updates p[0x7F] (record level) and marker bytes, leaving control bytes 27–32 untouched.
+3. **No-marker NV write gap fix** (`nam_controls_runtime.cpp`): When NV write fires on a preset with no existing marker, bytes 27–32 are now initialised to defaults (48,50,50,50,100,48) before stamping the marker.
+4. **Version identity hook removed** (`stock_chain_firmware.cpp`): The hook at 0x1502c that injected `SPCNAM01` into bytes [4..11] of the version response was removed. Root cause: NUX app parsed the version field as a date string, saw invalid `SPCNAM01`, and entered degraded mode — silencing acoustic guitar input and disabling drums/loop. Fix: removed the `for(unsigned i=0;i<8;++i)out[4+i]=mpp_probe_identity[i];` line and cleared bit 1 from `kFeatureBits` (0x7FF→0x7FD). NP page 0 → NLK1 V5 detection is **intact** — separate code path.
+5. **Preset re-seeding**: bass/mid/treble changed from r23 value 12 to 50 (same sonic position in new 0–100 scale). Per-slot gain/out preserved from r21 volume balancing work.
+
+**Final r24 binary:**
+- SHA-256: `0d01ec4cbd55831e85b589fd6cd8f6e92e9e15e23a2202057728cae5f3afdd69`
+- Size: 15,009,675 bytes
+- Path: `mighty-tone/firmware/NGA30W_SPCNAM01_v5_seeded_r24.bin`
+- Unit tests: 2/2 PASS
+- Build audits: PASS
+
+**Per-preset seeded values (r24 stored scale):**
+| Slot | Amp | Gain | B/M/T | Mix | Out |
+|------|-----|------|-------|-----|-----|
+| 0 | Fender Twin Reverb '73 | 30 | 50/50/50 | 100 | 48 |
+| 1 | Dumble Steel String Singer | 35 | 50/50/50 | 100 | 48 |
+| 2 | Dumble ODS #102 | 50 | 50/50/50 | 100 | 48 |
+| 3 | Marshall JTM 45 | 60 | 50/50/50 | 100 | 48 |
+| 4 | Mesa Boogie Mark IIC+ | 62 | 50/50/50 | 100 | 48 |
+| 5 | AER Compact XL | 35 | 50/50/50 | 100 | 90 |
+| 6 | Vox AC30 | 55 | 50/50/50 | 100 | 48 |
+
+**Lessons learned:**
+- Always test with NUX app CONNECTED before declaring a flash successful
+- Always test acoustic guitar AND electric AND drums/loop
+- Version identity string injection broke NUX app compatibility — deferred to V2 scope (after our app detects via NP 0 → NLK1 instead)
+
+### App Session 1 — Codec foundation
+
+Completed tasks:
+- **s1-ble-codec** (`lib/core/protocol/ble_midi_codec.dart`, 752 lines): TX BLE-MIDI packetization, RX SysEx reassembly, pack7/unpack7, 5×7 CRC encoding, N-family message builders (NP read, NS op1/op2, NG read/write, NF read), NR page reassembly (`NrReassembler`). Tests: 30+ cases in `test/protocol/ble_midi_codec_test.dart`.
+- **s1-golden-tests** (`lib/core/models/preset_bytes.dart`, 248 lines + `lib/core/models/preset_validator.dart`, 201 lines): Raw 128-byte preset model with typed getters/setters, range validation, preserve-bytes rule. `isValidPreset()` and `isValidPresetR24()` ported from `seed_v5_bank_r21.py`. 7 binary fixtures extracted from r22 seeded binary at `test/fixtures/r22_slot{0..6}.bin`. 77 test cases in `test/models/preset_bytes_test.dart`.
+- **s1-transport** (in progress): `ble_midi_service.dart` rewrite — write queue, 10ms gap, CC coalescing, MTU 247 request, request/reply correlator (1s timeout), remote-disconnect handling.
+
+Flutter SDK installed on the machine (`brew install --cask flutter`). CocoaPods installation in progress. App has never compiled on a real device yet — that is the next milestone.
+
+**Still pending (Session 2+):**
+- s2-device-session: BLE handshake, SPCNAM01 detection via NP 0 → NLK1, slot name loading
+- s2-amp-notifier: AmpNotifier on PresetBytes, CC/NG/NF sends
+- s3-amp-ui, s3-patches-ui, s3-settings-shell
+
+### iPhone passthrough idea (North Star V3 candidate)
+
+Idea: use the Mighty Space purely as a power amp + speaker, with all DSP processing running on iPhone. User already owns an iRig 2 (1/4" guitar input → Lightning). iPhone runs NAM + full effects chain (access to full TONE3000 100K+ library). Mighty Space set to a "flat bypass" preset (all nodes bypassed in firmware) passes signal cleanly to speakers.
+
+Advantages: unlimited iPhone CPU (10+ NAM models), full library access, no firmware risk, faster development.
+Disadvantages: requires phone on stage, no standalone play without phone, double-processing problem (mitigated by bypass preset).
+
+This does NOT replace the firmware approach — it complements it as a V3 feature: a dedicated bypass preset that makes the amp behave like a power amp + speaker when the app is in "iPhone processing mode".
+
+## Format requirements
+- Follow the existing session section format in FIRMWARE-HANDOFF-V3.md
+- Add as a new session entry (Session 10 or whatever the next number is — check the file)
+- Update the header status block: current firmware = r24, SHA = `0d01ec4cbd55831e85b589fd6cd8f6e92e9e15e23a2202057728cae5f3afdd69`
+- Keep concise — don’t pad. This is a reference document for future agents.
+
+## Return
+1. Confirmation of what was added
+2. The session number used
+</user_query>
+
+[L2 ASSISTANT]
+Let me read the FIRMWARE-HANDOFF-V3.md file first to understand its structure and determine the next session number.
+
+[L3 ASSISTANT]
+Now I have a good understanding of the file's structure. Let me analyze what I see:
+
+1. The file starts with a header/status block that shows the current state (Session 10, r24)
+2. The file already has a Session 10 entry at the top covering r24 firmware changes
+3. The sections go in reverse chronological order (newest first after the header)
+4. Sessions documented: 10 (r24 NV write fix etc.), 8, 4, 3, 1-2, 5 (two entries), 6, 7, 9
+
+Wait, looking more carefully at the structure:
+The header says Session 10 covering r24, but the user wants a new entry covering everything from this session: the r24 firmware changes (NAM remap, NV write fixes, version hook removal, preset re-seeding), App Session 1 codec foundation work, and the iPhone passthrough idea. I need to look closer at how the existing Session 10 entry is organized before deciding how to slot this in.
+
+Going through the rest of the existing sessions, I confirm 9, 8, 7, 6, 5 (two entries), 4, and a Session 3 (2026-11-07) I'd initially missed, plus sessions 1-2. So the full documented history runs from 1-2 through 10, meaning my new entry needs to be Session 11.
+
+Checking the dates though — today is Nov 28, 2026, but the existing Session 10 entry is dated Nov 27 and already covers some of the r24 work, so I need to figure out whether this session's work is a continuation of that or genuinely new.
+
+Comparing the two lists, I see overlap: NV write gap fix and version hook removal already appear in the existing Session 10, but the linear remap work, app codec foundation, and iPhone passthrough idea aren't covered yet, so I need to decide how to merge or append these without duplicating what's already documented.
+
+Since today is Nov 28 and the file's last entry is dated Nov 27 as Session 10, this new work should become Session 11, so I'll check the file to confirm the numbering before writing the entry.
+
+Good, the SHA already matches, so I just need to update the date and session number rather than touch that line. This new entry would be Session 11 (Nov 28), covering the r24 final state with the NAM controls linear remap story, the App Session 1 codec work, and the iPhone passthrough idea — though I notice Session 10 may already cover some of this.
+
+Checking the file again, Session 10 is dated 2026-11-27 and only partially documents the r24 changes — it's missing the NAM controls remap, which was actually the bigger piece. It seems like that entry got written mid-session, so what's needed now is a proper wrap-up session that captures the full r24 scope plus the new app work and iPhone passthrough idea, dated Nov 28.
+
+This should be Session 11, covering three things: the complete final state of r24 firmware (including the remap and other fixes), the App Session 1 codec foundation, and the iPhone passthrough concept. I'll need to update the header's date, session number, and phase description, then draft the actual content for each section.
+
+Drafting section headers for the Session 11 entry...
+
+` to handle clamping, widening `valid()` to accept 0–100 across all six controls, and updating `decode()` so bass/mid/treble remap correctly while gain/out clamp. This gets all six amp-block knobs (CCs 23–28) working over the full 0–100 range from the stock NUX app without silent resets — bass/mid/treble store 50=flat mapping to internal 12, gain/out store 0–96 unchanged.
+
+I also caught and fixed an NV write bug: the recording path was decoding stored values back down and re-writing them, causing irreversible drift over time. The fix restricts NV writes to only the record level byte and marker bytes, leaving the control bytes untouched.
+
+**3.** For presets with no existing marker, I'm now initializing bytes 27–32 to sane defaults before stamping the marker, closing a gap where NV write could leave them uninitialized.
+
+**4.** I found a version identity hook that was injecting an identifying string into the version response bytes, which the NUX app misread as a date and used to trigger degraded mode — silencing guitar and disabling drums/loop. I removed that injection and cleared the corresponding feature bit, while leaving the separate NLK1 V5 detection path intact.
+
+**5.** For preset re-seeding, I'm mapping old bass/mid/treble values onto the new 0–100 scale at the same sonic position, while preserving gain/out values from earlier volume balancing. I'm listing the seeded values per preset slot and recording the build artifact path and checksum for this new firmware version.
+
+The build passed all unit tests and audits, and I'm noting lessons learned—particularly that app connectivity and multi-instrument testing are essential before declaring success, and that version identity injection broke compatibility so it's deferred to a later scope. Now I'm starting to outline the first app session, focusing on codec foundation work.
+
+The BLE-MIDI codec implementation handles TX packetization, RX SysEx reassembly, 7-bit packing, CRC encoding, and various message builders, backed by 30+ test cases. I'm now moving on to the golden tests task, which validates raw preset byte structures.
+
+For s1-golden-tests, I ported validation logic from the Python seed script, extracted binary fixtures from a seeded bank, and wrote 77 test cases covering typed getters/setters and range checks. For the in-progress s1-transport work, I'm rewriting the BLE MIDI service to add a write queue with timing gaps, CC coalescing, MTU negotiation, request/reply correlation with timeouts, and disconnect handling.
+
+Flutter and CocoaPods are now installed, though the app hasn't yet compiled on a real device — that's the next milestone. I'm also considering an iPhone passthrough concept as a candidate north star: using the Mighty Space purely as an amp/speaker while running all DSP (NAM models, full effects, TONE3000 library access) on the phone via an iRig interface, with a firmware bypass preset to pass signal through cleanly. This trades stage dependency on the phone and double-processing concerns for essentially unlimited CPU and library access, and development speed — complementing rather than replacing the firmware approach.
+
+Now I'm reviewing the session end status: r24 firmware is built and verified, the BLE codec and golden tests modules are complete, transport is in progress, Flutter/CocoaPods setup is nearly done, and several downstream pieces (device session, amp notifier, UI shells) remain blocked pending device verification. I also need to update the handoff doc header to reflect Session 11 and the new date, along with the current phase description.
+
+The SHA is already correct, so I just need to update the firmware description and current phase. I'll write the title as "Firmware Mod Handoff V3 — Updated 2026-11-28 (Session 11)" and update the status heading accordingly.
+
+Now I'm drafting the full header block, including the current state line reflecting the NAM controls remap and version hook removal, the firmware line noting the linear remap fix and NV write bug fix, the SHA hashes for r24 and its ELF, the r21 revert reference, the app status line showing codec and golden-tests complete with transport in progress, and the current phase listing flash, verification, and transport completion steps.
+
+I need to carefully figure out where the current phase should land — flashing r24 to hardware while finishing the app's s1-transport sprint — then plan the actual edit calls: updating the title and status block header, and inserting a new Session 11 entry between the closing divider and the existing Session 10 entry describing the NV write fix and version hook removal.
+
+Writing out the rest of the firmware/app status update and the app progress line, then I need to insert the new Session 11 entry right after the status block's closing separator, before the Session 10 accomplishments section begins.
+
+I'll combine the title and status block updates into one replacement, then handle the Session 11 insertion separately. Let me work out the exact old and new header text, updating the date, version hash, and firmware/app status fields to reflect the latest session.
+
+Now I'm documenting Session 11's changes: the NAM controls remap widens valid ranges to 0–100 and remaps bass/mid/treble/gain/out properly, plus I fixed an NV write bug where recorded values were being incorrectly re-decoded and rewritten, causing drift over time.
+
+I also patched a no-marker NV write case to initialize control bytes to sane defaults, and removed a version identity hook that was injecting a string the NUX app misread as a date, triggering a degraded mode that silenced acoustic guitar and disabled drums/loop. Finally I'm re-seeding bass/mid/treble values to match the new 0–100 scale and recording the per-preset seeded values in a table for reference.
+
+Now I'm checking the build artifacts for this release — hash, size, test results — and noting the key lesson that flashes must be verified with the NUX app connected across acoustic, electric, and drum/loop paths before declaring success. I'm also starting to track the next app session's codec foundation work.
+
+The golden tests and transport rewrite for BLE MIDI are complete or in progress, with the Flutter SDK now installed and the app approaching its first real-device compile, while future sessions still need device pairing, amp notification, and UI work. I'm also noting an idea to use Mighty Space as a power amp and speaker for iPhone passthrough as a possible V3 direction.
+
+Session 10 wraps up with r24 firmware built and verified, the BLE codec and golden tests fully passing, transport work still underway, and the app still blocked from running on a device pending CocoaPods.
+
+[L4 ASSISTANT]
+Good. The file already has Session 10 (dated 2026-11-27). Today is Nov 28 — this is **Session 11**. I'll make two targeted edits: (1) update the header block, (2) insert the Session 11 entry before Session 10.
+
+Now let me make the edits. I'll do two StrReplace calls:
+1. Update the header block (title + status heading + firmware description + app/phase lines)
+2. Insert the new Session 11 entry after the `---` separator and before Session 10
+
+Let me also double check the separator area - reading the file again at that exact boundary:
+
+Lines 10-14 show:
+```
+    **Current phase:** Flash r24 to amp + install Space Tones app on phone
+
+---
+
+## What Was Accomplished — Session 10 (2026-11-27) — r24 NV Write Fix + Per-Preset Seeded Values + Version Hook Removal
+```
+
+So my plan is correct. I also want to check the header above this - the title, current state heading, firmware line and its SHA hash need updating too.
+
+```
+
+[L4 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md]
+OLD: # Firmware Mod Handoff V3 — Updated 2026-11-27 (Session 10)
+
+## CURRENT STATE: R24 REBUILT — VERSION HOOK REMOVED — READY TO FLASH
+
+**Firmware:** SPCNAM01 V5 r24 — NV write gap fix, per-preset seeded values, version hook removed (NUX app compatibility)
+**r24 SHA-256:** `0d01ec4cbd55831e85b589fd6cd8f6e92e9e15e23a2202057728cae5f3afdd69`
+**r24 ELF SHA-256:** `08690ad16fea3049c4476f6fdb5d125542240d625ab9f60a318cd8a4e9402311`
+**r21 revert:** `mighty-tone/firmware/NGA30W_SPCNAM01_v5.bin` (SHA `0b983f09…`)
+**App:** Code-complete Sprint 2 + DSP Library feature, never installed on a real device
+    **Current phase:** Flash r24 to amp + install Space Tones app on phone
+NEW: # Firmware Mod Handoff V3 — Updated 2026-11-28 (Session 11)
+
+## CURRENT STATE: R24 — NAM CONTROLS REMAP + VERSION HOOK REMOVED — READY TO FLASH
+
+**Firmware:** SPCNAM01 V5 r24 — NAM controls linear remap (0–100), NV write fixes, version hook removed
+**r24 SHA-256:** `0d01ec4cbd55831e85b589fd6cd8f6e92e9e15e23a2202057728cae5f3afdd69`
+**r24 ELF SHA-256:** `08690ad16fea3049c4476f6fdb5d125542240d625ab9f60a318cd8a4e9402311`
+**r21 revert:** `mighty-tone/firmware/NGA30W_SPCNAM01_v5.bin` (SHA `0b983f09…`)
+**App:** s1-ble-codec + s1-golden-tests complete (30+ / 77 tests); s1-transport in progress; never compiled on device
+    **Current phase:** Flash r24 to hardware + verify with NUX app; complete s1-transport → s2-device-session
+
+[L5 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md]
+OLD: ---
+
+## What Was Accomplished — Session 10 (2026-11-27) — r24 NV Write Fix + Per-Preset Seeded Values + Version Hook Removal
+NEW: ---
+
+## What Was Accomplished — Session 11 (2026-11-28) — r24 NAM Controls Remap + App Codec Foundation
+
+### r24 Firmware — Full Change Set (r23 → r24)
+
+**1. NAM controls linear remap (`nam_controls.cpp`):** Added `remap_eq(v)=v*24/100` and `clamp96(v)`. Widened `valid()` to accept 0–100 for all 6 controls. Updated `decode()` to remap bass/mid/treble and clamp gain/out. All 6 amp-block knobs (CCs 23–28) work over full 0–100 range from NUX stock app without silent reset. Bass/mid/treble stored 50=flat (maps to internal 12). Gain/out stored 0–96 unchanged.
+
+**2. NV write bug fix (`nam_controls_runtime.cpp`):** NV write (recording path) was decoding stored 0–100 values back to 0–24 and re-writing them, causing irreversible drift. Fix: NV write now only updates `p[0x7F]` (record level) and marker bytes, leaving control bytes 27–32 untouched.
+
+**3. No-marker NV write gap fix (`nam_controls_runtime.cpp`):** When NV write fires on a preset with no existing marker, bytes 27–32 are now initialised to defaults (48,50,50,50,100,48) before stamping the marker.
+
+**4. Version identity hook removed (`stock_chain_firmware.cpp`):** Hook at `0x1502c` injected `SPCNAM01` into bytes [4..11] of the version response. NUX app parses this field as a date string; seeing `SPCNAM01` entered degraded mode — silencing acoustic guitar and disabling drums/loop. Fix: removed the injection loop (`for(unsigned i=0;i<8;++i)out[4+i]=mpp_probe_identity[i];`); cleared bit 1 from `kFeatureBits` (0x7FF→0x7FD). NP page 0 → NLK1 V5 detection intact (separate code path).
+
+**5. Preset re-seeding:** Bass/mid/treble changed from r23 value 12 to 50 (same sonic position in new 0–100 scale). Per-slot gain/out preserved from r21 volume balancing work.
+
+### Per-Preset Seeded Values (r24 stored scale)
+
+| Slot | Amp | Gain | B/M/T | Mix | Out |
+|------|-----|------|-------|-----|-----|
+| 0 | Fender Twin Reverb '73 | 30 | 50/50/50 | 100 | 48 |
+| 1 | Dumble Steel String Singer | 35 | 50/50/50 | 100 | 48 |
+| 2 | Dumble ODS #102 | 50 | 50/50/50 | 100 | 48 |
+| 3 | Marshall JTM 45 | 60 | 50/50/50 | 100 | 48 |
+| 4 | Mesa Boogie Mark IIC+ | 62 | 50/50/50 | 100 | 48 |
+| 5 | AER Compact XL | 35 | 50/50/50 | 100 | 90 |
+| 6 | Vox AC30 | 55 | 50/50/50 | 100 | 48 |
+
+### r24 Build Artifacts
+
+| Artifact | Value |
+|----------|-------|
+| Path | `firmware/NGA30W_SPCNAM01_v5_seeded_r24.bin` |
+| SHA-256 | `0d01ec4cbd55831e85b589fd6cd8f6e92e9e15e23a2202057728cae5f3afdd69` |
+| Size | 15,009,675 bytes |
+| Unit tests | 2/2 PASS |
+| Build audits | PASS |
+
+### Lessons Learned (r24)
+
+- Always test with NUX app CONNECTED before declaring a flash successful.
+- Always test acoustic guitar AND electric AND drums/loop.
+- Version identity string injection broke NUX app compatibility — deferred to V2 scope (app detects via NP 0 → NLK1 instead).
+
+### App Session 1 — Codec Foundation
+
+| Task | Files | Status |
+|------|-------|--------|
+| s1-ble-codec | `lib/core/protocol/ble_midi_codec.dart` (752 lines), `test/protocol/ble_midi_codec_test.dart` (30+ cases) | ✅ Complete |
+| s1-golden-tests | `lib/core/models/preset_bytes.dart` (248 lines), `lib/core/models/preset_validator.dart` (201 lines), `test/fixtures/r22_slot{0..6}.bin`, `test/models/preset_bytes_test.dart` (77 cases) | ✅ Complete |
+| s1-transport | `lib/core/protocol/ble_midi_service.dart` rewrite — write queue, 10 ms gap, CC coalescing, MTU 247 request, request/reply correlator (1 s timeout), remote-disconnect handling | 🚧 In progress |
+
+**s1-ble-codec covers:** TX BLE-MIDI packetization, RX SysEx reassembly, pack7/unpack7, 5×7 CRC encoding, N-family message builders (NP read, NS op1/op2, NG read/write, NF read), NR page reassembly (`NrReassembler`).
+
+**s1-golden-tests covers:** Raw 128-byte preset model with typed getters/setters, range validation, preserve-bytes rule. `isValidPreset()` and `isValidPresetR24()` ported from `seed_v5_bank_r21.py`. 7 binary fixtures extracted from r22 seeded binary at `test/fixtures/r22_slot{0..6}.bin`.
+
+**Flutter SDK:** Installed (`brew install --cask flutter`). CocoaPods installation in progress. App has never compiled on a real device — that is the next milestone.
+
+**Still pending (Session 2+):** s2-device-session (BLE handshake, SPCNAM01 detection via NP 0 → NLK1, slot name loading), s2-amp-notifier (AmpNotifier on PresetBytes, CC/NG/NF sends), s3-amp-ui, s3-patches-ui, s3-settings-shell.
+
+### iPhone Passthrough (North Star V3 Candidate)
+
+Use Mighty Space purely as a power amp + speaker, with all DSP running on iPhone. User owns iRig 2 (1/4" guitar → Lightning). iPhone runs NAM + full effects chain (access to full TONE3000 100K+ library). A dedicated bypass preset (all nodes bypassed) passes signal cleanly to speakers.
+
+**Advantages:** unlimited iPhone CPU (10+ NAM models), full library access, no firmware risk, faster iteration.
+**Disadvantages:** requires phone on stage, no standalone play without phone, double-processing risk (mitigated by bypass preset).
+
+This complements the firmware approach as a V3 feature — not a replacement. Dedicated bypass preset makes the amp behave as a power amp + speaker when the app is in "iPhone processing mode".
+
+### Session End Status
+
+| Item | State |
+|------|-------|
+| r24 firmware | ✅ Built + verified — ready to flash |
+| App s1-ble-codec | ✅ Complete (30+ tests) |
+| App s1-golden-tests | ✅ Complete (77 tests, 7 fixtures) |
+| App s1-transport | 🚧 In progress |
+| Flutter SDK | ✅ Installed |
+| CocoaPods | 🚧 Installing |
+| App on device | ⛔ Blocked (CocoaPods + compile verification) |
+
+---
+
+## What Was Accomplished — Session 10 (2026-11-27) — r24 NV Write Fix + Per-Preset Seeded Values + Version Hook Removal
+
+[L6 ASSISTANT]
+Let me verify the result looks correct:
+
+Let me verify the edits were applied correctly by reading the first part of the file.
+
+[L7 ASSISTANT]
+The file looks exactly right. Let me finalize.
+
+The file looks correct. The header has been updated to Session 11 (2026-11-28), and the new Session 11 entry has been inserted before Session 10. Let me update the final step and provide a summary to the user.
+
+[L7 ASSISTANT FINAL_SUMMARY]
+Added **Session 11 (2026-11-28)** to `FIRMWARE-HANDOFF-V3.md` as the new top-most session entry. Updated the header to reflect Session 11 and the new current phase.
+
+The new entry covers:
+- **r24 firmware full change set** — 5 changes: NAM controls linear remap (remap_eq/clamp96, 0–100 range), NV write bug fix (no more drift on 0–100 → 0–24 re-decode), no-marker NV write gap fix (defaults 48/50/50/50/100/48), version identity hook removal (0x7FF→0x7FD, NUX app compatibility restored), and preset re-seeding (B/M/T 12→50)
+- **Per-preset seeded values table** (r24 stored scale, all 7 slots)
+- **r24 build artifacts** (SHA `0d01ec4c…`, 15,009,675 bytes, 2/2 tests PASS)
+- **App Session 1 codec foundation** — s1-ble-codec ✅, s1-golden-tests ✅, s1-transport 🚧
+- **iPhone passthrough V3 candidate** (iRig 2 + bypass preset concept)
+
+**Session number used: 11.**
+
+[L8 ASSISTANT]
+Done. Here's what was added:
+
+**Session number used: 11** (Session 10 was already dated 2026-11-27; today is 2026-11-28).
+
+**Header updates:**
+- Title: `Updated 2026-11-28 (Session 11)`
+- Status heading: `R24 — NAM CONTROLS REMAP + VERSION HOOK REMOVED — READY TO FLASH`
+- Firmware line: updated to describe NAM controls remap + NV write fixes
+- App line: `s1-ble-codec + s1-golden-tests complete (30+ / 77 tests); s1-transport in progress`
+- Current phase: `Flash r24 to hardware + verify with NUX app; complete s1-transport → s2-device-session`
+
+**Session 11 entry contains:**
+1. **r24 full change set** — all 5 changes with the exact function names, root causes, and fixes for each
+2. **Per-preset seeded values table** — all 7 slots in r24 stored scale
+3. **r24 build artifacts** — SHA, size, test results
+4. **Lessons learned** — NUX app connection required; version identity hook deferred to V2
+5. **App Session 1 codec foundation** — task table (s1-ble-codec ✅, s1-golden-tests ✅, s1-transport 🚧) with brief coverage description for each
+6. **iPhone passthrough V3 candidate** — advantages/disadvantages + scope (complement to firmware, not replacement)
+7. **Session end status table** — full current state at a glance

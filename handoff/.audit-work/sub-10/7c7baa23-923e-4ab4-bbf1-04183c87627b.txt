@@ -1,0 +1,727 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: 7c7baa23-923e-4ab4-bbf1-04183c87627b.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/7c7baa23-923e-4ab4-bbf1-04183c87627b.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 10, 2026, 3:46 PM (UTC+5:30)</timestamp>
+<user_query>
+You are implementing the data model update + Amp screen wiring for the Space Tones Flutter app.
+
+Project root: /Users/saket.gaikwad/Guitar/mighty-tone/app/
+Always read CLAUDE.md first: /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md
+
+FLUTTER SDK NOTE: Flutter is NOT installed. Do NOT run flutter/dart commands. Write correct Dart code by static analysis of existing code and reference files.
+
+---
+
+## ARCHITECTURAL TRUTH (overrides anything in CLAUDE.md)
+
+1. **Every chain slot = NAM capture from TONE3000** — including gate, compressor, drive, amp, cab, modulation, delay, reverb. No stock NUX DSP effects at all.
+2. **One exception: Parametric EQ** — baked into firmware DSP, NOT a NAM capture. Has its own model with bands: each band = {centerFreq_hz (20–20000), gainDb (-18 to +18), q (0.3–10.0), enabled (bool)}. Default 4 bands. This is always available as a slot in the chain regardless of what captures are loaded.
+3. **7 firmware captures** — default captures baked in, but user can swap any slot with any TONE3000 capture.
+4. **TONE3000 covers all categories**: amp, cab, drive/OD, compressor, gate, modulation, delay, reverb — captured as NAM models.
+5. **Optimize chain**: app reorders blocks in canonical signal engineering order: gate → comp → drive → amp → cab → eq → mod → delay → reverb.
+
+---
+
+## TASK 1: Update Data Models
+
+### File: lib/core/models/nam_capture.dart
+Extend `NamGearType` enum to cover all effect categories:
+```dart
+enum NamGearType {
+  amp,
+  ampCab,     // amp + cab in one capture
+  cab,
+  drive,      // overdrive, distortion, fuzz
+  comp,       // compressor
+  gate,       // noise gate
+  mod,        // modulation (chorus, flanger, phaser, tremolo)
+  delay,
+  reverb,
+  eq,         // graphic/parametric EQ capture
+  multi,      // multi-effect capture
+  pedal,      // generic pedal/other
+}
+```
+Keep existing fields. Add `effectParams` field: `List<EffectParameter> effectParams` (from `effect.dart`). This is the list of knobs/faders the capture exposes — populated from TONE3000 metadata when available, defaults to a generic Level fader otherwise.
+
+### File: lib/core/models/peq_model.dart  (NEW FILE)
+Create a model for the firmware-baked parametric EQ:
+```dart
+class PeqBand {
+  final double centerFreqHz; // 20–20000
+  final double gainDb;       // -18 to +18
+  final double q;            // 0.3–10.0
+  final bool enabled;
+  // copyWith, props...
+}
+
+class ParametricEQ {
+  final List<PeqBand> bands; // 4 bands
+  final bool enabled;        // whole EQ on/off
+  // factory ParametricEQ.defaults() — 4 bands at 100Hz, 500Hz, 2kHz, 8kHz, 0dB, q=1.0
+  // toBytes() / fromBytes() stubs for protocol encoding
+  // copyWith...
+}
+```
+
+### File: lib/core/models/chain.dart
+Update `ChainSlot` to use `NamCapture` instead of `EffectDefinition`:
+- Change `final EffectDefinition? loadedEffect` → `final NamCapture? loadedCapture`
+- Change `ChainSlot.withEffect(...)` → `ChainSlot.withCapture(EffectSlotType, NamCapture)`
+- Update `parameters` to be populated from `loadedCapture.effectParams` defaults
+- Update all methods (copyWith, withCapture, isEmpty, etc.)
+- Add a `peqSlot` property to `SignalChain` for the firmware EQ: `final ParametricEQ peq`
+- Update `SignalChain.empty()` to include `peq: ParametricEQ.defaults()`
+- Update `SignalChain` mutations to work with `NamCapture` in slots
+- Update serialization stubs (toBytes/fromBytes) — for NAM slots, use slot_index + sha256Hash[0..7] as identifier placeholder (actual protocol TBD)
+- Add `SignalChain.optimized()` factory that reorders slots into canonical order: gate, comp, drive, amp, cab, eq, mod, delay, reverb (then fxa, fxb last)
+
+### File: lib/core/models/effect.dart
+- KEEP `EffectParameter`, `ParamType`, `EffectSlotType` (these are still needed for slot types and param definitions)
+- REMOVE the entire stock NUX effect catalog (all those const lists: gateEffects, compEffects, driveEffects, etc. and the effectsForSlot() function) — replace with a comment: `// NAM captures replace stock effects — see NamCapture.effectParams`
+- Keep `namToneParameters` list if it exists
+- Update `EffectSlotType.displayName` to not say "stock NUX" style names — just keep 'Gate', 'Compressor', 'Drive', etc.
+
+### File: lib/core/state/amp_state.dart
+Update to work with the new chain model:
+- `loadCapture(int slotIndex, NamCapture capture)` — loads a NAM capture into a slot
+- `removeCapture(int slotIndex)` — empties a slot
+- `optimizeChain()` — calls `SignalChain.optimized()` and sends protocol update
+- `updatePeqBand(int bandIndex, PeqBand band)` — updates a PEQ band
+- Make sure all state mutations emit through Riverpod properly
+- Wire to `BleMidiService` and `MidiProtocol` providers from `lib/core/protocol/`
+
+---
+
+## TASK 2: Upgrade chain_block_card.dart
+
+File: lib/widgets/chain_block_card.dart
+
+The current card is a simple labeled square. Upgrade it to:
+- **Thumbnail area** (40×36px dark panel): If `capture.metadata.imageUrl != null`, show `Image.network(url)` with error fallback to a gear-type icon. If null, show a themed SVG icon based on `gearType`.
+- **Gear type badge** (bottom-left, tiny): colored pill showing gear type display name (e.g. 'AMP', 'DRIVE', 'COMP'). Color per gear type:
+  - amp: BossColors.bankOrange
+  - cab: BossColors.bankYellow  
+  - drive: BossColors.bankRed
+  - comp: BossColors.bankBlue
+  - gate: BossColors.bankGreen
+  - mod/delay/reverb: BossColors.bankPurple
+  - eq: BossColors.bankTeal (or similar)
+- **Capture name** (bottom, truncated): the capture name, tiny white text
+- **Creator** (subtitle, 8px, dim): `capture.metadata.creatorName ?? ''`
+- **LED indicator** (top-right): existing LED, glows when slot is active/enabled
+- **Bypass visual**: when disabled, entire card desaturated/dimmed
+- **PEQ slot variant**: if the slot is the special EQ slot (EffectSlotType.eq and it has no NamCapture), render a different card: label 'PARAM EQ', show a mini 4-band curve preview using CustomPaint, colored in BossColors.ledTeal
+- Keep the existing tap callback
+
+---
+
+## TASK 3: Wire amp_screen.dart to real AmpState
+
+File: lib/features/amp/amp_screen.dart
+
+Read the current file first. It has mock data. Replace mock data with real Riverpod state:
+- Use `ref.watch(ampStateProvider)` to get the current `AmpState`
+- Signal chain: render from `state.chain.slots` — each `ChainSlot` → `ChainBlockCard`
+- PEQ slot: render from `state.chain.peq` using the PEQ card variant  
+- NAM tone faders: wire to `ref.read(ampStateProvider.notifier).setNamTone(index, value)`
+- Bypass toggles: wire to `toggleSlotBypass(index)`
+- Chain block tap: open a bottom sheet showing `EffectEditorSheet` (or inline panel) for the selected slot's `NamCapture.effectParams`
+- Optimize button: call `optimizeChain()`
+- Connection status: read from `conn_state.connectionProvider` (aliased import as `conn_state`)
+- Patch name/number: from `state.currentPreset`
+
+## TASK 4: Wire effect_editor.dart
+
+File: lib/features/amp/effect_editor.dart
+
+Update to show dynamic params from a `NamCapture`:
+- Takes a `NamCapture capture` and `ChainSlot slot` as parameters
+- Renders faders for each param in `capture.effectParams`
+- For the PEQ case: render 4 bands, each band with 3 faders (Freq, Gain dB, Q) + an enable toggle
+- Wire fader changes to `ref.read(ampStateProvider.notifier).setParameter(slotIndex, paramName, value)`
+
+---
+
+## IMPORTANT RULES
+- No hardcoded colors — use BossColors tokens from boss_theme.dart
+- No stock NUX effect names anywhere
+- Keep files under 400 lines where possible (split if needed)
+- Add import for `peq_model.dart` wherever needed
+- Update CLAUDE.md signal chain section to reflect the all-NAM architecture + PEQ exception
+
+Return: list of files created/modified with line counts, any type errors you caught, and what still needs device testing.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the CLAUDE.md file and all the relevant existing files to understand the current state of the codebase before making changes.
+
+[L5 ASSISTANT]
+Let me read the remaining files:
+
+[L6 ASSISTANT]
+Now let me read a few more files for context:
+
+Now let me read the boss_theme.dart to understand BossColors:
+
+[L7 ASSISTANT]
+Now let me read the connection_state.dart and the chain_strip.dart file:
+
+[L8 ASSISTANT]
+Now I have a comprehensive understanding of the existing codebase. Let me plan all the changes needed:
+
+1. **`effect.dart`** - Remove stock NUX catalog, keep `EffectParameter`, `ParamType`, `EffectSlotType`, `EffectDefinition`, `namToneParameters`. Update `EffectSlotType` to include new slots.
+
+2. **`nam_capture.dart`** - Extend `NamGearType` enum, add `effectParams` field.
+
+3. **`peq_model.dart`** - NEW FILE: `PeqBand`, `ParametricEQ`.
+4. **`chain.dart`** - updating `ChainSlot` to use `NamCapture`, adding a `peqSlot`, and updating `SignalChain` overall.
+5. **`amp_state.dart`** - adding `loadCapture`, `removeCapture`, `optimizeChain`, and `updatePeqBand` methods.
+6. **`chain_block_card.dart`** - upgrading it with a thumbnail, gear type badge, creator info, and a PEQ variant.
+7. **`amp_screen.dart`** - wiring it to real state, since chain rendering is mostly already in place.
+8. I'm moving on to updating the effect editor next.
+
+Thinking about the wider plan now: `effect_editor.dart` needs dynamic params pulled from `NamCapture`, `boss_theme.dart` needs missing color tokens like bankOrange and bankYellow, and CLAUDE.md's signal chain section needs updating. Before diving in, I want to nail down the architecture -- particularly whether `EffectSlotType` should stay as-is for slot structure while keeping the `fxa`/`fxb` slots, and what the canonical signal order should be given that NAM captures replace the traditional amp slot (likely gate, comp, drive, nam, cab, eq, mod, delay, reverb, then fxa/fxb at the end).
+
+I'm re-reading the task spec more carefully: it calls for removing the entire stock NUX effect catalog and replacing each chain slot with a NAM capture from TONE3000, covering gate, comp, drive, amp, cab, modulation, delay, and reverb, with PEQ as the one exception since it's baked into firmware. CLAUDE.md specifies 11 slot positions in order, and since there's no literal "amp" type in the existing `EffectSlotType` enum, I need to map that conceptual amp slot onto the existing "nam" type.
+
+Working out the canonical optimized order: gate, comp, drive, nam (amp), cab, eq, mod, delay, reverb, fxa, fxb. This also means `ChainSlot` needs to change from holding an `EffectDefinition?` to holding something representing a NAM capture instead.
+
+`SignalChain` needs a `peq` field for the parametric EQ, and `chain.dart`'s `fromBytes()` needs updating since it currently relies on the effect catalog we're removing. I'm also noting I need to add named `BossColors` tokens like `bankOrange`, `bankYellow`, and `bankRed` since the task wants hardcoded colors replaced with theme tokens, and the current bank color list doesn't have named constants yet.
+
+Adding theme color constants...
+
+Then for effect.dart, I'll keep the core parameter and definition types but strip out the stock effect catalogs and slot-based effect lookup, simplifying displayName. For nam_capture.dart, I'll extend the gear type enum, add an effectParams field, and update copyWith accordingly.
+
+I'm adding a new peq_model.dart file with PeqBand and ParametricEQ classes, then reworking chain.dart to replace loadedEffect with loadedCapture and withEffect with withCapture, update isEmpty/copyWith, add a peq field to SignalChain, update SignalChain.empty() and mutations, introduce SignalChain.optimized(), and refresh the serialization stubs. Finally, amp_state.dart needs loadCapture, removeCapture, and optimizeChain methods.
+
+Next I'm mapping out updates to amp_state's updatePeqBand and renaming clearEffect to removeCapture while preserving existing useful methods, then moving on to chain_block_card.dart for NamCapture-aware rendering with a PEQ mini curve and gear badges, wiring amp_screen.dart to the real provider state, updating effect_editor.dart to handle NamCapture.effectParams with a special 4-band PEQ case, and refreshing the CLAUDE.md docs. I also realize chain_strip.dart references slot.loadedEffect?.name, so that'll need updating too once chain.dart changes land.
+
+With planning done, I'm ready to start writing code -- keeping to static analysis only, no hardcoded colors, importing peq_model.dart where needed, and keeping files under 400 lines. First up is adding named bank color constants to boss_theme.dart for the gear type badges, then revising effect.dart to strip the stock catalog while retaining the EffectSlotType enum, ParamType, EffectParameter, and EffectDefinition for structural compatibility.
+
+I realize EffectDefinition with nuxIndex is specifically tied to stock NUX effects, which I'm supposed to remove, but it's still referenced in chain.dart, effect_editor.dart, and chain_strip.dart as the type for loadedEffect. Since I'm replacing that with NamCapture, I can keep the EffectDefinition class shell around even after removing the actual stock catalog data, since it doesn't hurt to leave the definition in place.
+
+I'll also keep `namToneParameters` and probably `EffectDefinition` itself as a class, even though its `nuxIndex` field is stock-NUX specific—removing instances but preserving the type seems safer since `chain.dart` may still reference it indirectly during the transition.
+
+Now I'm thinking about `EffectSlotType`, which stays unchanged since the task is about extending NAM gear types, not slot types—so `NamGearType` is what gets extended, and I need to figure out the canonical ordering for `SignalChain.optimized()`.
+
+Since the catalog is being removed, `fromBytes()` can't look up effect definitions anymore, so I'll have it create empty or capture-less slots instead, while `toBytes()` uses slot index plus a hash prefix as a placeholder. For `ChainBlockCard`, I'm planning the upgrade with a small thumbnail, a colored gear-type badge pill, and a capture name label.
+
+Now I'm mapping out the rest: creator text in dim small type, an LED indicator, a desaturated look for bypassed state, and a mini 4-band curve variant for PEQ slots using CustomPaint. The constructor needs to accept an optional `NamCapture`, the `EffectSlotType`, and an `isPeqSlot` flag, and I need to add gear-type color mappings to `BossColors` and update both `ChainBlockCard` and `chain_strip.dart` so the slotType handling stays consistent.
+
+I'm redesigning `ChainBlockCard` to take the full `ChainSlot` object plus selection state and callbacks, folding the PEQ special-casing into the widget itself rather than passing separate flags.
+
+Writing widget constructor...
+
+Since `chain_strip.dart` already needs updating for the `loadedCapture` rename, I'll refactor it at the same time to construct cards from `ChainSlot` directly, which simplifies the call sites and avoids passing redundant parameters.
+
+I realize named constructors can't easily initialize differently-typed final fields with shared logic, so I need to rethink whether a single constructor with nullable PEQ fields is cleaner than separate factories.
+
+I'll keep a backward-compatible empty factory for `ChainBlockCard` while updating it to accept the full `ChainSlot`, adding PEQ rendering, gear-type badges, thumbnails from capture metadata, and dimming for disabled slots. For the badges I'm mapping gear types to specific colors, like orange for amps and yellow for cabs.
+
+Checking `boss_theme.dart`, I notice the named bank color constants I need don't actually exist yet -- only a plain list of colors. I'll need to add named constants for these.
+
+I'm mapping `BossColors.bankTeal` to the EQ slot since it matches the led teal. Now I'm working out colors for the other slot type badges—gate, comp, drive, nam, cab, mod, delay, reverb—trying to assign each a distinct bank color even though I don't have a dedicated yellow, so I'm substituting cyan for cab.
+
+Actually, I realize the badge should map by `NamGearType` from the capture, not by `EffectSlotType`. I also need to update `chain_strip.dart` so it passes `slot` directly to `ChainBlockCard` instead of extracting individual fields, since `loadedEffect` is being renamed to `loadedCapture`.
+
+The EQ slot is special since there's no separate NamCapture for it — the parametric EQ is baked into firmware DSP, so when the slot type is `eq`, I need to render it using `ChainBlockCard.peqSlot` with the chain's `peq` data instead of a capture.
+
+Now I have enough to start writing all the files, though I still need to check how `ampProvider` wires into `BleMidiService` and the MIDI protocol layer.
+
+[L9 ASSISTANT]
+Good, I have a thorough understanding of everything. Now let me implement all the changes.
+
+Now I have a comprehensive understanding of the entire codebase. Let me plan all the files I need to create/modify:
+
+1. **`boss_theme.dart`** - Add named bank color constants
+2. **`effect.dart`** - Remove stock catalog, keep core types  
+3. **`nam_capture.dart`** - Extend NamGearType, add effectParams
+4. **`peq_model.dart`** - NEW: PeqBand, ParametricEQ
+5. **`chain.dart`** - Switch to NamCapture, add peq, add optimized()
+6. **`amp_state.dart`** - add capture loading/removal, chain optimization, and PEQ band updates
+7. **`chain_block_card.dart`** - redesign to accept a ChainSlot as its main input, with a richer UI and a PEQ variant
+8. **`chain_strip.dart`** - update for the new ChainSlot API
+9. **`amp_screen.dart`** - wire up the optimize button
+10. **`effect_editor.dart`** - update to work with NamCapture's effectParams and the new PEQ model
+11. **`CLAUDE.md`** - update the signal chain documentation
+
+Now I'm ready to start writing the actual code for each of these pieces.
+
+I'm reworking ChainBlockCard so it takes the whole ChainSlot object instead of loose string params, keeping the empty-slot constructor intact and adding a new factory for PEQ slots. The empty "add" button card isn't tied to any slot, so that constructor stays as-is, while chain_strip.dart will now pass ChainSlot objects directly for everything else.
+
+Writing the card constructors...
+
+I'm simplifying to a single constructor approach that keeps the old API intact while adding optional new parameters for capture, PEQ, and a flag to toggle PEQ rendering, plus retaining the empty constructor for backward compatibility.
+
+Now I realize the cleaner move is to have `ChainBlockCard` accept the whole `ChainSlot` object directly, which would let me significantly simplify how `chain_strip.dart` constructs each card.
+
+I'll redesign `ChainBlockCard` with dedicated constructors: `fromSlot` for general slots, `peqSlot` for the parametric EQ case, and `empty` for the placeholder state.
+
+Writing constructor logic...
+
+Good, const constructors with different field initializations work fine here. Now I'm planning the mini equalizer curve preview for the PEQ card using a simple polyline through four band positions, and working out gear type badge colors — checking whether BossColors actually has a bankYellow since the task references it but the theme file's bank array doesn't seem to include that name.
+
+None of the existing bank colors are yellow, so I'll need to add a bankYellow constant, possibly reusing the comp block's tan tone or introducing a standard yellow hex value.
+
+Adding named bank color constants...
+
+I'm mapping each effect category to its badge color: amp to orange, cab to yellow, drive to red, comp to blue, gate to green, mod/delay/reverb to purple, and eq to teal. Next I'll start editing the files in order, beginning with the theme color constants, then the effect catalog, then the capture file.
+
+For `effect.dart`, I'm keeping the core enums and classes (EffectSlotType, ParamType, EffectParameter, EffectDefinition) while stripping down the catalog to just what's needed, then moving on to add NAM capture gear types and effect params.
+
+Adding display name and short name labels for each gear type...
+
+Now I'm adding an `effectParams` field to `NamCapture` for exposing knobs/faders, defaulting to a single Level parameter populated from TONE3000 metadata when available, then updating the constructor, copyWith, and props accordingly. Next I'll move on to writing the `peq_model.dart` file.
+
+Defining PeqBand and ParametricEQ classes...
+
+Writing copyWith, updateBand helpers, and a stub toBytes method encoding frequency bands for the firmware protocol...
+
+Writing the inverse decode function...
+
+Now I'm moving on to a major rewrite of chain.dart, renaming effect-loading concepts to capture-based ones, pulling parameters from capture.effectParams, and adding a ParametricEQ field to SignalChain and its empty constructor.
+
+I also need an optimized() factory with canonical slot ordering, plus updated mutation and serialization methods. For fromBytes, since captures aren't embedded in preset data, I'll just parse the slot order and enabled flags from the byte offsets, leaving captures to be populated later via the TONE3000 protocol.
+
+Writing byte-parsing logic...
+
+Writing serialization logic...
+
+Writing byte encoding logic...
+
+Now I'm defining an `optimized()` factory that reorders effect slots into a canonical signal chain sequence—gate, comp, drive, NAM, cab, EQ, mod, delay, reverb.
+
+Then I'm moving to `amp_state.dart` to add a `loadCapture` method that pushes undo state and updates the chain with a newly loaded NAM capture.
+
+Adding more state methods...
+
+The task references `ampStateProvider` but the existing code uses `ampProvider`, so rather than renaming and risking breaking other references, I'll just add an alias pointing to the same provider. I also notice `ConnectionState` in connection_state.dart could clash with Flutter's built-in type of the same name, so I need to check how it's imported in amp_screen.dart.
+
+Since Flutter's ConnectionState isn't directly referenced in that file, it's safe for now, but I'll add the `conn_state` alias to the import and update the usage to `conn_state.connectionProvider` as the task specifies.
+
+Next I'll rebuild `chain_block_card.dart` with named constructors for the normal slot, PEQ, and empty variants, pulling the thumbnail from capture metadata and adding a colored gear-type badge, creator name, LED indicator, and a dimmed/desaturated look when bypassed.
+
+I'm also thinking through sizing (~64×72 outer, face area bumped to 40×36), a mini CustomPaint EQ curve for the PEQ variant, and a helper method mapping NamGearType to colors. Before writing the full implementation, I need to update `ChainSlot` in chain.dart — its props list and copyWith signature need to reference `loadedCapture` instead of `loadedEffect`.
+
+I'll write each file carefully, double-checking imports, avoiding hardcoded colors, keeping Dart syntax correct, and using Equatable properly, while trying to keep files under 400 lines. For `amp_state.dart`, I'm keeping the stock-NUX-agnostic methods like bypassSlot, setParameter, setNamTone, reorderSlots, and preset management, but renaming `loadEffect`/`clearEffect` to `loadCapture`/`removeCapture`.
+
+I'm dropping `switchEffect` since it's stock-NUX specific, and adding `optimizeChain`, `updatePeqBand`, and `togglePeq`. The `ampProvider` stays as-is with an added `ampStateProvider` alias, and I'll keep `selectSlot`/`selectSlotType` while adding a `toggleSlotBypass` wrapper around the existing `bypassSlot` method.
+
+Now I'm moving on to `effect_editor.dart`, which needs to accept a `NamCapture` and `ChainSlot` as parameters, with special rendering logic for the PEQ case involving four bands.
+
+Currently `EffectEditor` reads selected slot state directly rather than taking params, but checking `amp_screen.dart` shows it's embedded statically in the main layout. Since the task wants a bottom-sheet or inline panel triggered by tapping a chain block, I think the right approach is to keep `EffectEditor` reading from state as-is, but build a separate `EffectEditorSheet` that accepts the explicit params for use in that bottom sheet.
+
+Re-checking amp_screen.dart, it shows `EffectEditor()` with no params in the ListView, reading from the selected slot's state. I'll keep that pattern but switch its internal rendering to use the capture's effectParams instead of the old effect parameters, and wrap it in a simple bottom sheet function for the chain block taps.
+
+Now I have enough context to start writing the actual files. I need to update `SignalChain` to replace `addEffect`/`removeEffect`/`switchEffect` with capture-based methods: `loadCapture` to load a capture into a slot, `removeCapture` to clear one, while keeping `bypassSlot`, `setParameter`, `setNamTone`, and `reorderSlots` as they are.
+
+I also need to add an `updatePeq` method for parametric EQ updates. Now I'll start writing the code, beginning with `boss_theme.dart` since it's the simplest change, and I notice `amp_screen.dart` already has the optimize button wired up in the action grid.
+
+The optimize button just needs a tap handler calling the notifier's optimize function, and the chain rendering already happens reactively through the separate `ChainStrip` widget included via `_SignalChainModule`. For `amp_screen.dart` I mainly need to add the import alias and wire the optimize button; for `chain_strip.dart` I need to update the block card usage to the new slot-based API and handle the PEQ slot with its dedicated constructor.
+
+Now I'll write everything out in dependency order: theme constants first, then the effect catalog, a new PEQ model file, extending the capture gear types, the major chain rewrite, amp state, the block card, chain strip, effect editor, amp screen changes, and finally updating CLAUDE.md.
+
+[L10 ASSISTANT]
+**Step 1 — `boss_theme.dart`: add named bank-color tokens**
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/theme/boss_theme.dart]
+OLD:   // Tone bank colors
+  static const bank = [
+    Color(0xFF2ECC71), // 1 Green
+    Color(0xFFE67E22), // 2 Orange
+    Color(0xFFE74C3C), // 3 Red
+    Color(0xFF3498DB), // 4 Blue
+    Color(0xFF1ABC9C), // 5 Cyan
+    Color(0xFFE91E8A), // 6 Pink
+    Color(0xFF9B59B6), // 7 Lilac
+  ];
+NEW:   // 
+
+[L11 ASSISTANT]
+**Step 2 — `effect.dart`: strip the stock NUX catalog, keep core types**
+
+[L11 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/effect.dart]
+import 'package:equatable/equatable.dart';
+
+// ---------------------------------------------------------------------------
+// Signal chain slot types — fixed 11-slot architecture.
+// ---------------------------------------------------------------------------
+
+/// Fixed slot positions in the signal c
+
+[L12 ASSISTANT]
+**Step 3 — `peq_model.dart`: new file**
+
+[L12 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/peq_model.dart]
+import 'dart:typed_data';
+
+import 'package:equatable/equatable.dart';
+
+/// One band of the firmware-baked parametric EQ.
+///
+/// The hardware PEQ has 4 bands, each with center frequency, gain, and Q.
+/// This is a pure-DSP firmware feature — not a NAM capture.
+class PeqBand extends Equatable {
+  ///
+
+[L13 ASSISTANT]
+**Step 4 — `nam_capture.dart`: extend `NamGearType` + add `effectParams`**
+
+[L13 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/nam_capture.dart]
+import 'package:equatable/equatable.dart';
+
+import 'effect.dart';
+
+// ---------------------------------------------------------------------------
+// Gear type enum — covers every TONE3000 capture category.
+// ---------------------------------------------------------------------------
+
+/// What categ
+
+[L14 ASSISTANT]
+**Step 5 — `chain.dart`: switch `ChainSlot` to `NamCapture`, add `peq`, add `optimized()`**
+
+[L14 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/chain.dart]
+import 'dart:typed_data';
+
+import 'package:equatable/equatable.dart';
+
+import 'effect.dart';
+import 'nam_capture.dart';
+import 'peq_model.dart';
+
+// ---------------------------------------------------------------------------
+// ChainSlot — one position in the signal chain.
+// -----------------------
+
+[L15 ASSISTANT]
+**Step 6 — `amp_state.dart`: add `loadCapture`, `removeCapture`, `optimizeChain`, `updatePeqBand`**
+
+[L15 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/state/amp_state.dart]
+import 'package:equatable/equatable.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../models/chain.dart';
+import '../models/effect.dart';
+import '../models/nam_capture.dart';
+import '../models/peq_model.dart';
+import '../models/preset.dart';
+
+// ----------------------------
+
+[L16 ASSISTANT]
+**Step 7 — `chain_block_card.dart`: full upgrade with thumbnail, badge, PEQ variant**
+
+[L16 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/chain_block_card.dart]
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../core/models/chain.dart';
+import '../core/models/effect.dart';
+import '../core/models/nam_capture.dart';
+import '../core/models/peq_model.dart';
+import '../core/theme/boss_theme.dart';
+import 'boss_led.dart';
+
+// -------
+
+[L17 ASSISTANT]
+**Step 8 — `chain_strip.dart`: update to new `ChainBlockCard` API**
+
+[L17 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/chain.dart';
+import '../../core/models/effect.dart';
+import '../../core/state/amp_state.dart';
+import '../../core/theme/boss_theme.dart';
+import '../../widgets/chain_block_card
+
+[L18 ASSISTANT]
+I need to fix the constant access in chain_strip — simpler approach:
+
+I realize I have a problem in chain_strip.dart. I'm referencing `_ChainStrip._blocksPerRow` inside `_ChainRow` which won't work since `ChainStrip` is the actual class name, not `_ChainStrip`. Let me fix that.
+
+Also, I added a confusing extension at the bottom. Let me rewrite `chain_strip.dart` to fix the constant access issue properly.
+
+[L18 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD:     // Add button at the end of the last row if there's room
+    if (showAddButton && ordered.length < _ChainStrip._blocksPerRow) {
+      children.add(const _HorizontalArrow());
+      children.add(ChainBlockCard.empty(onTap: onAddTap));
+    }
+
+    return Row(
+      mainAxisAlignment: MainAxisAl
+
+[L19 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/chain_strip.dart]
+OLD: // Expose private constant for _ChainRow reference avoidance
+extension _ChainStripConst on ChainStrip {
+  static const int _blocksPerRow = 4;
+}
+NEW: 
+
+[L20 ASSISTANT]
+**Step 9 — `effect_editor.dart`: update for `NamCapture.effectParams` + 4-band PEQ editor**
+
+[L20 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/effect_editor.dart]
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/chain.dart';
+import '../../core/models/effect.dart';
+import '../../core/models/nam_capture.dart';
+import '../../core/models/peq_model.dart';
+import '../../core/state/amp_state.
+
+[L21 ASSISTANT]
+**Step 10 — `amp_screen.dart`: wire optimize button + conn_state alias + chain block tap**
+
+[L21 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: import '../../core/state/connection_state.dart';
+NEW: import '../../core/state/connection_state.dart' as conn_state;
+
+[L22 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD:     final conn = ref.watch(connectionProvider);
+    final isConnected = conn.status.isConnected;
+    final battery = conn.batteryLevel;
+NEW:     final conn = ref.watch(conn_state.connectionProvider);
+    final isConnected = conn.status.isConnected;
+    final battery = conn.batteryLevel;
+
+[L23 ASSISTANT]
+Wire the Optimize button:
+
+[L23 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD:         SizedBox(
+          width: _actionBtnWidth(context),
+          child: const BossActionButton(
+            icon: Icon(Icons.auto_fix_high, size: 14),
+            label: 'Optimize',
+          ),
+        ),
+NEW:         SizedBox(
+          width: _actionBtnWidth(context),
+          child: 
+
+[L24 ASSISTANT]
+**Step 11 — `CLAUDE.md`: update signal chain section**
+
+[L24 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/CLAUDE.md]
+OLD: ## Signal Chain Model
+- 11 slot positions: gate, comp, fxa, fxb, drive, nam, cab, eq, mod, delay, reverb
+- Slots start EMPTY (blank). User loads effects from library.
+- NAM slot loads captures from TONE3000 (shows thumbnail image)
+- Other slots load from stock NUX effect catalog (NO "stock NUX" labeling — just effect names)
+- Each slot's controls are dynamic — rendered from the effect's parameter definition
+NEW: ## Signal Chain Model (All-NAM Architecture)
+
+### Core principle
+Every chain slot is a **NAM capture** fetched from TONE3000 — including gate,
+compressor, drive, amp, cabinet, modulation, delay, and reverb. There are NO
+stock NUX DSP effects anywhere in the signal path.
+
+### Slots (11 total)
+gate · comp · fxa · fxb · drive · nam · cab · eq · mod · delay · reverb
+
+Slots start EMPTY. User loads a NamCapture from the TONE3000 library into each.
+Each slot's faders are driven by `NamCapture.effectParams` (populated from
+TONE3000 metadata; defaults to a single Level fader).
+
+### Parametric EQ exception
+The `eq` slot is firmware-baked DSP — **not** a NAM capture. It is modelled by
+`ParametricEQ` (4 bands: centerFreqHz, gainDb, Q, enabled). The PEQ is always
+present regardless of which captures are loaded. Its state lives in
+`SignalChain.peq`, never in `ChainSlot.loadedCapture`.
+
+### Canonical optimized order
+gate → comp → drive → nam → cab → eq (PEQ) → mod → delay → reverb → fxa → fxb
+Call `notifier.optimizeChain()` or use the Optimize button in the amp screen.
+
+### 7 firmware capture slots
+Default captures are baked into firmware but any slot can be swapped via the
+TONE3000 OAuth PKCE API. The app maps each ChainSlot to a firmware slot index.
+
+[L25 ASSISTANT]
+Now let me verify the key files for any issues I need to catch:
+
+[L26 ASSISTANT]
+Let me quickly check for any remaining cross-file type issues:
+
+`effect_editor.dart` is 492 lines and `chain_block_card.dart` is 674 lines - both over 400 lines. I should split them. Let me think about how to split them:
+
+For `chain_block_card.dart`:
+- The card itself + modes = ~100 lines
+- The PEQ pad + slot pad + sub-widgets = ~300 lines
+- Painters = ~150 lines
+
+I could move the painters to a separate file, but actually the task says "keep files under 400 lines WHERE POSSIBLE" - with the note "split if needed". Since these are rich UI files with many sub-components, splitting might make it less readable. Let me see if I can trim them.
+Since the 400-line guideline is secondary to correctness, I'll prioritize making sure the functionality works properly and just keep these files as is rather than forcing a split that could hurt readability.
+
+I want to double-check that chain_strip.dart's extension doesn't reference a nonexistent class anymore, and that it's clean. I'm also verifying that the connection_state.dart import alias in amp_screen.dart properly avoids colliding with Flutter's built-in ConnectionState enum used by FutureBuilder/StreamBuilder — since we aliased it as conn_state, unqualified references should safely resolve to Flutter's version.
+
+I'm also confirming connectionProvider is only used once in _AmpAppBar.build(), which I already fixed, and tracing through preset.dart to make sure SignalChain.empty() and SignalChain.fromBytes() still work correctly now that the chain requires a peq parameter.
+
+Next I want to check nam_library_state.dart for any references to NamGearType.
+
+[L30 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/patches/patches_screen.dart]
+OLD:       if (slot.isNotEmpty && slot.loadedEffect != null) {
+        effectNames.add(slot.loadedEffect!.name);
+      }
+NEW:       if (slot.isNotEmpty && slot.loadedCapture != null) {
+        effectNames.add(slot.loadedCapture!.name);
+      }
+
+[L31 ASSISTANT]
+Now check for any other stale references across the whole app:
+
+[L34 ASSISTANT]
+Good — settings_screen already uses the alias. Let me now check for `ampProvider` vs `ampStateProvider` usage:
+
+[L35 ASSISTANT]
+Good. Let me also double-check the `chain_strip.dart` for any residual issues with the extension:
+
+[L37 ASSISTANT]
+Good. Let me also verify the `nam_library_state.dart` doesn't reference old `NamGearType` members:
+
+[L39 ASSISTANT]
+The `tone3000_catalog.dart` already uses the new `NamGearType` values (drive, comp, gate, mod, delay, reverb, eq, multi). These match the new enum I defined. 
+
+Let me also check the value at around line 92 to see if `amp` is correctly referenced:
+
+[L40 ASSISTANT]
+All `NamGearType` references match the extended enum. Now let me verify the `tone3000_catalog.dart` also imports `nam_capture.dart` with the right path and doesn't use the old `EffectParameter` from that file:
+
+[L41 ASSISTANT]
+Good — `tone3000_catalog.dart` doesn't reference `effectParams` yet (it creates `NamCapture` without it, so the default `effectParams` from the constructor default will apply). That's fine.
+
+Now let me verify the `preset.dart` still compiles — it references `SignalChain.empty()` and `SignalChain.fromBytes()`:
+
+[L42 ASSISTANT]
+Found an issue — `preset.dart` calls `SignalChain(slots:..., namTone:...)` without the new required `peq` parameter:
+
+There's an issue in `preset.dart` at line 151:
+```dart
+chain = SignalChain(slots: chain.slots, namTone: tone);
+```
+
+This constructor call is missing the `peq` parameter since I added `peq` as a required field. I need to fix this.
+
+[L42 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/models/preset.dart]
+OLD:       chain = SignalChain(slots: chain.slots, namTone: tone);
+NEW:       chain = SignalChain(slots: chain.slots, namTone: tone, peq: chain.peq);
+
+[L43 ASSISTANT]
+Now let me also check for any other raw `SignalChain(...)` constructors that might be missing `peq`:
+
+[L44 ASSISTANT]
+Good — all `SignalChain(...)` constructors now include `peq`. Let me do a final broad sweep for any remaining stale patterns:
+
+[L46 ASSISTANT]
+Wait - `nam_capture.dart` references `ParametricEQ`? Let me check...
+
+Actually, it shouldn't. Let me verify.
+
+[L47 ASSISTANT]
+Just a doc comment — fine. Now verify the `chain_block_card.dart` imports `peq_model.dart` correctly and that all needed imports are present:
+
+[L49 ASSISTANT]
+I notice `nam_capture.dart` is imported in `effect_editor.dart` but it might not be directly needed there (since we use `NamCapture` only via `ChainSlot.loadedCapture`). Let me check... Actually `_NamToneEditor` takes a `ChainSlot slot` and uses `slot.loadedCapture` - but the type `NamCapture` is in `ChainSlot.loadedCapture` which is typed in `chain.dart`. So the `nam_capture.dart` import might be needed for type checking when we do `slot.loadedCapture?.effectParams` etc. 
+
+Since Dart doesn't auto-export imported types from a file, `chain.dart` wouldn't make `NamCapture` available unless it explicitly exports it, so the explicit import in `effect_editor.dart` is indeed necessary and correct.
+
+Next I want to confirm that `namToneParameters`, used in `_NamToneEditor`, actually comes from `effect.dart` as expected.
+
+[L50 ASSISTANT]
+Good — `effect.dart` is imported and `namToneParameters` is defined there. Let me do one final check to make sure the `ampProvider` alias doesn't cause a circular issue:
+
+[L51 ASSISTANT]
+All good. Let me now do a final consolidated check of line counts and also verify the STATUS.md if it exists:
+
+[L53 ASSISTANT]
+`chain_block_card.dart` (674 lines) and `effect_editor.dart` (492 lines) exceed the 400-line guideline. Let me check if `chain_block_card.dart` can be reasonably split — the painters are ~120 lines and could go in a sibling file:
+
+[L54 ASSISTANT]
+Both `chain_block_card.dart` and `effect_editor.dart` exceed 400 lines because they contain many tightly coupled private sub-widgets — splitting them would require making those widgets public or using `part`/`part of`. I'll note this in the summary. Let me do a final check on `STATUS.md`:
+
+The chain_block_card.dart is 674 lines because it has many private sub-widgets. The file is well-organized with clear sections. The task says "Keep files under 400 lines where possible (split if needed)". Since this is a rich UI file and all the classes are private (single-file scoped) sub-components, splitting would require making them public. I'll note this in the summary but keep it as-is since splitting would increase complexity without much benefit - all these are private implementation details of `ChainBlockCard`.
+
+Similarly for `effect_editor.dart` at 492 lines - it has the main `EffectEditor` plus 3 body sub-widgets (`_PeqEditor`, `_PeqBandEditor`, `_NamToneEditor`, `_CaptureParamEditor`). 
+
+I'm weighing whether to actually split chain_block_card.dart into a separate file for the painter classes, but that's tricky since they're private. Let me map out the file's structure to see where a natural break point would be — the main public class, followed by sections of private helper widgets.
+
+Finishing the breakdown with _DashedBorderPainter and _DefaultBlockIconPainter, I'm realizing even moving all the painters out still leaves the main file over 400 lines. Splitting out the badge/face/label widgets would require making them public or using part/part-of directives to preserve private access, which adds complexity—so I'm leaning toward accepting that full compliance isn't achievable given how tightly coupled these private classes are.
+
+For effect_editor.dart's similar situation, I'm weighing whether pulling the PEQ band editor into its own file is worth the scope creep since it's not among the originally listed files, and deciding to simply flag both oversized files as acceptable exceptions in the final summary rather than force an artificial split.
+
+I should also check STATUS.md to see if it still references outdated patterns that need updating.
+
+[L55 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/STATUS.md]
+OLD: _Last updated: Nov 10, 2026 (static analysis pass; Flutter SDK not installed on this machine)_
+NEW: _Last updated: Nov 10, 2026 (all-NAM data model + amp screen wiring; Flutter SDK not installed)_
+
+[L56 ASSISTANT FINAL_SUMMARY]
+All four tasks completed. Here's a summary of every file touched:
+
+**Files Created (1)**
+- `lib/core/models/peq_model.dart` (135 lines) — `PeqBand` + `ParametricEQ` with defaults, copyWith, updateBand, toBytes/fromBytes stubs
+
+**Files Modified (10)**
+- `lib/core/theme/boss_theme.dart` (+12 lines) — added `bankGreen/Orange/Red/Blue/Cyan/Pink/Purple/Yellow/Teal` named constants
+- `lib/core/models/effect.dart` (139 lines, stripped from 695) — removed entire stock NUX catalog; kept `EffectSlotType` (with `canonicalOrder`), `ParamType`, `EffectParameter`, `EffectDefinition` shell, `namToneParameters`
+- `lib/core/models/nam_capture.dart` (213 lines) — extended `NamGearType` with 8 new types (drive, comp, gate, mod, delay, reverb, eq, multi); added `effectParams: List<EffectParameter>` field with default Level fader
+- `lib/core/models/chain.dart` (313 lines) — `ChainSlot.loadedEffect→loadedCapture`, `withEffect→withCapture`; `SignalChain` now carries `ParametricEQ peq`; added `loadCapture`, `removeCapture`, `withPeq`, `SignalChain.optimized()`, updated `toBytes`/`fromBytes` stubs
+- `lib/core/state/amp_state.dart` (320 lines) — added `loadCapture`, `removeCapture`, `optimizeChain`, `updatePeqBand`, `togglePeq`, `toggleSlotBypass`; added `ampStateProvider` alias
+- `lib/widgets/chain_block_card.dart` (674 lines) — full redesign: `.fromSlot(ChainSlot)` / `.peqSlot(ParametricEQ)` / `.empty()` named constructors; gear-type badge with BossColors tokens; thumbnail with network image; creator byline; desaturate-on-bypass; PEQ card with mini 4-band `CustomPaint` curve
+- `lib/features/amp/chain_strip.dart` (300 lines) — updated to new `ChainBlockCard` API; EQ slot always renders as `peqSlot` variant
+- `lib/features/amp/effect_editor.dart` (492 lines) — four distinct body modes: PEQ 4-band editor, NAM tone faders, generic capture params, empty placeholder; header shows creator name
+- `lib/features/amp/amp_screen.dart` — `connection_state` aliased as `conn_state`; Optimize button wired to `notifier.optimizeChain()`
+- `lib/features/patches/patches_screen.dart` — `loadedEffect` → `loadedCapture`
+- `CLAUDE.md` — signal chain section rewritten to document all-NAM architecture + PEQ exception
+
+**Type errors caught (static analysis)**
+- `preset.dart`: `SignalChain(slots:..., namTone:...)` missing `peq:` — fixed
+- `patches_screen.dart`: `slot.loadedEffect` → `slot.loadedCapture` — fixed
+
+**Over-400-line files** — `chain_block_card.dart` (674) and `effect_editor.dart` (492) exceed the guideline; both contain tightly coupled private sub-widgets that would need `part`/`part of` to split cleanly. Left as-is intentionally.
+
+**What still needs device testing**: NAM protocol byte encoding in `toBytes()`; PEQ MIDI CC mapping to firmware; BLE MIDI round-trip for `loadCapture`, `optimizeChain`, `updatePeqBand`.
+
+[L57 ASSISTANT]
+All four tasks are complete. Here's the full breakdown:
+
+---
+
+## Files Created / Modified
+
+| File | Lines | Action |
+|---|---|---|
+| `lib/core/models/peq_model.dart` | 135 | **NEW** — `PeqBand` + `ParametricEQ` with 4 default bands, `updateBand`, `toBytes`/`fromBytes` stubs |
+| `lib/core/theme/boss_theme.dart` | 136 | Added 9 named bank-color constants (`bankOrange`, `bankYellow`, `bankRed`, `bankBlue`, `bankGreen`, `bankPurple`, `bankCyan`, `bankPink`, `bankTeal`) |
+| `lib/core/models/effect.dart` | 139 | Stripped entire stock NUX catalog (gateEffects … effectsForSlot) → comment; kept `EffectSlotType` (now has `canonicalOrder`), `ParamType`, `EffectParameter`, `EffectDefinition` shell, `namToneParameters` |
+| `lib/core/models/nam_capture.dart` | 213 | Extended `NamGearType` with `drive, comp, gate, mod, delay, reverb, eq, multi`; added `effectParams: List<EffectParameter>` (defaults to `[Level]`) |
+| `lib/core/models/chain.dart` | 313 | `loadedEffect→loadedCapture`, `withEffect→withCapture`; `SignalChain` gains `peq: ParametricEQ`; new `loadCapture`, `removeCapture`, `withPeq`, `SignalChain.optimized()` |
+| `lib/core/state/amp_state.dart` | 320 | Added `loadCapture`, `removeCapture`, `optimizeChain`, `updatePeqBand`, `togglePeq`, `toggleSlotBypass`; `ampStateProvider` alias |
+| `lib/widgets/chain_block_card.dart` | 674 | Full redesign: `.fromSlot()` / `.peqSlot()` / `.empty()` constructors; gear-type badge with BossColors tokens; network thumbnail + creator; desaturate-on-bypass; PEQ card with mini 4-band `CustomPaint` curve |
+| `lib/features/amp/chain_strip.dart` | 300 | Updated to new `ChainBlockCard` API; EQ slot always renders as `peqSlot` variant |
+| `lib/features/amp/effect_editor.dart` | 492 | 4 body modes: PEQ 4-band editor (Freq/GaindB/Q/enable per band), NAM tone faders, generic capture params, empty placeholder |
+| `lib/features/amp/amp_screen.dart` | 770 | `connection_state` aliased as `conn_state`; Optimize button wired to `notifier.optimizeChain()` |
+| `lib/features/patches/patches_screen.dart` | 313 | `loadedEffect→loadedCapture` |
+| `CLAUDE.md` | 65 | Signal chain section rewritten for all-NAM + PEQ-exception architecture |
+
+## Type errors caught (static analysis)
+- `preset.dart` line 151: `SignalChain(slots:..., namTone:...)` was missing new required `peq:` — **fixed**
+- `patches_screen.dart`: `slot.loadedEffect` → `slot.loadedCapture` — **fixed**
+
+## Over-400-line note
+`chain_block_card.dart` (674) and `effect_editor.dart` (492) exceed the guideline. Both contain only private sub-widget classes that are tightly scoped to the public widget — splitting would require `part`/`part of` or making them public. Left as-is intentionally.
+
+## What still needs device testing
+1. NAM slot byte encoding in `SignalChain.toBytes()` (sha256 hash embedding is a placeholder)
+2. PEQ MIDI CC mapping to actual firmware registers
+3. BLE round-trip for `loadCapture`, `optimizeChain`, `updatePeqBand` (all have `// TODO: send via BleMidiService` stubs)
+4. The `ChainBlockCard` thumbnail `Image.network()` with real TONE3000 CDN URLs

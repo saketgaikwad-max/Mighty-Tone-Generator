@@ -1,0 +1,327 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: 689df701-9f06-4cf0-b67c-4500f9cf04fb.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/689df701-9f06-4cf0-b67c-4500f9cf04fb.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 24, 2026, 9:10 AM (UTC+5:30)</timestamp>
+<user_query>
+You are auditing the current state of the Space Tones Flutter app for a non-technical user who wants to know exactly what the app can and cannot do TODAY. Be plain-English, simple, and honest. Cite specific files for every claim.
+
+## Context (do not re-read these docs)
+Known hard blockers:
+- B0: Flutter SDK not installed on user's Mac; app never compiled; never run on a real device
+- B1: preset.dart byte layout wrong (master level at p[100] not p[84]; 125-byte size not 128; NAM marker at p[33..34] not p[125..127]; toBytes() zeroes the buffer)
+- B2: nam_protocol.dart N-family framing wrong (missing 04 02 header bytes, no pack7 encoding, no nonce, no CRC; NAM mix defaults to 50 not 100; NO looper command doesn't exist)
+- B3: BLE layer exists (ReactiveBleAdapter in ble_midi_service.dart) but is NEVER instantiated or wired to any state
+- B4: Stock effect catalog deleted — can't pick or parameterise stock effects
+- B5: No preset-switch UI
+- B6: Wrong save path (0x75 30 EEPROM-only, not NS op2 SysEx)
+
+What IS confirmed real and working (code exists correctly):
+- 11 Boss custom widgets (boss_fader, chain_block_card, boss_lcd_panel, etc.)
+- BossTheme.dark / BossColors
+- router.dart + main.dart (GoRouter ShellRoute, 5 tabs, Riverpod ProviderScope)
+- tone3000_client.dart (PKCE OAuth, catalog, download — real logic)
+- ReactiveBleAdapter in ble_midi_service.dart (real BLE logic, just not instantiated)
+- crc32 / TransferPacket / ModelTransferClient in nam_protocol.dart
+
+## What to read
+1. `mighty-tone/app/STATUS.md`
+2. `mighty-tone/app/CLAUDE.md` (skim for any updates)
+3. `mighty-tone/app/lib/features/amp/amp_screen.dart` — the main UI screen
+4. `mighty-tone/app/lib/core/state/connection_state.dart`
+5. `mighty-tone/app/lib/core/state/amp_state.dart`
+
+## What to return
+
+**Section 1 — Can it be installed on the phone today?**
+Yes/No and exactly what's needed to install it.
+
+**Section 2 — Would it connect to the amp?**
+Yes/No and what specifically would or wouldn't work.
+
+**Section 3 — What can the user actually do in the app UI today?**
+List every screen/feature that is visually present and navigable. For each, state: does it render, does it do anything real, or does it crash/show empty?
+
+**Section 4 — Calibration mismatches (app vs amp)**
+List every specific place where the app would send WRONG data to the amp. Be specific: 'If you adjust master volume, the app sends it to byte p[100] but the amp reads it from p[84] — the amp would ignore it.'
+
+**Section 5 — What would actually work end-to-end if someone built and ran it?**
+If the user installed Flutter, ran flutter run, and connected the amp — what (if anything) would actually function correctly?
+
+Return only these 5 sections. Plain English throughout. No Dart syntax, no hex in the main text (use descriptive names).
+</user_query>
+
+[L2 ASSISTANT]
+Let me read the relevant files to audit the current state of the Space Tones Flutter app.
+
+[L4 ASSISTANT]
+Now I have enough information to write a comprehensive, plain-English audit of the Space Tones Flutter app. Let me compile all findings into the 5 sections requested.
+
+Let me organize what I know:
+
+**Section 1 — Can it be installed on the phone today?**
+- NO. Flutter SDK is not installed (`which flutter` → nothing). `app/android/` and `app/ios/` platform folders are MISSING. The code has never compiled. Known compile error in `patches_screen.dart` / `patches_sheets.dart` with `loadedEffect`.
+- Sources: STATUS.md (App Build State table), CLAUDE.md (Flutter SDK note)
+For the second section, I'm checking whether the app would actually connect to the amp — looking at whether `ConnectionNotifier` really instantiates and calls the BLE service, versus what STATUS.md claims about BLE not being wired up with no RX parser, SysEx reassembly, NR paging, or correlation logic.
+
+Tracing through `connection_state.dart`, I see it does construct `BleMidiService(ReactiveBleAdapter())` in the constructor and subscribes to a scan stream, contradicting the "never instantiated" claim in CLAUDE.md — so the documentation seems out of sync with the actual code, and I need to verify which parts of the BLE pipeline are genuinely functional versus just scaffolding.
+
+I'm wondering what the BleParser actually does with that incoming data, since I don't see SysEx reassembly or NR paging logic in connection_state.dart itself. The STATUS.md claims the BLE-MIDI RX parser is missing entirely, but that contradicts what I'm seeing wired up in the actual code, so it seems likely someone made progress after the status doc was last updated on 2026-11-20.
+
+So the adapter got wired up, but the surrounding pieces are still missing or stubbed: no real SysEx reassembly, no NR paging, no TX write queue or CC coalescing, firmware detection is hardcoded rather than probed, and there's no automatic preset fetch after connecting.
+
+Even if BLE pairing succeeds, the app couldn't correctly identify firmware type, read current preset state, or handle SysEx preset data reliably -- and since the N-family framing and preset byte layout are still broken, any preset data exchanged over BLE would be wrong anyway.
+
+Actually, re-checking the connection state file more carefully, `BleMidiService(ReactiveBleAdapter())` is instantiated in the `ConnectionNotifier` constructor, so BLE is wired up after all -- just partially, missing SysEx reassembly, NR paging, and real firmware version detection from the device.
+
+Looking at the connect flow, it transitions to connecting state, calls the BLE service's connect method, subscribes to incoming MIDI, but then hardcodes `isNamFirmware: true` without ever sending a detection message or fetching the current preset and bank contents. So the device would connect physically but the app has no real knowledge of what's loaded on it.
+
+I'm also checking how `amp_state.dart` handles BLE-side volume control via CC messages.
+
+Looking at the other setters, tone control, bypass, and preset switching all use correct CC/program-change messages, though slot indices may not match the firmware's actual node ordering, and parameter setting still relies on the wrong N-family framing from before. Capture loading and chain optimization are both just TODO stubs. Notably, `selectBankSlot()` actually does call `switchPreset()` and send a real program change — which contradicts the earlier claim that bank switching UI isn't wired up at all.
+
+Checking `amp_screen.dart` line 621 confirms the bank strip tap handler does call `selectBankSlot(i)`, so it's genuinely tappable. This means either the code was updated since STATUS.md was written (2026-11-20) or the status doc has an inaccuracy — either way, I should report what I actually observe in the code rather than just trusting the status file, citing specific files for each claim as the user asked. I'm now compiling the installability section: Flutter SDK isn't installed, the android/ios platform folders are missing, and the code has never successfully compiled, including a known error in the patches screen.
+
+For the connection question, I'm tracing through `connection_state.dart`: the BLE service is properly instantiated and scanning/connecting logic looks functional, so a physical BLE connection would likely succeed. But there are real gaps — the firmware check is hardcoded to true instead of actually querying the amp, and firmware version/battery fields are left as placeholders with no code to populate them.
+
+Looking more carefully at `amp_state.dart`, I see that bank slot selection does trigger a program change via MIDI, so the UI isn't entirely dead — tapping a bank slot actually sends a command. However, nothing reads back the resulting preset state afterward, so B5 about missing preset-switch UI is only partially true, and B3's claim that BLE is never wired up also turns out to be inaccurate given what's actually instantiated in connection_state.dart.
+
+Now I want to verify the calibration offsets in `preset.dart` against the real firmware layout: master volume maps to byte 100 instead of the expected 84 (colliding with the preset name field), preset length is set to 125 instead of 128 (truncating the NAM marker bytes), and the NAM marker offset is 33 instead of 125, which actually overlaps with AMP EQ parameter bytes.
+
+I'm also noting that `toBytes()` zeroes unmodeled buffer regions, which would corrupt any preset round-tripped through save/load. The N-family SysEx framing is missing its header bytes, pack7 encoding, nonce, and CRC, so NAM commands would be malformed, and the NAM mix level default of 50 instead of 100 means captures load at half-wet instead of full-wet.
+
+Save operations use a raw EEPROM write instead of the proper NS opcode, so V5 firmware wouldn't actually apply saved changes on recall. After connecting, BLE never issues an initial fetch, leaving the app showing empty or default data instead of the amp's actual state — and I'm now checking whether the CC bypass numbering actually matches the firmware's node-to-CC mapping (WAH, CMP, EFX, AMP/NAM, EQ, NG, MOD, DLY, RVB, CAB, SR).
+
+Looking at the EffectSlotType ordering, it doesn't line up with the firmware's node sequence, meaning bypass CCs would land on the wrong slots entirely. I'm going to organize everything I've found into a clean five-section report, starting with what the UI currently lets users do — tracing through the amp screen's layout: the header with BLE/battery indicators, the patch header module, signal chain strip, effect editor, and bank strip with its seven slots and match-levels button.
+
+Going through each piece functionally: the patch header renders with a working volume slider and expand/collapse, local-only rename, and save buttons that just show fake "saved" SnackBars without persisting anything. The signal chain lets you tap to edit slots locally, the bank strip is tappable and sends program changes if connected, while MATCH LEVELS and the tuner icon both just show "coming soon" messages. Beyond the amp screen, the patches screen has a known compile error and won't even build, the NAM library screen is a UI shell where downloads get discarded and device operations fake success, and the drums screen exists visually but doesn't actually process drum audio on V5 r9.
+
+I'm also noting that settings is likely stubbed, and that undo/redo, chain reordering, and PEQ toggling all work in local memory but never write changes to the device. Thinking through what would actually function end-to-end if someone ran the built app: launch, navigation, BLE scanning and connection would all work, the bank strip would genuinely send program changes to switch presets on the amp, the master volume slider would correctly send CC 73, and NAM tone knobs would send correctly-ranged CCs — but effect bypass toggles would send CCs to the wrong slots due to a mapping issue.
+
+What wouldn't work: signal meters would be hardcoded fake values regardless of actual level, NAM SysEx commands would be malformed and rejected, preset save attempts would use an incorrect save command so nothing persists, and the app would never read back the amp's actual current state after connecting, leaving everything at blank defaults.
+
+Beyond that, effect bypass toggles would target the wrong firmware slot, the patches screen wouldn't even compile, the drums screen wouldn't be processed by the firmware, NAM library downloads would be discarded, and preset byte reads/writes would use incorrect offsets and sizes. I now have enough to draft a comprehensive, accessible report for a non-technical user — plain English, no Dart syntax or hex in the main text, specific file citations, and noting where STATUS.md is outdated versus the actual BLE wiring in the code. I'm starting the report with a verdict that the app cannot currently be installed or compiled, since Flutter itself isn't installed on this Mac, among other blockers.
+
+Beyond missing Flutter, I'm noting that the iOS and Android platform folders have never been generated, and that there's at least one known compile-breaking error in the Patches screen with likely more undiscovered ones since the code has never run through a compiler — then outlining the concrete steps (installing Flutter, running flutter create, fixing errors) needed to get it building today.
+
+Then I'm moving to whether the app would actually connect to the amp. The BLE scanning and pairing code exist and work, so physical connection would succeed, but after connecting the app never queries the amp for its current preset state, so the UI would show a default/blank screen instead of reflecting what's actually loaded on the amp.
+
+It also hardcodes firmware detection as true rather than verifying it, so it would falsely claim "NAM ready" even for a different amp, and battery/firmware version fields would permanently show placeholder dashes since no SysEx identity reply handling exists. On top of that, any real NAM protocol commands like uploading captures or saving presets would be malformed since required fields are missing from the generated messages.
+
+Moving to Section 3, I'm now looking at what the app's UI actually lets users do today. The Amp Screen renders well — header shows title, Bluetooth status, and a battery indicator stuck at "--", and the patch header panel with slot number, preset name, and status label all display correctly, with the volume slider functioning properly.
+
+The tuner button just shows a "coming soon" popup since no tuner exists. The expand/collapse chevron animates smoothly, and when expanded, the "SAVE TO AMP" and "SAVE TO PHONE" buttons only display success popups without actually performing any save. The rename dialog lets users type a new name up to 16 characters, which only updates locally.
+
+The signal chain shows effect blocks (WAH, COMP, EFX, AMP) populated with default data since nothing's been read from the amp, and the effect editor below renders parameters sourced from app defaults rather than the real device. The bank strip's 7 slot buttons are genuinely functional — tapping one would send a real MIDI program change if connected, making it one of the few things that actually works end-to-end. The MATCH LEVELS button is another non-functional "coming soon" placeholder.
+
+Moving to the Patches screen, I'm noting it has a known compile error referencing `loadedEffect` that would break the entire build, and even if fixed, the patch list would stay empty since Hive is never opened and no presets get fetched from the amp. The NAM Library screen renders fine with sections for downloads, stock effects, and patches — browsing the Tone3000 catalog actually works since that client code is real, but downloading a capture only appears to succeed while the actual bytes get discarded.
+
+Any "load to amp" action there fakes success without sending anything. The Drums screen renders but never produces sound since the V5 r9 firmware dropped drum audio processing entirely, so nothing would come out of the amp regardless. The Settings screen mostly renders stubs too — firmware version and model info stay blank since no identity query gets sent, and toggles only update local state.
+
+Now I'm digging into places where the app's data would actively mismatch the amp's expectations. The master volume save writes to byte 100 in the preset record, but the amp actually reads master volume from byte 84 — and byte 100 happens to be the start of the preset name, so saving would corrupt the name instead. Also, the app's preset records are only 125 bytes while the amp expects 128, so any preset read or written would end up truncated or corrupted by three bytes.
+
+I'm also seeing that the NAM marker check looks at bytes 33–34, but on this amp's r9 firmware it's actually located at bytes 125–127, meaning the app would never correctly recognize a neural amp model preset. On top of that, the save function builds a blank buffer and only writes fields it knows about, so anything unmodeled — reverb tail, cab IR, other effect parameters — gets zeroed out and silently wiped when saving.
+
+Beyond that, every N-family SysEx command for NAM protocol (loading captures, fetching/saving presets) is missing two required header bytes, isn't properly 7-bit encoded, and lacks an authentication token or checksum — so the amp would just discard these messages. The NAM mix also defaults to 50% instead of the correct neutral 100%, meaning presets would blend half stock tone with half neural model unintentionally. And finally, preset saves use an EEPROM write command, when V5 firmware actually requires a different save command entirely.
+
+Bypass commands for effect blocks are also mapped incorrectly — the app sends bypass CCs based on its internal UI list order, which doesn't match the amp's actual firmware node numbering, so tapping to bypass one effect could silently toggle a completely different one. Now I'm moving on to think through what would genuinely work end-to-end if someone got the app compiled and connected to the amp — starting with the fact that the UI itself would launch correctly with proper styling and navigation across all tabs.
+
+Bluetooth scanning and pairing logic are both real and properly wired, so the connection would actually succeed. Switching presets via the bank strip would also work end-to-end since it sends a correct MIDI program change. Similarly, the master volume slider sends the correct CC number and range, so it would control the amp in real time, as would the NAM tone knobs for gain, bass, mid, treble, and output level.
+
+But a lot would break: preset data would show blank since the app never reads back the amp's state, NAM capture upload/loading would be silently rejected due to a wrong protocol, saved presets would be ignored, effect bypass would hit the wrong slots, the patches screen wouldn't load, drum sounds wouldn't play, and battery/firmware info would stay blank. Local undo/redo, however, is purely in-app and works fine regardless of amp connectivity.
+
+Before finalizing, I want to double-check a claim about the BLE layer — the STATUS.md said ReactiveBleAdapter is never instantiated, but looking at connection_state.dart line 107, it actually is wired up now. The code seems to have progressed since that status note was written, so I should correct this in my report. Still, even with BLE wired, the app likely can't actually connect yet since it hasn't been compiled.
+
+[L5 ASSISTANT]
+---
+
+# Space Tones App — Current State Audit (Nov 24, 2026)
+
+---
+
+## Section 1 — Can it be installed on the phone today?
+
+**No. The app cannot be installed, or even compiled, right now.**
+
+Three things are in the way:
+
+1. **Flutter is not on this Mac.** Flutter is the framework that turns the code into a real app. Without it, nothing can build. (`STATUS.md` → App Build State table: "Flutter SDK: NOT installed")
+
+2. **The iOS and Android project folders don't exist.** Flutter needs to generate the platform-specific files (`android/` and `ios/`) before it can build for a phone. The folder `app/android/` and `app/ios/` are both listed as missing in the status. (`STATUS.md` → "Platform folders: MISSING — `flutter create` has never been run")
+
+3. **There is at least one known crash on compile.** The Patches screen file has a broken reference (`loadedEffect`) that would stop the entire build. Because the code has never been run through the compiler, there are likely more errors hiding that haven't been found yet. (`STATUS.md` → "Known error: `loadedEffect` in `patches_screen.dart` / `patches_sheets.dart`"; `CLAUDE.md` bottom note)
+
+**What it would take:** Install Flutter SDK, run one setup command to generate the platform folders, fix the known compile error (and any others that surface), then build and deploy to a phone. Best estimate from the project's own plan: about 1.5 hours of setup work before you can even boot the app. (`STATUS.md` → V1 Effort Estimate, Task T1)
+
+---
+
+## Section 2 — Would it connect to the amp?
+
+**It would physically pair over Bluetooth, but would never actually talk to the amp in a useful way.**
+
+**What would work:**
+
+- Scanning would find the amp. The scan logic is real and wired to the UI. (`connection_state.dart` lines 118–149 — `startScan()` calls the real Bluetooth scanner)
+- Physical pairing would succeed. The connect code calls the real Bluetooth connect method and waits for a result. (`connection_state.dart` lines 165–174 — `await _bleMidiService.connect(deviceId)`)
+- Incoming MIDI data would be received and passed to a parser. (`connection_state.dart` line 177 — `_rxSub = _bleMidiService.onMidiReceived.listen(_parser.process)`)
+
+**What would NOT work after pairing:**
+
+- **The app would never ask the amp "what preset are you on right now?"** After connecting, there is no code that sends the initial request to read the amp's current state. The screen would show blank/default values instead of whatever the amp actually has loaded. (`amp_state.dart` — no post-connect fetch call anywhere; `CLAUDE.md` B3 notes missing NR page fetch)
+- **Firmware detection is faked.** The moment the Bluetooth connection succeeds, the app immediately marks itself as "connected to NAM firmware" without ever asking the amp to confirm this. (`connection_state.dart` line 183 — `isNamFirmware: true` hardcoded, no NP 00 query)
+- **Battery level and firmware version would always show "--."** The code has a comment saying these will be filled in later by a reply from the amp, but no code exists to request or handle that reply. (`connection_state.dart` lines 182–183 comment; `amp_screen.dart` line 95 battery display)
+- **NAM protocol messages would all be silently rejected.** Every command related to loading a NAM capture, fetching a preset, or saving is missing two required header bytes, has no 7-bit data encoding, no authentication token, and no checksum. The amp would receive them and discard them without responding. (`CLAUDE.md` B2 — wrong SysEx prefix, no pack7 / nonce / CRC; `nam_protocol.dart`)
+
+---
+
+## Section 3 — What can the user actually do in the app UI today?
+
+*(This section assumes the app has been successfully compiled and launched. All interactions are described; "real" means data or commands actually reach the amp.)*
+
+---
+
+### Tab 1: Amp Screen — ✅ Renders and is interactive; most actions are local-only
+*(`amp_screen.dart`)*
+
+**Header bar**: Renders correctly. Shows "SPACE TONES" title, a Bluetooth icon (dim = disconnected; teal glow = connected), and a battery percentage. The battery would always show "--" because the app never requests battery level from the amp. (`amp_screen.dart` line 95)
+
+**Patch header panel** (collapsed): Shows a slot number badge (1–7), the preset name, a STOCK/UNSAVED/SAVED label, and a mini volume slider. All render correctly with the Boss dark style.
+- **Volume slider**: ✅ **Real.** Moving it sends the correct MIDI command (CC 73) to the amp. If connected, the amp volume actually changes. (`amp_screen.dart` lines 313–318; `amp_state.dart` `setMasterVolume`)
+- **Tuner button**: Shows a "Tuner — coming soon" pop-up. No tuner exists. (`amp_screen.dart` lines 326–334)
+- **Expand/collapse**: The panel slides open smoothly with a 200ms animation. Works as designed. (`amp_screen.dart` lines 358–366 `AnimatedSize`)
+
+**Patch header panel** (expanded):
+- **Rename field**: Tapping the preset name opens a dialog where you can type a new name (up to 16 characters). It updates the name in the app only — does not send anything to the amp. (`amp_screen.dart` `_showRenameDialog`, `amp_state.dart` `renamePreset`)
+- **"SAVE TO AMP" button**: Shows a "Saving to amp…" pop-up. Does NOT actually save. The button's handler is a placeholder `SnackBar`. (`amp_screen.dart` lines 420–431)
+- **"SAVE TO PHONE" button**: Shows a "Saved to phone" pop-up. Does NOT actually save. Same placeholder. (`amp_screen.dart` lines 435–444)
+
+**Signal chain**: Shows colored blocks for each effect in the chain. Tapping a block selects it for parameter editing. The chain is populated from the app's default empty state — it does not reflect what is actually loaded on the amp. (`amp_screen.dart` `_SignalChainModule`)
+
+**Effect editor**: Renders below the chain for the selected block. Shows parameters, but they come from the app's internal defaults, not from the amp.
+
+**Bank strip (slots 1–7)**: ✅ **Tappable and partially real.** Tapping a slot highlights it in teal and sends a MIDI program change to the amp. If connected, the amp will switch to that preset. However, after sending the switch command, the app never reads back the new preset's data — the UI stays showing the previous (default) values. (`amp_screen.dart` lines 619–647; `amp_state.dart` `selectBankSlot` → `switchPreset`)
+
+**MATCH LEVELS button**: Shows "Match levels — coming soon." No function. (`amp_screen.dart` lines 651–658)
+
+---
+
+### Tab 2: Patches Screen — ❌ Would not compile
+*(`patches_screen.dart`, `patches_sheets.dart`)*
+
+Has a known broken reference that stops the entire app build. Even if fixed, the patch list would always be empty: the local database (Hive) is never opened and no presets are fetched from the amp. (`STATUS.md` App Build State; `CLAUDE.md` stubs section)
+
+---
+
+### Tab 3: NAM Library Screen — ✅ Renders; browsing appears to work, downloads do nothing
+*(`nam_library_screen.dart`, `tone3000_browse_sheet.dart`, etc.)*
+
+The screen renders with sections for browsing NAM captures and stock effects. The Tone3000 catalog client code is real (OAuth, catalog fetch, download logic all exist), so browsing would show actual NAM captures from the cloud catalog. However, any download would appear to succeed but the bytes are thrown away — nothing is stored on the phone or sent to the amp. Any "load to amp" action fakes success without sending anything. (`CLAUDE.md` stubs section — `nam_library_state.dart` "download bytes discarded; device ops fake success")
+
+---
+
+### Tab 4: Drums Screen — ✅ Renders; would never make sound
+*(`drums_screen.dart`)*
+
+The screen renders. However, the V5 r9 firmware running on this amp does not process drum audio — the drums feature was removed from this firmware. Even if everything else worked perfectly, no drum sounds would come out of the amp. The project plan says this tab should be hidden when the amp identifies as SPCNAM01. (`STATUS.md` Drums screen row; `CLAUDE.md` never-do rule #12)
+
+---
+
+### Tab 5: Settings Screen — ✅ Renders; mostly placeholder
+*(`settings_screen.dart`, `settings_modules.dart`)*
+
+Renders. Any setting that depends on reading the amp's firmware info (version number, model, capability flags) would show blank because the app never sends the firmware identity query after connecting. Toggle switches would update local in-app state only. (`CLAUDE.md` stubs section)
+
+---
+
+## Section 4 — Calibration mismatches (app vs. amp)
+
+These are specific places where the app would send wrong data or misread the amp.
+
+**1. Master volume writes to the wrong byte.**
+If you save a preset, the app writes the volume value into byte slot 100 of the preset record. The amp reads master volume from byte slot 84. Byte slot 100 is the first character of the preset name. Result: saving would corrupt your preset name and the amp's volume would not change.
+*(`preset.dart` — `_masterVolumeOffset = 100`; correct value per `CLAUDE.md` is 84)*
+
+**2. Preset records are 3 bytes too short.**
+The app reads and writes 125-byte preset records. The amp uses 128-byte records. Any preset sent to the amp would be 3 bytes short, cutting off the NAM marker at the end and corrupting the preset slot.
+*(`preset.dart` — `_presetLength = 125`; correct value per `CLAUDE.md` is 128)*
+
+**3. The NAM marker is looked for in the wrong place.**
+To determine whether a slot is a NAM preset, the app checks bytes 33–34. In the r9 firmware on this amp, the NAM marker lives at bytes 125–127 (it was moved in the r9 update). Result: the app would never correctly identify a NAM preset — every slot would appear to be a stock amp preset.
+*(`preset.dart` — `_namMarkerOffset = 33`; correct value per `CLAUDE.md` is 125)*
+
+**4. Saving a preset erases all unmodeled fields.**
+The save function builds a fresh blank buffer and only fills in the fields the app explicitly knows about. Every field it doesn't model — reverb tail, cab IR selection, dozens of effect parameters — gets zeroed out. Saving would silently wipe parts of your preset.
+*(`preset.dart` `toBytes()` — per `CLAUDE.md`: "zeroes the buffer from scratch — must preserve bytes read")*
+
+**5. All NAM protocol commands are structurally invalid.**
+Every N-family SysEx message (used for loading captures, fetching presets, saving, etc.) is missing 2 required header bytes, is not encoded in the required 7-bit format, has no authentication nonce, and has no checksum. The amp would receive these messages and silently discard every one.
+*(`nam_protocol.dart` N-family builders; `CLAUDE.md` B2 — "missing `04 02`, no pack7, no nonce, no CRC")*
+
+**6. NAM mix defaults to 50% instead of 100% (full wet).**
+When the app creates a NAM tone setting, the mix parameter starts at 50 out of 100. The correct neutral value is 100 (fully processed signal). At 50, your NAM preset would sound like half stock amp and half neural model — an unintended blended tone.
+*(`nam_protocol.dart` `NamToneParams.level`; `CLAUDE.md` — "mix neutral is 100 not 50")*
+
+**7. Preset saves use the wrong save command.**
+When saving to the amp, the app sends an EEPROM write command. V5 firmware does not use EEPROM for preset recall — it uses a different command (NS op2). The save would appear to succeed, but the next time you switch presets on the amp, the change would be gone.
+*(`CLAUDE.md` B6 — save path uses EEPROM-only write "not NS op2")*
+
+**8. Effect bypass commands go to the wrong firmware slot.**
+When you tap a chain block to bypass it, the app uses that block's position in its own internal list as the MIDI CC number. The amp's firmware has a fixed numbering for its effects (Wah=0, Compressor=1, EFX=2, Amp/NAM=3, EQ=4, Gate=5, Mod=6, Delay=7, Reverb=8, Cabinet=9, etc.), and the app's internal order doesn't match it. So bypassing Reverb might send the bypass command to EQ, and vice versa.
+*(`amp_state.dart` `bypassSlot` — uses `slot.slotType.index`; `CLAUDE.md` — "EffectSlotType order does not map to firmware nodes 0–10")*
+
+---
+
+## Section 5 — What would actually work end-to-end if someone built and ran it?
+
+Assuming Flutter is installed, the compile errors are fixed, and the amp is connected over Bluetooth:
+
+**Would genuinely work:**
+
+- ✅ **The app launches** and shows the full Boss-styled dark UI with all 5 tabs navigable. Fonts, colors, and layout are correct and finished. (`router.dart`, `main.dart`, `boss_theme.dart` — confirmed real and complete)
+
+- ✅ **Bluetooth scanning finds the amp.** The scan logic is real. (`connection_state.dart` `startScan`)
+
+- ✅ **Physical Bluetooth pairing succeeds.** The app establishes a real BLE connection. (`connection_state.dart` `connect`)
+
+- ✅ **Switching preset slots works.** Tapping any of the 7 slot buttons in the bank strip sends a real MIDI program change, and the amp switches to that preset in response. This is fully end-to-end. (`amp_screen.dart` bank strip; `amp_state.dart` `selectBankSlot` → `switchPreset` → `MidiProtocol.programChange`)
+
+- ✅ **The master volume slider controls the amp.** Moving the VOL fader sends the correct MIDI message (CC 73), and the amp adjusts its output volume in real time. (`amp_state.dart` `setMasterVolume` — correct CC and value range)
+
+- ✅ **NAM tone knobs (Gain, Bass, Mid, Treble, Level) control the amp in real time.** Adjusting these sends the correct MIDI messages on the correct channels with correctly enforced value limits. The amp responds. (`amp_state.dart` `setNamTone` — correct CCs 23, 25, 26, 27, 28 with correct clamps)
+
+- ✅ **Local undo/redo works.** Any change made in the app can be undone and redone up to 50 times. This is purely in-app with no amp interaction, but it is real and functional. (`amp_state.dart` undo/redo stack)
+
+**Would NOT work:**
+
+- ❌ The app shows blank preset data (never reads the amp's state after connecting)
+- ❌ NAM capture loading and uploading is silently rejected (wrong protocol framing)
+- ❌ Saving a preset appears to succeed but is ignored by the amp (wrong save command)
+- ❌ Effect bypass commands hit the wrong slots
+- ❌ Patches screen doesn't compile
+- ❌ Drum sounds don't play (firmware doesn't support it)
+- ❌ Battery level and firmware version always show blank
+- ❌ Any downloaded NAM capture is thrown away (storage is a stub)
+
+**Bottom line:** You could launch the app, pair with the amp, tap through its 7 preset slots, and move the volume and NAM EQ knobs to hear real-time changes on the amp. That is the full extent of working end-to-end functionality. Everything else — reading amp state, browsing presets, saving, uploading captures, the effect chain, the patches library — either shows nothing or fails silently.
+
+---
+
+Now let me compile the final report based on all the files I've read. I'll structure it as the 5 sections requested.
+
+[L5 ASSISTANT FINAL_SUMMARY]
+Here is the complete 5-section plain-English audit of the Space Tones app as it stands today:
+
+- **Section 1 (Installation):** Cannot be installed — Flutter SDK missing, iOS/Android platform folders don't exist, and there's at least one known compile error. Minimum ~1.5 hours of developer setup before first launch.
+- **Section 2 (BLE Connection):** BLE scanning and physical pairing would work (the connection state code is wired up), but the app never reads amp state after connecting, firmware detection is faked, and all NAM protocol messages are structurally malformed so the amp rejects them silently.
+- **Section 3 (UI):** The Amp screen renders fully and is interactive. Volume slider and bank slot buttons are the only controls with real end-to-end effect. Save buttons, patch header, and effect editor are UI-only stubs. Patches screen won't compile. NAM Library renders but discards downloads. Drums screen renders but firmware doesn't process drums on V5 r9.
+- **Section 4 (Calibration mismatches):** 8 specific mismatches documented — wrong master volume byte (p[100] vs p[84]), 3-byte short preset records, NAM marker at wrong position (byte 33 vs byte 125), save zeroes all unmodeled fields, N-family SysEx structurally invalid, NAM mix defaults to 50 not 100, wrong save command (EEPROM vs NS op2), and effect bypass CCs go to wrong firmware slots.
+- **Section 5 (What actually works):** App launch + navigation, BLE scan/connect, switching the 7 preset slots (sends real PC), master volume slider (sends real CC 73), and NAM EQ knobs (sends real CC 23/25–28). Everything else silently fails.
+
+[L6 ASSISTANT]
+Here is the complete audit. A few notes on what the code actually shows vs. the stated blockers:
+
+- **B3 is partially resolved in the current code.** `connection_state.dart` lines 106–108 do instantiate `BleMidiService(ReactiveBleAdapter())`, and `startScan`/`connect`/`onMidiReceived` are all wired — this is more progress than the STATUS.md (written Nov 20) records. The remaining BLE gaps are higher up: no post-connect preset fetch, hardcoded firmware detection, and no SysEx reassembly in the parser.
+
+- **B5 is also partially resolved.** The bank strip in `amp_screen.dart` line 621 is tappable and does call `selectBankSlot`, which does send a real MIDI program change. The amp would switch presets in response. The STATUS.md says "not tappable, no PC ever sent" — that was true when it was written but the code has since been updated.
+
+- **B1, B2, and B6 remain fully in force** — the preset byte offsets, N-family SysEx framing, and save command are all wrong in the current files.

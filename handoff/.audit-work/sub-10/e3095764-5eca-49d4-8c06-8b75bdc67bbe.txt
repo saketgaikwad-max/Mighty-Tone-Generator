@@ -1,0 +1,451 @@
+# SOURCE: subagent of 10-2026-11-10-web-app-mockups-design-feedback: e3095764-5eca-49d4-8c06-8b75bdc67bbe.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/2cf22aee-7842-43df-820e-3f0ecda1a416/subagents/e3095764-5eca-49d4-8c06-8b75bdc67bbe.jsonl
+
+[L1 USER]
+<timestamp>Tuesday, Nov 10, 2026, 3:47 PM (UTC+5:30)</timestamp>
+<user_query>
+You are doing a firmware change analysis for the Space Tones project. The goal is to answer a specific question: given the firmware binary NGA30W_SPCNAM01.bin and the known headers/symbols from prior research, what changes are needed to the firmware to support three new app-driven features, how hard are those changes, and what are the token/time/risk estimates?
+
+---
+
+## CONTEXT
+
+Project: NUX Mighty Space guitar amp running custom firmware SPCNAM01. The firmware adds NAM (Neural Amp Modeler) support to the stock NUX amp. Binary already built and verified at 34/34 checks, 97% confidence.
+
+The Flutter app (Space Tones) is being built in parallel. Based on user clarifications, the signal chain architecture has evolved:
+1. ALL signal chain slots = NAM captures from TONE3000 (no stock NUX DSP effects at all)
+2. A firmware-baked Parametric EQ block (4 bands, each: freq/gainDb/Q)
+3. App-driven 'optimize chain' command that reorders slots
+
+---
+
+## FILES TO READ (read ALL of these)
+
+1. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/BUILD-STATUS.md`
+2. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/VERIFICATION-REPORT.md`
+3. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md`
+4. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V2.md` (if it adds context)
+5. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-MOD-RESEARCH.md` (if exists)
+6. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/port-provenance.json`
+7. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/artifacts/reclaimed-overlay-audit.json`
+8. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FEASIBILITY-ANALYSIS.md`
+9. Any other files in `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/mighty-nam-space-generated/research/` that look relevant (list the directory, then read the most relevant 3-4 audit/probe files)
+
+Also look at the app's protocol files for context on what commands the app already supports:
+- `/Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/nam_protocol.dart`
+- `/Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/protocol/midi_protocol.dart`
+
+---
+
+## QUESTIONS TO ANSWER
+
+For each of the three firmware changes below, provide:
+
+### Change A: All-NAM signal chain (remove stock NUX DSP, support chained NAM captures in all 11 slots)
+Currently: 1 dedicated NAM slot + stock NUX DSP effects in the other 10 slots
+Target: All 11 slots can run NAM captures (or be empty). Stock NUX DSP removed.
+
+- **What firmware changes are needed?** (be specific: overlay patches, new SysEx handlers, memory layout changes)
+- **What headers/symbols are already known** that help? (from the research files)
+- **Difficulty**: Easy / Medium / Hard / Very Hard
+- **Confidence we can do it without bricking the device**: %
+- **Estimated token cost** (Claude API tokens to implement, roughly): e.g. ~50K tokens
+- **Estimated time** (wall-clock): e.g. ~2 hours agent time
+- **Risks**: what could go wrong
+
+### Change B: Firmware-baked Parametric EQ (4-band PEQ with freq/gain/Q per band, controlled via SysEx from app)
+Currently: EQ exists in stock NUX as a fixed-frequency graphic EQ
+Target: A new parametric EQ block that accepts per-band {freq_hz, gain_db, q} via SysEx, implemented in firmware DSP
+
+- Same analysis structure as above
+
+### Change C: Chain reorder command (app sends a SysEx command specifying the new slot order)
+Currently: Chain order may be partially configurable
+Target: App can send a full 11-slot reorder command, firmware applies it in real time
+
+- Same analysis structure as above
+
+---
+
+## OUTPUT FORMAT
+
+Return a structured markdown report with:
+1. A summary of what firmware capabilities are already in place
+2. Per-change analysis (A, B, C) with the fields above
+3. An overall rollup table:
+   | Change | Difficulty | Confidence | Est. Tokens | Est. Time | Top Risk |
+4. A recommended sequencing: which changes to tackle first and why
+5. Any gotchas from the research files that aren't obvious
+
+Be honest about uncertainty — if the research files don't provide enough info to be confident about a number, say so and give a range.
+
+Do NOT modify any files. This is read-only analysis. Return the full markdown report as your response.
+</user_query>
+
+[L2 ASSISTANT]
+Let me read all the relevant files to do a thorough firmware change analysis.
+
+[L4 ASSISTANT]
+Now let me also check some of the research files to understand the memory layout and what's available in the firmware.
+
+[L5 ASSISTANT]
+Now let me read a few key audit files to understand the reclaimed regions and stock chain firmware details.
+
+Now I have a very comprehensive picture. Let me also read a couple of the key research audit files to understand the memory layout and key research findings.
+
+[L6 ASSISTANT]
+Now I have a very comprehensive picture of the firmware project. Let me synthesize all the information into a detailed markdown report.
+
+Key findings from all the files:
+
+1. **Current firmware state**: SPCNAM01 is verified (97% confidence, 34/34 checks), currently has:
+   - 1 NAM slot (amp model) + 10 stock NUX DSP effects
+   - 7 NAM captures baked in
+   - Two injection regions: retired_audio (392 bytes), nam_engine (5,076 bytes)
+   - Hooks: amp_process (0x5460), amp_init (0x5672), bank_service (0x568a), preset_select (0x73d0), and more
+I'm checking the firmware's descriptor table and hook architecture next, then looking at what Change A would require. The feasibility doc calls the all-NAM chain a misconception, since NAM captures only replace the amp slot while the other effects stay stock. So the real question is whether 11 NAM slots can be achieved at all.
+
+Working out what 11 NAM slots would cost in memory: the injection regions are only about 5.5 KB combined, and each A2-Lite capture runs to roughly 7.5 KB before counting the NAM engine's working memory. Scaling the 84 KB per-model state up to eleven simultaneous captures would come to roughly 924 KB, which is a serious fraction of the board's 2 MB SRAM. I also need to check whether the seven baked-in captures sit in flash, since that changes the picture.
+
+Working through the sizes now: a 7,484-byte capture plus the NAM engine's working memory means scaling to 11 at once would be far too large for the board's SRAM. Checking whether the baked-in captures live in flash, and whether the question is really about the chain slots rather than simultaneous models, since only one NAM model runs per preset.
+
+Now I'm working through the chain requirement: the target asks for all 11 slots to run NAM captures in series, and each added capture would roughly add its own CPU cost, which comes to hundreds of percent of the budget at about 44.5% per capture. That makes an all-NAM chain physically impossible on this hardware.
+
+Checking whether all eleven slots could run NAM at once, since each capture costs roughly 44.5% of the CPU budget, so even two or three chained models would likely overrun the audio deadline. The more workable reading is N flexible slots where any one can host a capture within the available budget, though that still needs a real redesign.
+
+Physically, 11 serial NAM models is out of reach, since at roughly 44.5% CPU each the chain would need about 490% of the budget. So the more realistic reading is that the whole chain could be one NAM capture that bakes in the amp and cab together, with each slot holding a different capture.
+
+Checking whether "all 11 slots" means every slot could host a NAM capture at once, or only that each slot can be swapped to one, since the CPU cost per capture decides which reading is possible.
+
+I'm now weighing whether 2-3 small NAM models could fit, since two of the current A2 Lite captures would already use about 89% of the CPU and leave little headroom. I'm also looking at which slots could realistically hold a capture, like gate, drive, or amp, and at how the stock effects would be handled in those positions.
+
+Now I'm weighing what a multi-NAM chain would demand: stripping out the stock DSP path, building a new dispatch loop, budgeting RAM for several models at once, and reworking the preset format and SysEx so each slot can name its own model. The CPU limit looks like the binding constraint, so I'm checking which combinations are feasible rather than assuming all 11.
+
+I'm checking how much room the injection regions actually have, since the 5,468 bytes I've been counting may be only part of the picture. The build output shows a much larger ELF than those two regions would suggest, so I'm re-reading the linker layout in the build status file to see where the real limits are.
+
+Now I'm checking the linker memory regions: the flash areas for code and audio body, the RAM state region, and a bank code region of about 20 KB. The verification report lists the new bank text at roughly 20,153 bytes, which I need to compare against that bank code limit.
+
+Now I'm checking the linker regions against the verification numbers: the bank text is about 20,153 bytes, close to the 20,480-byte BANKCODE limit. The bank storage, which is separate, is where the NAM captures would have to live.
+
+Now I'm checking where the NAM captures physically live: the research doc puts the preset bank in flash at 0x30384000 to 0x303a0000, with seven presets stored twice each at 8 KB per copy, which accounts for the roughly 114 KB that was cleared.
+
+Now I'm weighing the all-11-slots request against the hardware limits: if every slot ran a NAM capture in series, the CPU cost would be around 490% of budget, so that reading is out. The workable version is up to two or three active NAM slots, with the other positions staying empty or stock, and only the active ones drawing CPU. Turning to Change B, the firmware-baked parametric EQ, next.
+
+Next I'm looking at the parametric EQ option for the second change. The feasibility notes say a true adjustable-frequency, gain, and Q EQ would need firmware changes, since the current EQ slots are fixed graphic bands. A small IIR biquad per band looks like it would fit in the available space, and the existing SysEx command pattern could be extended to carry the new settings.
+
+The reorder piece looks mostly covered already: the app's setSlotOrder() sends the moduleLink command, and the 11 LINK bytes exist in the preset. What I still need to pin down is whether the firmware applies that order live, without a save and reload.
+
+Next I'm listing what the firmware already has in place: a single NAM engine slot, the hooking mechanism, a set of custom SysEx command families, seven capture slots in flash, and the existing High/Low Cut EQ, with the stock NUX chain left intact. The reorder path is also already defined through the moduleLink command, so the open question is only whether it applies live or needs a preset save.
+
+Now I'm weighing the CPU cost of running several NAM models at once: about 89% for two, and anything beyond that overruns the audio deadline. The whole all-slots idea looks infeasible as stated, so I'm now considering a scaled-down version.
+
+Now I'm listing the concrete changes a multi-NAM chain would need: rerouting the audio dispatch loop, enlarging model storage, remapping presets and SysEx, stripping the stock DSP calls, and finding space for the extra model states.
+
+Now I'm settling on the limits for the NAM slots: the injection space and the CPU budget keep this to two or three active captures at a time. For the parametric EQ, I'm estimating the work at medium-hard difficulty, with a fairly high chance it works without bricking the device.
+
+Now I'm sketching the parametric EQ: four small biquad filters, each with its own frequency, gain, and Q, plus a new SysEx command to set those twelve values. I'll need to find room for that code within the injection regions, which already hold the cut EQ.
+
+Now I'm looking at the existing High/Low Cut filters, which take up a few kilobytes of the injection space, and weighing whether a four-band biquad EQ could fit alongside them.
+
+I'm checking whether the firmware applies the new chain order immediately or only when a preset is saved, and whether all eleven slots can actually be reordered. The protocol path already exists, so the open question is how the firmware handles it at runtime.
+
+Now I'm weighing whether the firmware applies the new chain order live or only when a preset is saved. If it's the real-time path, the reorder change is easy and mostly app-side; if not, it needs hot-swap logic in the audio dispatch. Either way the protocol and preset format already support it, so the risk looks low. Next I'm sizing up the all-NAM chain change, which needs heavier firmware work across the audio loop, RAM layout, and injection space.
+
+Now I'm putting rough effort and confidence estimates on the three changes: Change A at 200-400K tokens and 8-16 hours, Change B at 80-150K tokens and 3-5 hours, and Change C at 30-60K tokens and 1-2 hours.
+
+Next I'm writing up the conclusions, starting with the point that the all-11-NAM-slots idea can't run as stated. Even two chained captures push the CPU to around 89%. I also want to flag a couple of gotchas from the research: the descriptor table at 0x1da60 would need rework to allow multiple NAM models, and the stock overlay regions might be needed by boot code, so removing the stock DSP path is not free.
+
+I'm noting that the app already has a way to send the FX slot settings, and the SysEx builder could be extended with new command families for the parametric EQ. That would mean new state classes and command entries on the app side. I also want to record the firmware's BANKCODE region size, 20,480 bytes, since that bounds how much new code can fit.
+
+Now I'm adding up the compiled object sizes to see how much of the firmware actually fits in the 20KB BANKCODE region, since the total across all files is far larger than that.
+
+Now I'm checking the linker numbers, because the sizes don't add up. The 20 object files total around 87KB, yet BANKCODE is only 20KB, and CODE and AUDIO_BODY are tiny. Either many of those objects never get linked in, or they land somewhere else.
+
+Now I'm checking the memory numbers: BANKCODE holds about 20KB, and the code that already lives there leaves roughly 300 bytes spare. A 1-2KB biquad EQ would push that past the limit, so Change B only fits if some existing code moves out or gets trimmed.
+
+Checking the memory figures against the firmware docs: BANKCODE gives 20,480 bytes, and the verification report puts the new bank code at 20,153, which leaves only about 327 bytes free.
+
+Now I'm checking the memory budget for the PEQ: the STATE region holds the 84KB of NAM weights plus other runtime state, and the four biquad stages would need only a little RAM. The real squeeze is code, since the four filter stages and coefficient math would land in BANKCODE, which has only about 327 bytes spare.
+
+I'm weighing whether a PEQ's added code, roughly 500 to 1000 bytes, could fit in the 327 bytes left in BANKCODE. It can't as things stand, so I'm considering either tighter optimization, reusing the existing CMSIS-DSP routines, or moving some of the code into the larger flash CODE region.
+
+I'm checking the linker memory map now, and the flash regions that were reclaimed from the retired amp models are the next thing to look at.
+
+Next I'm checking whether the other retired regions could be reclaimed too, since the research doesn't list any beyond the seven already found. For RAM, the current injection uses about 110KB of state, so running two NAM models would need roughly 170KB, which should still fit in the available SRAM.
+
+Now I'm checking the app's CLAUDE.md, where the signal chain already has eleven slots and the NAM slot pulls captures from TONE3000. The firmware is the piece that needs to catch up to that design.
+
+I'm wondering whether the TONE3000 API has been documented or reverse-engineered since the feasibility analysis, since that changes how much of the app side I can rely on. Now I'm turning to the BANKCODE limit again, and I'm wondering whether reclaiming more of the flash overlays could make room for new code.
+
+Changes A and B are tied together: removing the stock DSP path would free overlay regions that could hold the PEQ code. Change C is largely covered by the existing protocol. So the order I'd suggest is C first, then B with careful space planning, and A last since the CPU budget constrains it hard.
+
+[L7 ASSISTANT]
+Here is the full firmware change analysis report:
+
+---
+
+# SPCNAM01 Firmware Change Analysis — Space Tones Project
+
+**Date:** 2026-11-10  
+**Firmware:** `NGA30W_SPCNAM01.bin` (15,009,675 bytes, SHA-256: `e2ea106...`)  
+**Verification:** 97% confidence, 34/34 checks, SAFE TO FLASH  
+**Analysis basis:** BUILD-STATUS.md, VERIFICATION-REPORT.md, HANDOFF-V2/V3, FEASIBILITY-ANALYSIS.md, reclaimed-overlay-audit.json, port-provenance.json, nam_protocol.dart, midi_protocol.dart, and select research audits  
+
+---
+
+## 1. What Firmware Capabilities Are Already In Place
+
+| Capability | Status | Location |
+|---|---|---|
+| NAM A2-Lite inference engine (1 slot) | ✅ Live | BANKCODE @ 0x2030f000, 20,153 bytes |
+| Cortex-M7 hook patches (13 total) | ✅ Live | amp_process, amp_init, bank_service, preset_select + 9 more |
+| NAM SysEx families (NL, NG, NF, NS, NA, NU, NO, NB, NP) | ✅ Live | sysex_codec.cpp, reply_transport.cpp |
+| 7 NAM capture slots in flash | ✅ Live | 0x30384000–0x303A0000 (7 × 8,192 bytes, with shadow copies) |
+| MPL1 binary model upload protocol | ✅ Live | model_receiver.cpp |
+| High/Low Cut EQ (cut_eq) | ✅ Live | cut_eq.cpp (4,624 bytes), cut_eq_runtime.cpp (1,736 bytes) |
+| Full stock NUX DSP chain (gate→reverb) | ✅ Live | stock_chain_firmware.cpp, fx_blocks.cpp, fx_runtime.cpp |
+| Chain reorder protocol (moduleLink SysEx + 11 LINK bytes) | ✅ Live | active_chain.cpp, preset bytes 89–99 |
+| Preset bank save/recall (NS SysEx) | ✅ Live | preset_bank.cpp, preset_runtime.cpp |
+| Tuner (NU SysEx) | ✅ Live | tuner.cpp |
+| Looper (NO SysEx) | ✅ Live | (from NAMLNK29 feature set) |
+| BLE MIDI + USB audio stack | ✅ Identical to stock | Untouched identical region (98.96%) |
+
+### Critical Memory Layout (Already Established)
+
+| Region | Address | Capacity | Used |
+|---|---|---|---|
+| `AUDIO_BODY` (flash, hook trampolines) | 0x1e8fc–0x1ea84 | 392 bytes | ~392 bytes |
+| `CODE` (flash, nam_engine entry/hooks) | 0x1f35c–0x20730 | 5,076 bytes | ~5,076 bytes |
+| `BANKCODE` (RAM, main runtime code) | 0x2030f000, len 0x5000 | 20,480 bytes | **20,153 bytes (~327 bytes free)** |
+| `STATE` (SRAM, model weights + state) | 0x202e4020, len 0x2afe0 | 110,560 bytes | ~84KB for NAM + overhead |
+| NAM capture flash bank | 0x30384000–0x303A0000 | 114,688 bytes | 7 × 8,192 bytes |
+| Stock DSP overlays (40 blocks × 4KB) | 0x300d0000–0x30128000 | 163,840 bytes | Active stock DSP effects |
+| Descriptor table | 0x1da60 | (32 bytes/model × 29+ entries) | Known, 7 reclaimed models mapped |
+
+**⚠️ CPU Budget (hard constraint):**  
+1 × A2-Lite NAM model = **~44.5% Cortex-M7 CPU** at 48kHz / 8-sample blocks.  
+Budget for 2 models in series ≈ 89%. 3 models ≈ 134% → exceeds deadline → **timing-fault mute guard fires** (audio silenced, no audio glitch — but no sound).
+
+---
+
+## 2. Change A — All-NAM Signal Chain
+
+> *Currently: 1 dedicated NAM slot + stock NUX DSP effects in the other 10 slots*  
+> *Target: All 11 slots can run NAM captures (or be empty). Stock NUX DSP removed.*
+
+### ⚠️ Critical Reality Check First
+
+**Running 11 NAM captures simultaneously in series is physically impossible.** Each A2-Lite model consumes ~44.5% CPU. 11 × 44.5% = ~490% of available cycles — the timing-fault mute guard would fire on the first audio block. Even 3 models in series is risky (134% theoretical load). The realistic target is **2 configurable NAM positions with the third as an optional "low-headroom" slot**, with all other positions being empty (bypass). The "11 slots" becomes "11 configurable slot *positions*, but max 2–3 occupied with active NAM captures."
+
+### What Firmware Changes Are Needed
+
+1. **Redesign `active_chain.cpp`** — currently dispatches one NAM slot + stock DSP. Needs to become a variable-depth loop: for each occupied NAM slot in chain order, run the corresponding model. Bypass empty slots. Total rewrite of the audio dispatch inner loop.
+
+2. **Multi-model RAM layout** — `STATE` region at 0x202e4020 currently holds one NAM model's 84KB state. For 2 simultaneous models: ~168KB needed. Fits within the available SRAM (Mighty Space has ~2MB total; `STATE` capacity is 110,560 bytes, which is insufficient for 2 models as currently dimensioned — the STATE region linker script would need to be enlarged).
+
+3. **Extend the NAM flash bank** — 7 slots at 0x30384000 currently. For 11 configurable slots: would need ~90KB (11 × 8,192 = 90,112 bytes, plus shadow copies = 180KB). The existing allocation is 114,688 bytes, so 11 models with shadows (180KB) would require finding an additional ~65KB of flash. This likely requires reclaiming additional retired firmware regions not yet identified — no audit covers this.
+
+4. **New preset format for multi-NAM** — the 125-byte preset format maps the 11 LINK bytes to slot types. For multi-NAM, each slot needs a NAM model index (0–10), not a stock effect type (0–127). This breaks backward compatibility with the existing preset format entirely. New SysEx commands required for slot-to-capture assignment (a natural extension of the existing NG or NF families).
+
+5. **Remove/bypass stock DSP dispatch** — `stock_chain_firmware.cpp` calls the stock NUX DSP overlay system. For pure NAM: replace stock slot handlers with no-op stubs. The 40 stock DSP overlay blocks (~163KB of flash) become reclaimed space — **this is actually valuable for step 3 above**, as repurposing some DSP overlays provides the flash space for more NAM model slots.
+
+6. **New SysEx commands** (extend existing NG/NF patterns):
+   - `setSlotCapture(slotIndex, captureIndex)` — assign NAM capture to chain position
+   - `querySlotCapture(slotIndex)` — read current assignment
+   - Extend NS save/recall to include multi-capture slot assignments
+
+7. **Descriptor table at 0x1da60** — currently maps 7 reclaimed AMP model indices to entry/end address pairs. For multi-NAM, this table structure needs extension to support dynamic slot→model mappings at runtime.
+
+8. **BANKCODE space problem** — only ~327 bytes free. A multi-NAM chain dispatch adds meaningful code (slot loop, model pointer management, stale-model handling). Minimum viable addition: ~1–3KB. The stock DSP removal in step 5 would free BANKCODE space currently used for DSP dispatch stubs, but the savings are uncertain without a linker map.
+
+### What Headers/Symbols Are Already Known
+
+- `amp_process` hook @ 0x5460 — entry point for entire audio dispatch, completely understood
+- `amp_init` hook @ 0x5672 — NAM engine init, provides model loading path
+- Descriptor table @ 0x1da60 — 32 bytes/entry, fields 6 and 7 are entry/end pointers for each model
+- `active_chain.cpp` and `stock_chain_firmware.cpp` compiled as separate objects — cleanly separable concerns
+- All 169 V3.0.4 → Space relocations resolved (92 VERIFIED, 76 HIGH) — full symbol map available
+- `mpp_fx_before` symbol in ELF — exact address of the stock FX dispatch entry point (useful for bypassing)
+
+### Analysis
+
+| Field | Value |
+|---|---|
+| **Difficulty** | Very Hard |
+| **Confidence (no brick)** | 60–70% |
+| **Confidence (sounds right on first try)** | 35–50% |
+| **Est. token cost** | 300–500K tokens |
+| **Est. wall-clock time** | 12–20 hours agent time |
+
+**Risks:**
+- **CPU budget** — 2 chained NAM models is near the ceiling; audio dropouts under heavy effects (reverb tail + 2 NAM) are likely at some configurations. The timing-fault mute guard prevents hardware damage but produces silence rather than graceful degradation.
+- **Flash reclamation** — finding 65KB+ of additional reclaimed flash requires a new round of binary archaeology on the Space firmware. This is moderately well-understood work but adds ~30–50K tokens and several hours.
+- **STATE region too small for 2 models** — the linker script would need adjustment (extend STATE boundary), which risks colliding with other firmware data structures in SRAM. Without a full SRAM map, this is exploratory.
+- **Backward compatibility** — this change breaks the existing 125-byte preset format, invalidating all saved presets. App must handle both firmware versions.
+- **Scope creep** — "11 NAM slots" almost certainly needs to be scoped down to "max 3 configurable NAM positions" in the firmware, with the app UI abstracting this. Aligning on a realistic hardware limit before starting saves rework.
+
+---
+
+## 3. Change B — Firmware-Baked Parametric EQ
+
+> *Currently: EQ exists in stock NUX as a fixed-frequency graphic EQ + a High/Low Cut filter (from NAMLNK14+)*  
+> *Target: A new 4-band parametric EQ block: app sends per-band {freq_hz, gain_db, q} via SysEx; firmware applies in audio path.*
+
+### What Firmware Changes Are Needed
+
+1. **New DSP module: 4-band biquad IIR filter** — a standard parametric EQ is 4 cascaded biquad stages. On Cortex-M7, the ARM CMSIS-DSP library's `arm_biquad_cascade_df1_f32` runs all 4 stages in ~15–25 CPU cycles per sample at 48kHz. Code size is very small: the CMSIS biquad is ~400 bytes of machine code (already in ROM or linkable), plus coefficient update logic (~200–400 bytes), plus SysEx glue (~300–500 bytes). **Estimated total addition to BANKCODE: 900–1,300 bytes.** This exceeds the current ~327 bytes free.
+
+2. **Space solution** — two options:  
+   a. **Route PEQ code to flash CODE region** — the `CODE` region at 0x1f35c has a declared capacity of 5,076 bytes and is currently used. However, if any of the nam_engine bootstrap code can be moved to BANKCODE (since BANKCODE is RAM-executable), some CODE space may be freed. This requires careful linker script surgery.  
+   b. **Extend BANKCODE** — reclaim additional retired flash region, expand the BANKCODE RAM load area. The stock DSP overlays (40 × 4KB at 0x300dXXXX) are flash-resident; repurposing a few of them could provide storage for an extended BANKCODE image. But this overlaps with Change A's scope.  
+   c. **Piggyback on existing cut_eq** — the existing `cut_eq.cpp` / `cut_eq_runtime.cpp` is already compiled and in BANKCODE. A PEQ can reuse the same biquad infrastructure; the incremental code for adding parametric coefficient calculation may be as small as ~400–600 bytes. With -Oz and careful function reuse, it may fit.
+
+3. **New SysEx command** — extend NamCmd with a new family (e.g., `NQ` = `0x4E, 0x51`) or repurpose unused bytes in the existing NG family. Protocol: 4 bands × 3 params (freq, gain, Q), 7-bit MIDI-safe encoding with scaling.  
+   App-side wire format (12 bytes payload, one SET command):
+   ```
+   [band0_freq_lo, band0_freq_hi, band0_gain, band0_q,
+    band1_freq_lo, band1_freq_hi, band1_gain, band1_q, ... × 4]
+   ```
+   Freq is 2 bytes (up to 16,383 Hz in 7-bit pairs), gain is 1 byte (0–127 → -12 to +12 dB), Q is 1 byte (0–127 → 0.1 to 10.0).
+
+4. **Hook the EQ audio slot** — the current `eqType` CC (CC 4 / slot head) selects which graphic EQ preset runs. A new type index (e.g., type `0x40` = "parametric") would route that slot to the new biquad chain. The stock EQ remains for backward compatibility; PEQ is a new type value.
+
+5. **RAM state: ~100 bytes per preset** — 4 bands × (freq float, gain float, Q float) = 48 bytes coefficients, plus 4 × biquad state (4 floats each) = 64 bytes. Total ~112 bytes added to `STATE` region — easily absorbed within the existing 110KB allocation.
+
+### What Headers/Symbols Are Already Known
+
+- `cut_eq.cpp` / `cut_eq_runtime.cpp` already compiled as ARM Cortex-M7 Thumb-2 objects — same biquad infrastructure, same compiler flags. The linkable symbols from these files provide a template.
+- EQ slot header byte at `PresetIndex.eqHead` (byte 4 in preset) — the type field routing is well-understood.
+- CC 31–42 (`eqPara1–eqPara12`) already mapped — existing graphic EQ uses these; PEQ should use a new SysEx family (not CCs) to avoid conflicts.
+- NamCmd families (NG, NF, etc.) in `nam_protocol.dart` — the pattern for adding a new command family is fully established.
+- `SysExMsg.specCmd` (0x75) + SysCtrl constants — the escape hatch for new firmware-specific commands already exists.
+
+### Analysis
+
+| Field | Value |
+|---|---|
+| **Difficulty** | Medium–Hard |
+| **Confidence (no brick)** | 85–90% |
+| **Confidence (correct audio behavior first try)** | 65–75% |
+| **Est. token cost** | 100–180K tokens |
+| **Est. wall-clock time** | 4–7 hours agent time |
+
+**Risks:**
+- **BANKCODE space** — the ~327 bytes free is the most constraining factor. If PEQ code doesn't fit without extending BANKCODE, an additional flash reclamation mini-project is needed (~30–50K tokens, 2–3 hours) before this change can land.
+- **Coefficient precision** — converting user-friendly {freq_hz, gain_db, Q} to biquad coefficients requires a `design_peaking_eq()` function (or lookup table). This runs on the MCU only when params change (not every audio block), so CPU is not a concern, but the math (~50 lines of C) adds code size and needs to be verified against reference implementations.
+- **SysEx protocol versioning** — adding a new `NQ` command family requires both firmware and app to agree. If the firmware is flashed before the app supports `NQ`, PEQ will simply be unresponsive (safe failure). The reverse (app sends NQ to stock firmware) would be silently ignored — also safe.
+- **Interaction with existing EQ** — if a preset uses the stock graphic EQ type, it should still work. This is a pure "new type value" extension and doesn't break existing behavior.
+
+---
+
+## 4. Change C — Chain Reorder Command
+
+> *Currently: Chain order may be partially configurable via LINK bytes in presets*  
+> *Target: App can send a full 11-slot reorder command; firmware applies it in real time.*
+
+### What Firmware Changes Are Needed
+
+**This is largely already implemented.** The analysis can be short:
+
+1. **Protocol:** `MidiProtocol.setSlotOrder(List<int> order)` already sends `SysExMsg.moduleLink` (0x0D) with the full order list. The 125-byte preset format has 11 LINK bytes at positions 89–99 (`PresetIndex.link1–link11`). The firmware's `active_chain.cpp` module handles this SysEx family (the compiled object is in BANKCODE).
+
+2. **Real-time vs. save-then-reload:** The key unknown is whether `active_chain.cpp` applies the new order immediately on receiving the `moduleLink` SET command, or only when a preset is saved and reloaded. From the module structure, `active_chain.cpp` is designed as a live chain manager (it's hooked into `active_dispatch` @ 0xda00 — a VERIFIED hook). The design intent is real-time. **However, this needs hardware validation** — without flashing the firmware, there's no way to know for certain.
+
+3. **If real-time apply doesn't work:** The fix is small — in `active_chain.cpp`, the `moduleLink` handler needs to signal the audio dispatch to pick up the new order on the next block boundary (a single atomic flag write). This is ~10–20 lines of C, well under 100 bytes of machine code, comfortably fitting in the BANKCODE free space.
+
+4. **Validation guard:** The firmware should validate that the reorder doesn't create an invalid chain (e.g., duplicate slot indices, out-of-range values). This guard may already exist; if not, adding it is straightforward.
+
+5. **App side:** The `NamProtocol` and `MidiProtocol` Dart classes already have everything needed. No app firmware changes are required. The app needs to call `setSlotOrder()` with a 11-element list when the user drags to reorder. This is entirely app-side work.
+
+### What Headers/Symbols Are Already Known
+
+- `active_dispatch` hook @ 0xda00 (VERIFIED) — the live chain dispatch entry point
+- `SysExMsg.moduleLink` = 0x0D — already in `midi_protocol.dart`
+- `MidiProtocol.setSlotOrder()` — already implemented in the app layer
+- `PresetIndex.link1–link11` (bytes 89–99) — already in preset format
+
+### Analysis
+
+| Field | Value |
+|---|---|
+| **Difficulty** | Easy |
+| **Confidence (no brick)** | 98% |
+| **Confidence (works correctly on first try)** | 80–88% |
+| **Est. token cost** | 20–50K tokens |
+| **Est. wall-clock time** | 1–2 hours agent time |
+
+**Risks:**
+- **Real-time apply** — if `active_chain.cpp` defers apply to preset save, a small firmware patch is needed. This is Low risk, well-contained.
+- **Audio glitch on reorder** — swapping the chain order while audio is processing can cause a single-block glitch (the first block after reorder processes with partially-new order). The fix is a double-buffer/atomic swap idiom, already a well-understood pattern in the codebase (the DMA deadline / tail-sleep infrastructure suggests this is already handled).
+- **None fatal.** This is the safest of the three changes.
+
+---
+
+## 5. Rollup Table
+
+| Change | Difficulty | Confidence (no brick) | Est. Tokens | Est. Time | Top Risk |
+|---|---|---|---|---|---|
+| **A: All-NAM chain** | Very Hard | 60–70% | 300–500K | 12–20 hrs | CPU budget: max ~2 simultaneous models, not 11 |
+| **B: Parametric EQ** | Medium–Hard | 85–90% | 100–180K | 4–7 hrs | BANKCODE space: ~327 bytes free; PEQ needs ~1KB |
+| **C: Chain reorder** | Easy | 98% | 20–50K | 1–2 hrs | Real-time apply unverified without hardware flash |
+
+---
+
+## 6. Recommended Sequencing
+
+### Phase 1: Change C (Chain Reorder) — Do This First
+**Why:** Mostly already implemented in the app. Minimal firmware risk. Validates the full BLE → firmware → audio pipeline on real hardware. The hardware test of this change serves as a "smoke test" for the entire custom firmware. If `moduleLink` works real-time (likely), it's a free win. If it doesn't, the fix is trivial. **This should be attempted on the first hardware flash session.**
+
+### Phase 2: Change B (Parametric EQ) — Second
+**Why:** High user value (dramatically improves tone-shaping), well-understood DSP, manageable code size. The main blocker — BANKCODE space — should be investigated first. **Before writing any PEQ code,** run a linker map analysis to find the exact BANKCODE usage breakdown (which symbols use the most space, what can be moved to flash). This takes ~20K tokens of analysis and de-risks the entire implementation. If space allows (most likely scenario), this is a 1-session change.
+
+### Phase 3: Change A (All-NAM chain) — Only After Hardware Validation
+**Why:** This is the most ambitious change and has a hard physical limit that may require scope reduction before anyone writes a line of code. **The first decision to make before starting Change A is: what is the actual chain configuration target?**
+
+Recommended realistic framing: **"Support up to 3 NAM slots in configurable positions, with dynamic CPU-budget gating — if adding a third slot would push CPU > 85%, the firmware refuses and returns an error code."** This is a coherent, honest, implementable target. "All 11 slots as NAM captures" is a UI/UX metaphor, not a hardware target.
+
+Sequencing within Change A: flash space reclamation → STATE region expansion → multi-model dispatch → new preset format → new SysEx commands → hardware validation.
+
+---
+
+## 7. Non-Obvious Gotchas from the Research Files
+
+1. **The 327-byte BANKCODE wall is real and immediate.** The build-status linker script shows BANKCODE capacity is 20,480 bytes and the verification report shows 20,153 bytes of bank text are written. Any firmware addition that adds code (not just data) will likely need a space reclamation pass first. The stock DSP overlay repurposing (40 × 4KB blocks) is the natural source of reclaimed space for all three changes, but that work is non-trivial and partially overlaps with Change A scope.
+
+2. **40 stock DSP overlay blocks are in flash but audited as "not referencing the NAM code regions."** The `reclaimed-overlay-audit.json` shows `references_into_reclaimed_code_or_reserved_state: []` — which is good (safe to repurpose). But these overlays ARE loaded at runtime to 0x39000–0x3d000 for stock effects. If Change A removes stock DSP and those overlays stop being used, the boot loader may still try to load them. The handoff protocol (`audit_stock_handoff.py`, `audit_watchdog_handoff.py`) covers this — but stock overlay deactivation must be explicit to avoid a boot-time fault from an unexpected overlay load.
+
+3. **The descriptor table at 0x1da60 is the control plane for AMP model dispatch.** Each 32-byte entry contains the model index, entry/end pointers (fields 6 and 7), and other metadata. The `audit_reclaimed_code.py` audit established that exactly 14 Thumb pointer entries in the descriptor table point into the reclaimed region (7 models × 2 pointers = 14). Any new model slot structure for multi-NAM must extend this table cleanly. Corrupting the descriptor table causes incorrect model dispatch (wrong sounds or crash) — not a brick, but non-obvious behavior.
+
+4. **`button_handler` and `color_cycling` are runtime-patched, not statically patched.** The verification report notes these two hooks are applied at NAM engine init time, not in the static firmware image. This means if the NAM engine init code is modified (as would happen in Change A), there's a risk of missing these runtime patches. The existing init sequence in `codec_startup.cpp` and `nam_controls_runtime.cpp` handles this — but Changes A and B must audit whether they alter the init call path.
+
+5. **CPU budget figures are from the Plug Pro, not measured on hardware Space.** The ~44.5% figure for 1 NAM model comes from `profile_a2_chain.py` and similar benchmarks, which were ported from V1.5.6 Plug Pro timings. The Space's Cortex-M7 runs at the same clock (up to 1 GHz) with the same MIMXRT1176, so the figures should transfer. But the Space has additional driver overhead (speaker amp, B-5RC wireless transceiver, SAI routing to speakers). Real headroom may be 5–10% tighter. This is especially important for the "2 NAM slots is feasible" claim — test at low volume first.
+
+6. **The app already has chain reorder working in the protocol layer but it has NOT been tested against SPCNAM01 on real hardware.** `MidiProtocol.setSlotOrder()` calls `SysExMsg.moduleLink` (0x0D). This SysEx type is part of the stock NUX protocol (preset bytes 89–99 = LINK bytes). It likely works, but SPCNAM01's `active_chain.cpp` module must handle it without racing the audio callback. The `active_dispatch` hook (@ 0xda00, VERIFIED) is in the right place for this.
+
+7. **The PEQ SysEx protocol cannot reuse existing CC 31–42 (eqPara1–eqPara12) safely.** Those 12 CCs address the fixed-frequency graphic EQ bands. If a PEQ command accidentally triggers the graphic EQ handler, the band gains get corrupted. The correct approach is a new SysEx family (not MIDI CC) so the two EQ systems are completely independent.
+
+8. **TONE3000's API is now known to have OAuth PKCE at `https://www.tone3000.com/api/v1/`** (from `app/CLAUDE.md`). The FEASIBILITY-ANALYSIS.md (written earlier) flagged TONE3000 integration as Hard due to "undocumented API" — that concern is now partially resolved. This doesn't affect firmware directly but accelerates the app-side NAM library feature that feeds into Change A.
+
+---
+
+*Analysis methodology: Read-only. No firmware files were modified. All estimates and confidence values are based on the available research artifacts; actual hardware test may reveal constraints not visible in static analysis.*
+
+[L7 ASSISTANT FINAL_SUMMARY]
+Completed a detailed read-only firmware change analysis covering all three requested changes (A/B/C). Key findings:
+
+- **Change C (chain reorder)** is essentially already implemented — protocol exists in both firmware and app, just needs hardware validation. Start here. Easy, ~20–50K tokens, 1–2 hrs.
+- **Change B (4-band PEQ)** is Medium–Hard. The DSP math is straightforward (biquad IIR, ~1KB of code), but the BANKCODE RAM region has only ~327 bytes free — a space audit or reclamation pass is needed before coding. 85–90% no-brick confidence, ~100–180K tokens, 4–7 hrs.
+- **Change A (all-NAM chain)** is Very Hard and physically constrained: each A2-Lite NAM model consumes ~44.5% CPU, so "11 simultaneous NAM slots" is impossible (would need ~490% CPU). Realistic target is max 2–3 configurable NAM positions. Requires redesigning the audio dispatch, extending RAM layout, reclaiming additional flash, and a new preset format. 60–70% no-brick confidence, 300–500K tokens, 12–20 hrs.
+
+Seven non-obvious gotchas are documented (BANKCODE wall, descriptor table structure, runtime-patched hooks, CPU budget uncertainty on Space hardware, etc.).
+
+[L8 ASSISTANT]
+The full analysis is above. Here's the executive summary of the most important findings:
+
+**Three non-negotiable facts to align on before writing any code:**
+
+1. **Change A scope is impossible as stated.** "All 11 slots as NAM captures" needs to become "max 2–3 configurable NAM *positions*, CPU-budget gated." Each A2-Lite model eats ~44.5% of a Cortex-M7 core; 3+ in series causes the firmware's timing-fault mute guard to fire (silence). This is a physics constraint, not an engineering limitation.
+
+2. **The BANKCODE region has only ~327 bytes free.** Any change that adds code — including PEQ (Change B) — hits this wall first. A space-audit / reclamation pass is a prerequisite, not an afterthought. The 40 stock DSP overlay blocks (~163KB of flash) are the natural donor, but touching them is non-trivial.
+
+3. **Change C (chain reorder) is the best first step.** The protocol (`moduleLink` SysEx + 11 LINK bytes) is already implemented in both the firmware (`active_chain.cpp`) and the app (`MidiProtocol.setSlotOrder()`). Flash the firmware, test it, and you'll simultaneously validate the whole BLE → firmware → audio pipeline. That hardware test de-risks everything that comes after.

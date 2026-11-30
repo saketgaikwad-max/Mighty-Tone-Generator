@@ -1,0 +1,151 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: 7fb4b97a-43c6-4fbc-a453-75f4da85eeb9.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/7fb4b97a-43c6-4fbc-a453-75f4da85eeb9.jsonl
+
+[L1 USER]
+<timestamp>Friday, Nov 27, 2026, 6:27 PM (UTC+5:30)</timestamp>
+<user_query>
+Update the Space Tones firmware documentation to reflect the r24 change to NAM controls. The r24 firmware changed `nam_controls.cpp`: `valid()` now accepts 0-100 for all 6 bytes (was 0-96/0-24/0-24/0-24/0-100/0-96), and `decode()` now applies `remap_eq()` for bass/mid/treble (values 0-24 pass through unchanged; values 25-100 are remapped to 6-24) and `clamp96()` for gain/output (values 97-100 are clamped to 96 instead of triggering revert). The silent-revert-all-six behavior no longer triggers from CC 24/25/26 on the stock app.
+
+The authoritative doc is `/Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md`. Read it fully first.
+
+Make these specific updates to SPACE-PLATFORM-REFERENCE.md:
+
+1. In the CC map table (around line 377-382 and the warning box around line 429), update:
+   - CC 24/25/26 range: was `V5 0..24`, now `V5 0..24 (NG write) / 0..100 (stock app CC, remapped); r24+ full 0-100 range`
+   - CC 23/28 range: was `0..96` with silent revert on 97-100, now `0..96 (clamped at 96 on r24+; revert on r23)`
+   - Replace the warning box text that says 'Sending any value > 24 on CC 24, 25 or 26 causes V5 to silently revert all six NAM controls to defaults' with a note that this applies to r23 only, and r24+ handles it correctly
+
+2. In section 2.4 serialisation rules, rule 5 currently says: 'V5 NAM controls: prefer NG write (validated). CC 23..28 also work (unvalidated: any out-of-range value makes decode() fall back to 48/12/12/12/100/48 for ALL six).' Update this to note the r24 behavior.
+
+3. In the known gotchas / failure modes table (around line 962), update row 2: 'Send CC 23-28 above 96/24/24/24/100/96 on V5' - note this is r23 behavior only; r24+ clamps/remaps instead of reverting.
+
+4. Update the target firmware reference at the top from r23 to r24:
+   - Binary: `firmware/NGA30W_SPCNAM01_v5_seeded_r24.bin`
+   - SHA-256: `bc057a57e54903fa30c9384b02d7f50747b0d57f46645ed6c1025aba2976c895`
+
+5. Also update `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` header section: change current firmware from r23 to r24, update the binary name and SHA.
+
+Do NOT change any other sections. Do NOT change the protocol semantics for NG writes (those still use 0-24 and are correct). Keep all Confidence H/M/L ratings unchanged.
+
+Return: list of exact line numbers changed in each file.
+</user_query>
+
+[L2 ASSISTANT]
+Let me read both files to understand their current state before making changes.
+
+[L3 ASSISTANT]
+Now let me read the FIRMWARE-HANDOFF-V3.md header:
+
+Now let me read the FIRMWARE-HANDOFF-V3.md file header section.
+
+[L4 ASSISTANT]
+I see the FIRMWARE-HANDOFF-V3.md header references r22, not r23. The user's request says to update it to r24. Let me now make the changes.
+
+For SPACE-PLATFORM-REFERENCE.md:
+- Line 3: "r23" → "r24" with new binary name and SHA
+- Lines 379-382 (CC 24/25/26 and CC 23/28 ranges in table)
+- Line 429 (warning box)
+- Section 2.4 rule 5 (around line 557)
+- Line 962, row 2 in "Things the app must never do" table
+I'm pinpointing exact line references for the r23 binary name and SHA, plus the CC 23 table row describing the NAM input gain parameter, so I can update them precisely.
+
+Now I'm mapping out the remaining V5 parameter rows: NAM bass, mid, treble, and output controls with their p[] indices and CC values, continuing to build the correspondence table between stock and V5 firmware parameters.
+
+I'm also locating the warning box about CC 24/25/26, the section 2.4 note on preferring NG write for NAM controls, and the risk table entry describing how out-of-range CC values on 23–28 cause all six NAM controls to silently revert to defaults. Now I'm working out the exact out-of-range behavior for CC 23 and 28 specifically, where values 97-100 fall outside the valid range.
+
+[L5 ASSISTANT]
+Now making the changes to SPACE-PLATFORM-REFERENCE.md:
+
+[L5 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: Target: stock firmware V3.0.4, plus SPCNAM01 V5 **r23** (binary `firmware/NGA30W_SPCNAM01_v5_seeded_r23.bin`, sha256 `3a1b3ca1815c3a5ed3618e4011ba5ca8226bc2ef3eb5c3aae57213dba9aa8537`; seeded; source `firmware/v5/src/`). Flash this file, not r22 or earlier.
+NEW: Target: stock firmware V3.0.4, plus SPCNAM01 V5 **r24** (binary `firmware/NGA30W_SPCNAM01_v5_seeded_r24.bin`, sha256 `bc057a57e54903fa30c9384b02d7f50747b0d57f46645ed6c1025aba2976c895`; seeded; source `firmware/v5/src/`). Flash this file, not r23 or earlier.
+
+[L6 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | 23 | AMP P1 Gain · **V5: NAM input gain** | p[27] / 0x1B | stock 0..100 · V5 0..96, 48 = 0 dB, 0.5 dB/step | H |
+| 24 | AMP P2 Master · **V5: NAM bass** | p[28] / 0x1C | V5 0..24, 12 = 0 dB | H |
+| 25 | AMP P3 Bass · **V5: NAM mid** | p[29] / 0x1D | V5 0..24 | H |
+| 26 | AMP P4 Middle · **V5: NAM treble** | p[30] / 0x1E | V5 0..24 | H |
+| 27 | AMP P5 Treble · **V5: NAM mix %** | p[31] / 0x1F | V5 0..100, 100 = full wet | H |
+| 28 | AMP P6 Bright/Presence/Cut/Tone/MidFreq · **V5: NAM output** | p[32] / 0x20 | V5 0..96, 48 = 0 dB | H |
+NEW: | 23 | AMP P1 Gain · **V5: NAM input gain** | p[27] / 0x1B | stock 0..100 · V5 0..96, 48 = 0 dB, 0.5 dB/step (r24+: 97–100 clamped to 96; r23: revert-all on out-of-range) | H |
+| 24 | AMP P2 Master · **V5: NAM bass** | p[28] / 0x1C | V5 NG write 0..24 (12 = 0 dB); r24+: CC also accepts 0–100, values 25–100 remapped to 6–24; r23: CC > 24 reverts all six | H |
+| 25 | AMP P3 Bass · **V5: NAM mid** | p[29] / 0x1D | V5 NG write 0..24; r24+: CC also accepts 0–100, values 25–100 remapped to 6–24; r23: CC > 24 reverts all six | H |
+| 26 | AMP P4 Middle · **V5: NAM treble** | p[30] / 0x1E | V5 NG write 0..24; r24+: CC also accepts 0–100, values 25–100 remapped to 6–24; r23: CC > 24 reverts all six | H |
+| 27 | AMP P5 Treble · **V5: NAM mix %** | p[31] / 0x1F | V5 0..100, 100 = full wet | H |
+| 28 | AMP P6 Bright/Presence/Cut/Tone/MidFreq · **V5: NAM output** | p[32] / 0x20 | V5 0..96, 48 = 0 dB (r24+: 97–100 clamped to 96; r23: revert-all on out-of-range) | H |
+
+[L7 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: > **V5 CC 24/25/26 (NAM bass/mid/treble) range warning.** The valid range for CC 24, 25 and 26 is 0–24, **not** 0–100. Sending any value > 24 on CC 24, 25 or 26 causes V5 to silently revert **all six NAM controls** (gain, bass, mid, treble, mix, out) to defaults (48/12/12/12/100/48). Use NG SysEx (`'G'` letter, §1.6.6) for bass/mid/treble adjustments — do not use raw CCs 24/25/26 from the custom app.
+NEW: > **V5 CC 24/25/26 (NAM bass/mid/treble) range note (r23 vs r24+).** The NG write range for bass/mid/treble is 0–24 and is unchanged in all revisions. **r23 behavior:** sending any CC value > 24 on CC 24, 25, or 26 causes V5 to silently revert **all six NAM controls** to defaults (48/12/12/12/100/48). **r24+ behavior:** `decode()` applies `remap_eq()` — values 0–24 pass through unchanged; values 25–100 are remapped to 6–24. The silent-revert-all-six behavior no longer triggers from these CCs on the stock app. Use NG SysEx (`'G'` letter, §1.6.6) for bass/mid/treble adjustments from the custom app; raw CCs 24/25/26 are safe on r24+ but carry reduced resolution above 24.
+
+[L8 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: // 5. V5 NAM controls: prefer NG write (validated). CC 23..28 also work (unvalidated: any out-of-range
+//    value makes decode() fall back to 48/12/12/12/100/48 for ALL six).
+NEW: // 5. V5 NAM controls: prefer NG write (validated; ranges: gain≤96, bass/mid/treble≤24, mix≤100, out≤96).
+//    CC 23..28 also work. r23 behavior: any out-of-range value makes decode() fall back to 48/12/12/12/100/48
+//    for ALL six. r24+ behavior: gain/out 97–100 are clamped to 96 by clamp96(); bass/mid/treble 25–100 are
+//    remapped to 6–24 by remap_eq(); silent-revert no longer triggers from stock-app CC writes.
+
+[L9 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md]
+OLD: | 2 | Send CC 23–28 above 96/24/24/24/100/96 on V5 | `valid()` fails, so all six NAM controls silently revert to defaults | H |
+NEW: | 2 | Send CC 23–28 above 96/24/24/24/100/96 on V5 r23 | `valid()` fails, so all six NAM controls silently revert to defaults. **r24+ only:** gain/out 97–100 clamped to 96; bass/mid/treble 25–100 remapped to 6–24; revert no longer triggered | H |
+
+[L10 ASSISTANT]
+Now update FIRMWARE-HANDOFF-V3.md header:
+
+[L10 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md]
+OLD: ## CURRENT STATE: R22 BUILT AND VERIFIED — READY TO FLASH
+
+**Firmware:** SPCNAM01 V5 r22 — built, verified, released at `mighty-tone/firmware/NGA30W_SPCNAM01_v5_seeded_r22.bin`
+**r22 SHA-256:** `e2c2e0182fac1986a897e9ec3b8b43637ee577b7946b145e0aee8af17e662e40`
+**r21 revert:** `mighty-tone/firmware/NGA30W_SPCNAM01_v5.bin` (SHA `0b983f09…`)
+NEW: ## CURRENT STATE: R24 BUILT AND VERIFIED — READY TO FLASH
+
+**Firmware:** SPCNAM01 V5 r24 — built, verified, released at `mighty-tone/firmware/NGA30W_SPCNAM01_v5_seeded_r24.bin`
+**r24 SHA-256:** `bc057a57e54903fa30c9384b02d7f50747b0d57f46645ed6c1025aba2976c895`
+**r21 revert:** `mighty-tone/firmware/NGA30W_SPCNAM01_v5.bin` (SHA `0b983f09…`)
+
+[L11 ASSISTANT]
+Now let me verify the exact line numbers of all changed lines:
+
+[L12 ASSISTANT FINAL_SUMMARY]
+Both docs updated for the r24 NAM controls changes. Here are the exact lines changed:
+
+**`SPACE-PLATFORM-REFERENCE.md`:**
+- Line 5 — target firmware updated to r24, new binary name and SHA-256
+- Lines 377–382 — CC 23/24/25/26/28 range columns updated with r24+/r23 behavior notes
+- Line 429 — warning box replaced with r23 vs r24+ behavioral note (remap_eq / clamp96)
+- Lines 557–560 — serialization rule 5 updated with r24+ clamp/remap description
+- Line 964 — gotchas table row 2 updated to scope revert behavior to r23 only
+
+**`FIRMWARE-HANDOFF-V3.md`:**
+- Lines 4–6 — header updated: r22 → r24, new binary filename and SHA-256
+
+NG write ranges (gain ≤96, bass/mid/treble ≤24, mix ≤100, out ≤96) and all Confidence ratings are unchanged.
+
+[L13 ASSISTANT]
+Both files updated. Here's the full list of changed lines:
+
+**`SPACE-PLATFORM-REFERENCE.md`**
+
+| Line(s) | Change |
+|---|---|
+| 5 | Target firmware: `r23` → `r24`, new binary `NGA30W_SPCNAM01_v5_seeded_r24.bin`, new SHA-256 |
+| 377 | CC 23 range: added `(r24+: 97–100 clamped to 96; r23: revert-all on out-of-range)` |
+| 378 | CC 24 range: added `r24+: CC also accepts 0–100, values 25–100 remapped to 6–24; r23: CC > 24 reverts all six` |
+| 379 | CC 25 range: same treatment as CC 24 |
+| 380 | CC 26 range: same treatment as CC 24 |
+| 382 | CC 28 range: added `(r24+: 97–100 clamped to 96; r23: revert-all on out-of-range)` |
+| 429 | Warning box: replaced with r23 vs r24+ behavioral note describing `remap_eq()` and `clamp96()` |
+| 557–560 | Serialisation rule 5: expanded to describe r23 and r24+ behavior separately |
+| 964 | Gotchas row 2: scoped revert behavior to `r23`; added r24+ clamp/remap note |
+
+**`FIRMWARE-HANDOFF-V3.md`**
+
+| Line(s) | Change |
+|---|---|
+| 4 | Header: `R22 BUILT AND VERIFIED` → `R24 BUILT AND VERIFIED` |
+| 5 | Firmware line: `r22` → `r24`, new binary filename |
+| 6 | SHA label: `r22 SHA-256` → `r24 SHA-256`, new hash `bc057a57…` |
+
+NG write ranges (gain ≤96, bass/mid/treble ≤24) and all Confidence H/M/L ratings are unchanged.

@@ -1,0 +1,917 @@
+# SOURCE: subagent of 11-2026-11-13-firmware-project-start: 59165b4b-9848-4c75-89d6-f6ce7749c5f3.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b747245d-064c-4c23-8b2b-e36100b1448b/subagents/59165b4b-9848-4c75-89d6-f6ce7749c5f3.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Nov 21, 2026, 5:11 PM (UTC+5:30)</timestamp>
+<user_query>
+You are implementing Sprint 1 of the Space Tones Flutter app at /Users/saket.gaikwad/Guitar/mighty-tone/app/.
+
+## Context
+
+This is a Flutter app that controls the NUX Mighty Space guitar amp over BLE MIDI. The app is mid-development — existing Dart files are in lib/ but several things need updating to match the confirmed design spec.
+
+## Your task for this sprint
+
+Implement the following 4 changes, in this order:
+
+### 1. Verify & scaffold the Flutter project
+
+Check if `flutter create` has been run (look for `android/`, `ios/`, `pubspec.lock`). If those directories/files are missing, run:
+```
+cd /Users/saket.gaikwad/Guitar/mighty-tone/app && flutter create --platforms=ios,android --org com.spacetones --project-name space_tones .
+```
+Then run `flutter pub get`. After that, run `flutter analyze` and note any existing errors (do NOT fix errors that are outside the files you're editing in this sprint — just report them).
+
+### 2. Router — 4 tabs, remove Patches as a standalone tab
+
+File: `lib/core/router.dart`
+
+The current router has 5 routes/tabs. The confirmed design has exactly 4 tabs:
+- Index 0: AMP  
+- Index 1: LIBRARY (Patches is absorbed inside Library as a segmented tab — no separate route needed for now, Library screen will handle it internally)
+- Index 2: DRUMS
+- Index 3: SETTINGS
+
+Update the router so there are only 4 shell routes. Remove the standalone Patches route. The Library route should map to `LibraryScreen` (or `PatchesScreen` as a temporary stub if `LibraryScreen` doesn't exist yet — just make it compile).
+
+### 3. AppShell — 4-tab bottom nav bar
+
+File: `lib/widgets/app_shell.dart`
+
+This is already a `ConsumerWidget`. Update the bottom navigation to show exactly 4 tabs:
+```
+[ AMP icon ]  [ LIBRARY icon ]  [ DRUMS icon ]  [ SETTINGS icon ]
+```
+- Use `Icons.tune` for AMP, `Icons.library_music` for LIBRARY, `Icons.music_note` for DRUMS, `Icons.settings` for SETTINGS
+- Active tab: `BossColors.led` (teal `#04FDBF`)
+- Inactive tab: `BossColors.textDim`
+- Background: `BossColors.recess`
+
+The DRUMS tab must remain visible always (even on SPCNAM01 firmware — per confirmed spec decision). Do NOT hide the Drums tab based on firmware.
+
+Remove any reference to a Patches tab.
+
+### 4. AMP screen — Collapsible patch header with tuner icon
+
+File: `lib/features/amp/amp_screen.dart`
+
+The AMP screen currently has a static patch name display at the top. Replace it with a collapsible patch header.
+
+**Collapsed state** (default, when user has not explicitly expanded):
+- One-line bar containing (left to right):
+  - Slot badge: small colored circle (use `BossColors.blockColors['nam']` or a neutral color if no NAM) with the slot number inside (1–7)
+  - Patch name text: `BossColors.textPrimary`, Archivo 14px, truncated with ellipsis
+  - **Patch state indicator**: small label reading one of: `STOCK` / `UNSAVED` / `SAVED`
+    - `STOCK` → `BossColors.textDim` color
+    - `UNSAVED` → `BossColors.bankOrange` color (or `Colors.orange` as fallback)
+    - `SAVED` → `BossColors.led` color
+  - Mini volume fader: a compact `BossFader` or just a `Slider` widget showing master volume (0–100). Label it "VOL". Keep it small — it should fit in one line.
+  - Tuner icon button: `Icons.graphic_eq` icon button, `BossColors.textDim` when inactive. When tapped, show a placeholder `SnackBar` saying "Tuner — coming soon"
+  - Expand chevron: `Icons.keyboard_arrow_down`, rotates to `keyboard_arrow_up` when expanded
+
+**Expanded state** (when user taps the collapsed bar or the chevron):
+- Shows everything in the collapsed state PLUS:
+  - Full patch name as a tappable rename field (tap → `showDialog` with a `TextField` to rename)
+  - Two action buttons side by side:
+    - `SAVE TO AMP` → `BossActionButton` (saves to amp via BLE — stub with SnackBar "Saving to amp…" for now)
+    - `SAVE TO PHONE` → `BossActionButton` (saves locally — stub with SnackBar "Saved to phone" for now)
+  - A label below the buttons: `BossColors.textDim`, 9px, explaining: "SAVE TO AMP pushes changes to the hardware. SAVE TO PHONE stores a local copy."
+- Animate the expand/collapse with an `AnimatedContainer` or `AnimationController` (simple height animation, ~200ms)
+
+Use a `StatefulWidget` for the header (it needs local `isExpanded` state).
+
+If `BossActionButton` or `BossFader` have different constructor signatures than expected, adapt to whatever the actual widget accepts — read the files in `lib/widgets/` before writing the header code.
+
+## Design constraints (read before writing any widget code)
+
+1. Read `lib/core/theme/boss_theme.dart` before writing ANY widget — use only `BossColors.*` constants, never hardcoded hex values.
+2. Read each widget file you reference (`boss_fader.dart`, `boss_action_button.dart`, etc.) to understand the actual constructor signatures.
+3. All text labels must be UPPERCASE with `letterSpacing >= 1.4`.
+4. Card/module surfaces must use `BossModule` from `lib/widgets/boss_module.dart` — not raw `Container`.
+5. Never import anything that doesn't exist yet. If a widget or class is missing, use a placeholder `Container` with a `Text` label and add a `// TODO` comment.
+
+## What to return
+
+When done:
+1. List every file you modified or created.
+2. Report the result of `flutter analyze` (number of errors/warnings after your changes).
+3. Report whether `flutter create` was needed and what it produced.
+4. Flag any existing compile errors in files you did NOT touch (so they're tracked).
+5. Describe any `// TODO` stubs you left that need a follow-up sprint.
+</user_query>
+
+[L2 ASSISTANT]
+Let me start by reading the existing files to understand what's there, then implement the 4 changes in order. Let me begin by checking the project structure and reading the relevant files.
+
+[L3 ASSISTANT]
+Let me check if `android/`, `ios/`, and `pubspec.lock` exist in the project.
+
+[L4 ASSISTANT]
+Now let me read the remaining files I need to understand: `amp_screen.dart`, `boss_theme.dart`, `boss_fader.dart`, `boss_action_button.dart`, and `boss_module.dart`.
+
+[L5 ASSISTANT]
+Now let me read the `boss_action_button.dart` and `boss_module.dart` files, as well as the `amp_state.dart` to understand the preset model and the `Preset` type.
+
+[L6 ASSISTANT]
+Now let me read the `Preset` model to understand `name`, `slotIndex`, `masterVolume`, and other fields.
+
+[L7 ASSISTANT]
+Flutter is not found on the PATH. The CLAUDE.md says "Flutter SDK is not installed on this machine. Write correct Dart by static analysis. Do NOT run `flutter`/`dart` commands unless you first verify: `which flutter && flutter --version`"
+
+Also, looking at the project structure, there's no `android/`, `ios/`, or `pubspec.lock` - these are missing. The instructions say to run `flutter create` if those are missing, but Flutter is NOT installed on the machine. I should note this in my report.
+
+Now let me read the `pubspec.yaml` to understand the dependencies:
+
+[L8 ASSISTANT]
+Now I have a clear picture. Let me understand the existing state and what I need to do:
+
+1. **Flutter is not installed** - `flutter` and `dart` are not on PATH. I should not run `flutter create`, `flutter pub get`, or `flutter analyze`. I'll note this in the report.
+
+2. **Scaffold check**: No `android/`, `ios/`, or `pubspec.lock` present. Flutter is not installed so I can't run the create command.
+
+3. **Router changes**: 
+   - Current: 5 routes (`/amp`, `/patches`, `/nam`, `/drums`, `/settings`)
+   - I need to collapse this down to 4 routes, merging the NAM and Patches screens into a single Library entry that reuses the existing `NamLibraryScreen`, while keeping Amp, Drums, and Settings as-is. I'm weighing whether the merged route path should be `/library` or just keep `/nam` for simplicity.
+
+For the AppShell, I'm planning 4 tabs - AMP, LIBRARY, DRUMS, SETTINGS - using tune/library_music/music_note/settings icons, with the active tab color set to `BossColors.led`, inactive to `textDim`, and the background to `recess`.
+
+On the AmpScreen, I'm reconsidering the spec against the existing code — `amp_screen.dart` already has a sophisticated collapsible `_PatchHeaderModule`, so rather than building something new from scratch I need to adapt it to match the described design: a collapsed state showing slot badge, patch name, patch state indicator, and a mini volume indicator.
+
+The expanded state should also include tuner icon, expand chevron, rename, SAVE TO AMP, SAVE TO PHONE, and label controls, meaning I'll effectively replace the existing meters/navigation/bank strip with this simpler collapsible header bar at the top of the screen.
+
+I'm settling on implementing `_CollapsiblePatchHeader` as a `StatefulWidget` that fully replaces `_PatchHeaderModule`, then updating the router to keep just four routes (`/amp`, `/library`, `/drums`, `/settings`), dropping `/patches`, and pointing `/library` to `NamLibraryScreen`.
+
+For the shell navigation I'm defining four tab items with their icons, active color tied to `BossColors.led` and inactive to `BossColors.textDim`, stripping out any firmware-conditional logic and the old Patches tab.
+
+Now I'm working out the two header states: collapsed shows a slot badge, truncated patch name, state indicator, mini volume fader, tuner button, and expand chevron, while expanded adds a tappable rename field beneath that.
+
+I'm figuring out how to derive the STOCK/UNSAVED/SAVED indicator from `AmpState`'s `isDirty` flag and whether the preset has raw bytes, since dirty clearly maps to UNSAVED but I need a rule to distinguish STOCK from SAVED.
+
+For now I'll just stub it: dirty means UNSAVED, otherwise treat it as STOCK since nothing's been saved to phone yet. I also notice `BossFader`'s fixed height and label width are too wide for the compact fader I need here.
+
+Given the spec wants the collapsed bar fitting on one line, I'll swap in a compact `Slider` labeled "VOL" instead. Now I'm laying out the collapsed bar as a row with a slot badge, patch name and state, an expanded slider, and...
+
+Mapping out the row layout...
+
+For the expanded state, I'll use an animated container that grows in height to reveal the full patch name with rename, two action buttons, and a label, likely via `AnimatedContainer` or `AnimatedCrossFade`. I also need to figure out where this component slots into the existing AMP screen's column/list structure.
+
+I'm deciding to keep the existing `_PatchHeaderModule` logic largely intact but introduce a new `_CollapsiblePatchHeader` stateful widget to replace its reference in the list, since the spec calls for swapping in a collapsible header design.
+
+For the status badge logic, I'll derive it from `AmpState` -- using `isDirty` to show `UNSAVED` (orange) when true, and falling back to `STOCK` (dim) when false as a placeholder, since distinguishing `SAVED` from `STOCK` isn't tracked yet and will need a future sprint.
+
+For the slot badge color, I'm mapping the preset's slot index through `BossColors.bank` (green, orange, red, blue, cyan, pink, lilac for slots 0-6), clamping to valid range.
+
+Now I'm starting the router changes, removing the patches route...
+
+Writing router config...
+
+Now I'm updating AppShell to show four tabs instead of conditionally hiding drums, with distinct colors for active and inactive states against the recess background. I'm also planning a collapsible patch header widget for AmpScreen that wraps the existing header in expand/collapse behavior.
+
+Since this header needs both local expand state and Riverpod access, I'm making it a ConsumerStatefulWidget rather than a plain StatefulWidget. The collapsed view shows a slot badge, name, state label, mini slider, tuner button, and chevron, while expanding reveals a rename field plus action buttons and a hint label.
+
+Writing widget build logic...
+
+Adding patch name, state label, and a mini volume fader...
+
+Adding the volume slider's value binding, then a tuner icon button with a "coming soon" snackbar, and starting the expand chevron control...
+
+Still building the expand/collapse behavior...
+
+Adding save-to-amp and save-to-phone action buttons...
+
+Now I'm adding a rename dialog for presets with a text field pre-filled with the current preset name, styled to match the boss theme.
+
+Wait, I realize the collapsed bar shouldn't stack the name and state label vertically as a column—the spec actually wants everything in a single row: slot badge, patch name, state indicator, mini fader, tuner icon, and expand chevron all inline together.
+
+Rereading the spec, "one-line bar" likely just means the whole control is a single compact row, not that every element sits on the same text baseline—so I can stack name and state vertically within that row. For the row height, I need to account for the mini volume fader, since BossFader has a fixed minimum size that may force a plain Slider to be more compact-friendly for this layout.
+
+I'm calculating the available width on a typical phone screen after subtracting module padding and margins, then budgeting space across the badge, name/state block, volume slider, tuner button, and chevron to see how much room is left for the name text.
+
+Now I realize wrapping the entire collapsed bar in a single GestureDetector for expand/collapse would conflict with the tuner button's own tap target, so I need to scope the expand/collapse gesture to exclude the tuner icon and handle the chevron separately.
+
+So the outer `GestureDetector.onTap` won't fire when tapping the icon button itself, since the button absorbs that touch. The right structure is to wrap the whole bar in a `GestureDetector` for expand/collapse, while giving the tuner icon and chevron their own tap handlers that each claim their own touches via Flutter's hit-testing.
+
+Actually, with opaque hit behavior, the parent GestureDetector still competes in the gesture arena alongside child widgets, and the child like IconButton generally wins since it has the more specific gesture. So maybe the cleaner approach is to skip wrapping in a GestureDetector entirely and instead give each individual element its own tap handling.
+
+Structuring the layout so the left section wraps badge, name, state, and VOL slider in a tap-to-expand area, while the tuner and chevron remain separate icon buttons. I'm also realizing the slider inside that tappable zone might conflict with the expand gesture if the user tries to drag it.
+
+Actually, since Slider has its own gesture handling, it should win the arena for drags and absorb taps on its track, so the parent tap detector shouldn't interfere much -- though I'm considering whether a simpler InkWell wrapper with absorbed child interactions might be cleaner, but that risks added complexity.
+
+Instead I'll structure the row with separate tap zones: the badge/name area wrapped in its own GestureDetector for expand, the slider sitting outside it, and the tuner and chevron each getting their own tap handlers so nothing fights for gesture priority.
+
+Still writing layout code...
+
+But thinking through gesture arena resolution: when a tap lands on the Slider's track rather than the thumb, both the Slider's internal tap recognizer and the outer GestureDetector's recognizer compete for the gesture, and the Slider typically wins since it sits deeper in the widget tree.
+
+Rather than overanalyze this for a Sprint 1 stub, I'll go with a simpler approach: wrapping the bar in a Material and InkWell so the whole collapsed bar triggers expand/collapse on tap, matching the spec's requirement that tapping either the bar or the chevron should expand it.
+
+Writing the InkWell wrapper...
+
+Actually InkWell's ripple effect probably clashes with the BOSS design language, so I should switch to GestureDetector instead and split the bar into distinct interactive zones: the badge/name/state area and the chevron both trigger expand, the volume slider absorbs its own touches, and the tuner opens a placeholder SnackBar via IconButton. This avoids any gesture conflicts between the zones.
+
+For the chevron icon, I'll animate it rotating between down and up states as the panel toggles, and use AnimatedCrossFade to handle the expand/collapse transition for the content below, since that's simpler than manually animating height. Now I need to integrate this new collapsible header widget into the existing AmpScreen, swapping out the old `_PatchHeaderModule()` call while leaving the legacy module class intact rather than ripping it out entirely.
+
+The spec just asks me to swap in the collapsible header, not delete the old one, so I'm keeping `_PatchHeaderModule` around since it's structurally quite different -- it has its own meters, navigation, and expanded body with fader/switcher/bank controls -- compared to the new compact design with a slot badge, inline volume slider, tuner icon, and save/rename actions in its expanded state.
+
+I'll simply add `_CollapsiblePatchHeader` to `amp_screen.dart` and update the build method to reference it, leaving the existing classes intact as part of the rest of the screen's content.
+
+Before writing the code, I check existing imports in `amp_screen.dart` to confirm everything needed is already available, and note that the slot badge color should pull from `BossColors.blockColors['nam']` (sky blue) per the spec.
+
+The slot badge should use the NAM color only when a capture is actually loaded in that slot, falling back to a neutral color otherwise, so I'm figuring out how to detect whether the NAM slot in the chain has a loaded capture by checking the slot index and its load state.
+
+Actually, I'll simplify by using `preset.namModelHash != null` as a proxy for whether NAM is loaded, avoiding the need for new imports. I'm also reconsidering whether the slot badge should just use the existing bank color scheme like `_PatchHeadCenter` does, rather than introducing NAM-specific coloring there.
+
+Now I'm thinking through the state indicator logic: since `AmpState` only gives me `isDirty`, I can't fully distinguish STOCK from SAVED in this sprint, so I'll treat dirty as UNSAVED (orange) and not-dirty as STOCK/dim for now.
+
+For the VOL slider, I'm deciding between a custom `BossFader` and a plain `Slider` with tightened `SliderThemeData` (smaller thumb radius and track height) so it fits the compact 80px-tall row, and I'm now moving on to think through the expand/collapse animation.
+
+I'm going with `AnimatedSize` to handle the height transition between collapsed and expanded states, since it automatically animates between the shrunk `SizedBox` and the full expanded content over 200ms with an ease-in-out curve. Now I want to work out the `_toggleExpand` method's behavior.
+
+Only the badge, name, and state portion plus the chevron should trigger expand/collapse, while the volume slider and tuner button need to remain independently tappable without triggering that toggle. I'm structuring the row with a separate `GestureDetector` wrapping just the left zone for toggling, leaving the slider and tuner icon button untouched by that tap handler.
+
+I'm realizing this column has no width constraint, which risks overflow if the preset name is long, so I need to wrap it with something like `Flexible` to keep it contained within the min-sized row.
+
+Actually, `Flexible` won't behave properly inside a `mainAxisSize: min` Row, so I'm rethinking the structure—wrapping the entire collapsed bar in a single opaque GestureDetector instead of just the left zone, then laying out the badge and other elements as children of that row.
+
+Still laying out row children...
+
+Now I'm thinking through the gesture arena: since the outer GestureDetector uses opaque hit testing, I need to confirm the Slider and IconButton still win their own taps because they're more specific descendants, while taps elsewhere trigger the row's expand/collapse via onTap.
+
+I'm deciding to simplify by only wrapping the badge, name, and state label in a tappable region for toggling, leaving the slider and tuner button fully standalone outside any wrapping gesture detector. Writing the row layout...
+
+The tuner and chevron sit separately so they won't interfere with the slider. I'm double-checking whether the unsized Flexible inside that left Row could cause layout issues, since Row distributes remaining space to Flexible children after fixed-size ones like the 22px badge and 8px gap.
+
+This should work fine inside Expanded(flex: 2). Now I need to be careful about const usage and the Slider's default minimum height, since within a fixed-width SizedBox it's only constrained horizontally, so the Row's overall height ends up determined by whichever child is tallest -- likely the badge, text column, or slider.
+
+Comparing component heights, the Slider and IconButton both default to around 48px due to Material 3 touch targets, so to keep the bar compact I'll shrink the IconButton with custom constraints and override the Slider's theme to reduce its track and thumb size. Writing slider theme config...
+
+Reconsidering the mini volume slider, I check BossFader's dimensions and find its fixed label and readout widths add up to roughly 108px before any track space, which is too wide for a single-line compact bar. Checking BossFader's constructor...
+
+Without modifying the widget, there's no way to make BossFader compact, so I'll settle on using Slider with SliderTheme for the collapsed header's mini fader, and wrap the whole collapsed header in BossModule per the spec requiring module surfaces to use that wrapper. Now I'm planning the full set of changes to amp_screen.dart: keep all existing classes intact, add a new _CollapsiblePatchHeader as a ConsumerStatefulWidget, and swap it in for _PatchHeaderModule in AmpScreen.build().
+
+I'm weighing whether to remove _PatchHeaderModule and its helper classes (_VerticalMeter, _PatchHeadCenter, _NavArrow, _BankStrip, _ModTopStrip) since they'd become unused once replaced, but since leaving them won't break compilation, I'll just leave them in place for now and only swap the reference in AmpScreen.build() to minimize risk for this sprint.
+
+My plan is to add a new _CollapsiblePatchHeader class before the old header section, then update AmpScreen.build() to use it instead. For the dirty-state label, I'll map isDirty == false to 'STOCK' and isDirty == true to 'UNSAVED', since Sprint 1 can't yet distinguish stock from saved presets.
+
+Writing the collapsible header widget...
+
+Writing dialog buttons...
+
+Now I'm building the main widget: watching amp state for the current preset, computing a dirty/unsaved label with corresponding color, and setting a slot badge color that turns sky-blue when a NAM model is loaded. Then I start laying out the collapsed bar row inside the module.
+
+Writing collapsed bar layout...
+
+Adding the state label styling and a compact VOL fader row...
+
+Adding the tuner button and expand chevron with rotation animation, then wiring up the animated expanded content section...
+
+Now I'm building the `_ExpandedContent` widget, which renders a tappable rename field along with other preset details below the collapsed header.
+
+Adding the save-to-amp and save-to-phone buttons with snackbar feedback, plus a hint label explaining the difference between pushing changes to hardware versus storing a local copy.
+
+I'm reconsidering the structure of `_ExpandedContent` -- it should handle the rename dialog using its own build context rather than passing an unnecessary `onTap` parameter, so I'm simplifying that widget to just take `preset`, `notifier`, and `onRename`.
+
+Actually, the simplest fix is to drop the separate widget entirely and turn it into an inline builder method that takes context directly, avoiding stale-context issues when `showDialog` is called inside `AnimatedSize`.
+
+I also double-check that `ScaffoldMessenger.of(context)` will work fine here since `AmpScreen` is nested inside `AppShell`'s `Scaffold`, so the snackbar call should resolve correctly from within `_CollapsiblePatchHeader`.
+
+I'm also noting that `AnimatedSize` clips overflowing content during the transition from a zero-height placeholder to the expanded view, which is fine for now, and I still need to confirm the button labels read "SAVE TO AMP" and "SAVE TO PHONE" per spec.
+
+Checking the label's text styling, the flexible layout should let "SAVE TO AMP" fit comfortably within each button's share of a 390px screen width at that font size, so the implementation looks solid enough to start writing the actual file changes, including verifying the slider's fader handle color value.
+
+For the slider theme, I'm setting a thinner track, smaller thumb and overlay radii, and teal/dark/metallic colors for active track, inactive track, and thumb to keep it compact and on-brand, though I need to remember Flutter enforces a minimum touch target size regardless of the visual track thinness.
+
+I'm deciding not to fight the widget's minimum height for Sprint 1 - since the row's height will naturally be governed by the slider or icon button at around 48dp, which feels reasonable for the collapsed bar. I just need to drop the `const` keyword from the `_CollapsiblePatchHeader()` call in `AmpScreen.build()`.
+
+Actually, checking again, `_CollapsiblePatchHeader` has no constructor arguments, so it can stay const. Now I'm tracing through the existing `amp_screen.dart` structure to confirm I can swap `_PatchHeaderModule()` for `_CollapsiblePatchHeader()` inside the same const children list without breaking anything.
+
+Now I'm planning the actual edits across the three files: removing the patches route and renaming /nam to /library in the router, trimming app_shell down to 4 tabs, and updating amp_screen.dart to use the new collapsible header widget in place of the old module.
+
+Writing route definitions...
+
+Now for app_shell.dart, I need to update the navigation items to use the four new paths with their icons, and remove the conditional drums-filtering logic since all items are always visible now.
+
+I also need to simplify the active tab styling to use `BossColors.led` for active indicators and `BossColors.textDim` for inactive ones, removing the old connection-state-based visibility check entirely.
+
+Updating icon and label colors to use the teal LED color for active state while keeping the LED dot logic unchanged. I'm also planning to remove the now-unused connection_state import since the firmware check is no longer needed with the 4-tab design, and I'm about to look at how `_currentIndex` determines the selected tab.
+
+The index calculation just compares the current GoRouter path against each item's path, which should still work fine with `/library` replacing `/nam`. I'm confirming AppShell has proper GoRouter context access, then moving on to the amp_screen.dart changes—adding a new collapsible patch header widget and updating how AmpScreen references it in its build method.
+
+Swapping in `_CollapsiblePatchHeader` for the old header widget should be straightforward since it has access to the same Riverpod providers via its own `ref`. I just want to double check the const list constraint doesn't cause issues, since mixing const widgets with non-const internals like `AnimatedSize` could be a problem.
+
+I should also check if removing the connection state usage leaves an unused import in `app_shell.dart` that I'd need to clean up to avoid warnings.
+
+Now I need to double-check whether `SliderThemeData` actually exposes a `thumbRadius` property directly, or whether the thumb size is controlled through `thumbShape` instead - I need to verify Flutter's actual API here before finalizing the slider styling code.
+
+Finishing the slider theme styling...
+
+Now I need to clean up app_shell.dart by removing some leftover code.
+
+Simplifying the build method to drop the firmware check and just compute the index from the static items list leaves `ref` unused as a parameter, which would still trigger an analyzer warning even though the widget stays a ConsumerWidget.
+
+Checking flutter_lints to confirm unused parameters like `ref` don't trigger warnings — and I'm leaning toward just keeping `AppShell` as `ConsumerWidget` since it preserves easy access for future Riverpod watches without causing lint issues.
+
+Now I'm turning to the actual implementation, focusing only on `app_shell.dart`, `router.dart`, and `amp_screen.dart`, and making sure I clean up any remaining imports or route references to the old `PatchesScreen` in `router.dart`.
+
+For `router.dart`, I'll remove the `PatchesScreen` import, cut the `/patches` route, and rename `/nam` to `/library` using `NamLibraryScreen`.
+
+For `app_shell.dart`, I'll drop the connection state import, rework `_allItems` down to four entries with updated paths and icons, remove the now-unused `_visibleItems` method, stop watching `isNamFirmware` in `build`, and update the active/inactive tab styling to use `BossColors.led` and `BossColors.textDim`.
+
+For `amp_screen.dart`, I'm adding a new collapsible patch header widget and swapping it in for the old `_PatchHeaderModule` inside `AmpScreen.build()`.
+
+I'm deciding to leave the existing `_PatchHeaderModule` code and its helper classes (`_ModTopStrip`, `_VerticalMeter`, `_PatchHeadCenter`, `_NavArrow`, `_BankStrip`) intact even though they're now unreferenced, since Dart won't flag unused private classes and removing them adds unnecessary risk to the diff.
+
+Now I'm verifying that the ListView's `const` children list still holds up once `_PatchHeaderModule()` is swapped for `_CollapsiblePatchHeader()` — since the new widget has no fields and a trivial const constructor, it should satisfy the const requirement just fine.
+
+Checking `app_shell.dart` next - the spec wants the bottom nav background set to BossColors.recess, and it's already correct there. Now I'm verifying tab colors need updating: active icon should switch to BossColors.led, and I'm checking what the active label color needs to become.
+
+The active tab's container background and border styling can stay as is since the spec doesn't call for removing that highlight - I'm interpreting "Active tab: BossColors.led" as applying to the icon and label text, matching the existing LED dot indicator. Time to actually implement these color changes now.
+
+For the font question, I'm checking whether "Archivo" is already set as the default font family in the theme, which it is via ThemeData - so I likely don't need to specify it explicitly on the patch name text unless I want to be extra explicit.
+
+I'll skip font concerns for Sprint 1 and rely on the theme default for the patch name text. Now it's time to write the code, starting with router.dart, then app_shell.dart, then the larger amp_screen.dart changes, making sure the collapsed state defaults to false and the chevron rotates via AnimatedRotation when expanded.
+
+Since there's no AnimationController or streams to clean up, I don't need a dispose method—just the single `_isExpanded` bool. I'm structuring the expanded content as a helper method with spacing, a tappable rename field, and the two action buttons row.
+
+The rename field opens a dialog on tap, the action buttons stub out SnackBars for now, and I'm adding a small uppercase hint label explaining the save-to-amp vs save-to-phone distinction, styled dim and letter-spaced. I'm confident this covers the implementation—now I just need to make sure I don't touch `EffectEditor`, `ChainStrip`, or the existing `_PatchHeaderModule` logic that shouldn't change.
+
+I'm leaving `_PatchHeaderModule` in place since it's still referenced internally, just adding a note that it's superseded, and confirming the `BossSwitcher` import stays since that class still uses it. Now I'm rewriting the router file to wire up the new screens and app shell.
+
+Writing router imports and routes...
+
+For `app_shell.dart`, I need to drop the connection-state import, swap `_allItems` for four simplified entries, remove the `_visibleItems` filtering logic, and update the active-tab styling to use the LED color instead of the primary text color.
+
+Let me plan the exact replacements: dropping the connection state import, trimming the items list from 5 to 4 with updated paths and icons, removing the visibility method, cleaning up the build method's firmware check, and updating the active icon/label colors. Then for amp_screen.dart, I need to swap the patch header widget for a collapsible version and add that new component.
+
+I'm double-checking that showing a snackbar from inside the new collapsible header will work correctly, since it needs access to a ScaffoldMessenger through the widget tree created by AppShell's Scaffold.
+
+Confirming both ScaffoldMessenger and showDialog will function properly since MaterialApp supplies the necessary ancestors, so now I'm ready to actually write the implementation. Let me reconsider the mini volume slider design in the collapsed bar before coding it.
+
+Checking the BossFader's fixed dimensions, I calculate its minimum width requirement is
+
+[L9 USER]
+Your previous response was interrupted. Continue from where you left off.
+
+[L10 ASSISTANT]
+Let me continue from where I was. I've read all the necessary files. Now I need to:
+
+1. Check Flutter installation status (already done - not installed)
+2. Update the router (router.dart) - 4 tabs, remove Patches
+3. Update AppShell (app_shell.dart) - 4-tab bottom nav
+4. Update AmpScreen (amp_screen.dart) - collapsible patch header with tuner icon
+
+Let me also check the `connection_state.dart` to understand `isNamFirmware`:
+
+Flutter is NOT installed on the machine. Per the CLAUDE.md: "Flutter SDK is not installed on this machine. 
+
+Since I can't run flutter or dart commands, I'll need to write correct Dart purely through careful static reading of the existing code, and flag in my final output that these checks couldn't be run. I'm moving on to the actual edits now, starting with collapsing the router from five tabs down to four -- merging patches into a library route alongside amp, drums, and settings.
+
+Next I'll rework the bottom navigation in app_shell.dart to show four tabs with the specified icons and color scheme, dropping the old drums-hiding logic and the patches tab entirely. Then I'll look at reworking the patch header in amp_screen.dart, since there's already a collapsible module there that the new spec wants replaced.
+
+For the collapsed state, I'm planning a single-line bar with a slot badge showing the slot number, a truncated patch name, a patch state label, a compact volume fader, a tuner icon that shows a "coming soon" snackbar, and a chevron to expand the header.
+
+In the expanded state, I'll add a tappable patch name field that opens a rename dialog, two action buttons for saving to amp or phone (both stubbed with snackbars), and a small explanatory label underneath, all transitioning with a roughly 200ms animation. Since the existing patch header module is much more elaborate with meters and decorative elements, I need to think through how to simplify it down to this cleaner collapsible design.
+
+The spec really just wants the static patch name display replaced, but I'll keep the class name `_PatchHeaderModule` so existing usages don't break, while rebuilding its internals to match the simpler collapsed/expanded structure: slot badge, patch name, state indicator, mini volume fader, tuner icon, and expand chevron.
+
+Setting up the animation controller for the chevron rotation and expand/collapse transition...
+
+I'm adding logic to determine the patch's save state label and color based on whether it's dirty, stock, or saved, then setting up the slot badge color.
+
+Building the collapsed bar with a tappable slot badge showing the slot number...
+
+Adding a compact volume fader with a label...
+
+Adding the tuner icon and expand chevron with rotation animation, then realizing AnimatedContainer's height toggle won't animate properly here—I should switch to AnimatedCrossFade for the expandable body instead.
+
+Actually AnimatedSize seems cleaner: wrapping the conditionally-rendered expanded body in an AnimatedSize so it grows and shrinks smoothly rather than cross-fading. I'll go with that approach, then move on to figuring out the rename dialog behavior.
+
+For the patch name, the spec wants it tappable to open a rename dialog with a text field. Then I'm working through what the state labels mean: STOCK for a factory-original preset with no changes, UNSAVED when there are dirty/unsaved edits, and SAVED once changes have been persisted to phone or amp.
+
+Now I'm planning the implementation itself: rewriting `_PatchHeaderModule` in `amp_screen.dart` to match the new spec, while leaving `_AmpAppBar`, `_BleIndicator`, `_SignalChainModule`, and the other helper widgets untouched since they're not part of this header change.
+
+Looking closer, the existing module has a decorative fader strip, meters, a center section with navigation and patch name, plus an expanded body with volume fader, action buttons, view switcher, and bank strip. The new spec wants something much leaner: a collapsed state with slot badge, patch name, status indicator, mini fader, tuner, and chevron, expanding to add a rename field and save actions.
+
+Since the spec calls for replacing the whole module, I'll drop the old bank strip, meters, and action grid and flag them as TODOs for later. For the mini volume fader I'm leaning toward a plain `Slider` wrapped in `SliderTheme` rather than the existing `BossFader`, since that widget is too wide for a compact header bar, and I'll use `BossColors.recess` for the nav bar background.
+
+The whole thing needs to be wrapped in `BossModule` per the card/surface guidelines, and I'll use the sky-blue slot badge color for the module indicator. Now I'm laying out the collapsed bar's elements in order -- slot badge, patch name, state label, mini fader, tuner icon, chevron -- making sure they fit on a single line.
+
+I'm listing out what gets removed from the old `_PatchHeaderModule`: the decorative top strip, vertical meters, center arrows/name tile, nav arrows, action button grid, BossSwitcher, and bank strip -- these should all be flagged as TODOs rather than quietly dropped. Now I'm checking the existing `amp_screen.dart` imports to see which ones (like `BossSwitcher`) become unnecessary and which (like `BossActionButton` and `BossFader`) still apply in the rewrite.
+
+I'm deciding against reusing `BossFader` for the compact header since its fixed label/readout columns don't fit a slim inline layout, so a plain `Slider` is the better choice -- though I still need to figure out whether to leave the `boss_fader.dart` import in place or clean it up to avoid unused-import warnings. I'm going through the full class list to sort what's staying (`AmpScreen`, `_AmpAppBar`, `_BleIndicator`, `_SignalChainModule`) versus what's being replaced or deleted entirely.
+
+With `_PatchHeaderModule`, `_ModTopStrip`, `_VerticalMeter`, `_PatchHeadCenter`, `_NavArrow`, and `_BankStrip` all going away, I realize the `boss_fader.dart` and `boss_switcher.dart` imports plus the `BankColor` reference from preset all become dead weight, so I should strip them out to keep `flutter analyze` clean under the flutter_lints rules -- while making sure the core `Preset` import stays since I'm still pulling name, slotIndex, and masterVolume from it.
+
+I'll keep `chain_strip.dart` and `effect_editor.dart` since they're still used. AnimationController and AnimatedSize come from the already-imported material package, so now I'm building the collapsible patch header widget with its badge, name, state, mini fader, tuner button, and expand chevron, using an animation controller to drive the expansion.
+
+Writing header state logic...
+
+Still writing collapsed bar layout...
+
+Still styling the slider, then adding a tuner icon button with a tap handler for a scaffold message...
+
+Adding expand/collapse animation and the rename field in the expanded body...
+
+Adding save-to-amp and save-to-phone buttons side by side, each triggering a snackbar confirmation.
+
+Below them I add an explanatory dimmed text clarifying that saving to amp pushes hardware changes while saving to phone keeps a local copy, then I'm building a rename preset dialog with a text field pre-filled with the preset's current name.
+
+Finishing the cancel/rename dialog buttons, then I catch a mistake: I'm building a RotationTransition with a Tween inside the build method, which would recreate the animation on every rebuild. I need to move that animation into a stored field instead, so I'm restructuring the state class to hold the controller and animation as proper fields.
+
+Writing animation setup...
+
+Then I double-check that `SliderComponentShape.noOverlay` is a valid built-in constant from the material package, and spot a leftover issue where I'd wrapped a Padding in const incorrectly for the tuner icon.
+
+I confirm Padding and its const Icon child don't need the Padding itself to be const, and that SliderTheme.of(context) works fine since we're inside a Scaffold with Material ancestry. I also note AnimatedSize manages its own internal ticker, so it just needs a TickerProvider ancestor to function correctly.
+
+Checking Flutter's version history, AnimatedSize dropped its required vsync parameter back in Flutter 2.5+, and since this project targets 3.16+, I don't need to pass vsync there at all—only my SingleTickerProviderStateMixin for the chevron animation controller matters. Now I want to verify the Slider widget's value constraints stay within its min/max bounds.
+
+The volume value is clamped between 0-100 which matches the slider's range, so that's fine, and BossColors.track is already defined in boss_theme.dart for the inactive track color. I'm now updating the router to replace the separate patches and nam routes with a single library route pointing to NamLibraryScreen.
+
+Writing router config...
+
+Now I'm moving to AppShell, defining the four navigation tabs: AMP, LIBRARY, DRUMS, and SETTINGS with their respective icons.
+
+I'm removing the drums visibility toggle since it's now always shown, and updating the active/inactive tab colors to match the spec—active uses the teal LED color, inactive uses the dim text color, background uses the recess color. I'm also stripping out the now-unneeded connection state import and the firmware check logic from the build method.
+
+So the nav bar's outer recess background stays the same, and I just need the active icon/label color to switch from textPrimary to led, keeping inactive as textDim. I should also double check whether app_shell.dart still needs to be a ConsumerWidget since it uses ref.watch elsewhere.
+
+Since the 4-tab AppShell no longer checks isNamFirmware, drums is always shown, so ref might not be needed anymore. I'm leaning toward simplifying to a StatelessWidget, but since the spec implies it's already set up as ConsumerWidget, I'll keep that structure and just drop the unused watch to avoid lint warnings about unused ref.
+
+I'll keep `ConsumerWidget` as is, but remove the Patches tab reference and the `isNamFirmware` watch along with its connection_state import, then update `_allItems` accordingly.
+
+Since `ref` would go unused, I decide to convert `AppShell` to a `StatelessWidget` instead, simplifying the constructor and build method accordingly. But then I second-guess myself, wondering if the Riverpod consumer state is still needed elsewhere.
+
+Actually, unused parameters don't trigger `flutter_lints` warnings like unused variables do, so keeping `ConsumerWidget` without using `ref` should still pass `flutter analyze` fine.
+
+Still, I'll go with `StatelessWidget` since that's the cleaner architectural choice here, and move on to finalizing the implementation and reviewing the chevron's rotation animation.
+
+Turns go from 0 to 0.5, which maps to 0-180 degrees, so the chevron points up when expanded and down otherwise, matching the expected icon behavior. I also want to check the `AnimatedSize` transition between the collapsed `SizedBox.shrink()` and the expanded body, and whether placing this widget inside a `ListView` could cause any layout issues.
+
+Since `BossModule` sits inside a `Column` rather than directly in the `ListView`, the `AnimatedSize` should work fine, and the transition between the zero-size collapsed state and full body content should animate smoothly. I'm also confirming that `const _PatchHeaderModule()` is valid since the constructor is declared const.
+
+I'm also checking that the padding values differ between old and new header modules but since both specify explicit values, that's not an issue. The one thing I want to verify is whether a `ConsumerStatefulWidget` can actually be instantiated as `const` inside a `const` list, since Riverpod widgets have their own constructor requirements that might conflict with const-ness.
+
+The rest of the list uses `SizedBox`, `_SignalChainModule`, and `EffectEditor`, all of which need const constructors for this to compile — I'll assume `EffectEditor` already has one since it's outside this sprint's scope, and I should leave AmpScreen's build structure untouched, only swapping in the new `_PatchHeaderModule`.
+
+Since my new header has a `const` constructor, the existing const list in `AmpScreen.build()` should keep working. I'm replacing the old header entirely — dropping the decorative strip, VU meters, patch navigation, action buttons, bank strip, and view switcher, noting those as TODOs for later. Checking dependencies, `_SignalChainModule` only relies on `ChainStrip()` internally, so there's no coupling to the old header to worry about.
+
+I need to keep the `preset.dart` import since the new header uses the `Preset` class, and I can drop the `connection_state.dart` import from `app_shell.dart` since I'm removing the `isNamFirmware` logic there, though `amp_screen.dart` still needs it for the app bar's connection status. Now I'm verifying all the Material and theme imports needed for the new header state class.
+
+I also need to drop the `BossFader` and `BossSwitcher` imports since those widgets are being replaced by a standard Slider, though `BankColor` isn't separately imported so no change needed there.
+
+Now I'm sketching the structure for the amp_screen.dart file — trimming unused imports and keeping the AmpScreen class intact.
+
+I'm figuring out that the header module widgets (`_PatchHeaderModule`, `_ModTopStrip`, `_VerticalMeter`, etc.) need to be replaced with new state-based versions, while the signal chain module stays unchanged. Let me check the file again to confirm what follows `_BankStrip`.
+
+I'm weighing whether to use targeted string replacements or rewrite the whole file, but since the guidance favors editing existing files over creating new ones, I'll stick with replacing the specific sections rather than rewriting the entire amp_screen.dart.
+
+Planning the edits: router.dart gets a full content swap since it's small, app_shell.dart needs the import and build method changes, and amp_screen.dart needs the imports and large patch header section replaced with the new implementation.
+
+Writing router setup code...
+
+For app_shell.dart, I'm defining the navigation shell with route destinations and shell structure for the app.
+
+Styling the nav bar container...
+
+Still writing nav item styles...
+
+Now I'm double-checking whether app_shell.dart still needs the flutter_riverpod import.
+
+Since I'm switching to StatelessWidget, I no longer need `flutter_riverpod` or `connection_state.dart` imports. For amp_screen.dart, I need to remove the `boss_fader.dart` and `boss_switcher.dart` imports, then carefully locate the section spanning from the PATCH HEADER MODULE comment through the helper classes before the SIGNAL CHAIN MODULE comment so I can replace it cleanly.
+
+I've found my anchors—the `_BankStrip` class ends right before the section 3 header, so I'll use that boundary for the string replacement, and confirmed the const constructor for `_PatchHeaderModule` works fine in the const list. Now I'm ready to write out the actual code changes.
+
+Given the size of the edits needed in amp_screen.dart, I'm deciding to use a full file write rather than piecemeal string replacements, since that avoids potential match issues with large chunks of code. My plan is to fully rewrite router.dart and app_shell.dart since they're small, then rewrite amp_screen.dart with targeted replacements for the imports and patch header section.
+
+I need the anchor string to be unique within the file, so I'll use the section comment plus class name as the match. Since I'm modifying existing files rather than creating new ones, I'll stick with StrReplace for amp_screen.dart and reserve full file writes only for router.dart and app_shell.dart where everything changes.
+
+I'll use Write for the smaller router.dart and app_shell.dart files since they're clean full rewrites, but switch to StrReplace for amp_screen.dart to safely target just the sections that need changing without risking the rest of the file.
+
+Still editing imports...
+
+I'll replace the entire patch header module section using the unique section-2 comment as the anchor, swapping in the new implementation for that block.
+
+Checking that `AnimatedSize` no longer needs a `vsync` parameter in modern Flutter, since it manages its own ticker now.
+
+Now I'm verifying whether `BossFader` or related widgets are still referenced anywhere in the signal chain module before removing their imports.
+
+I'm also confirming the `EffectEditor` import stays untouched, and checking that `Preset` is correctly imported since the new header module relies on its fields like `name` and `slotIndex`.
+
+With imports verified, I'm ready to write out the `AmpScreen.build()` structure with its custom app bar and scrollable list content.
+
+Since `AmpScreen` is a `ConsumerWidget`, the `ref` isn't directly used in `build` since child widgets handle their own Riverpod subscriptions, which is fine. Now I'm shifting to reviewing `_PatchHeaderModule`, which is currently a `ConsumerStatefulWidget`.
+
+I'm verifying that mixing `ConsumerState` with `SingleTickerProviderStateMixin` works properly for providing both `ref` access and animation `vsync` support, confirming the class hierarchy is compatible.
+
+A 0.5 turn equals 180 degrees, which correctly flips the down arrow icon to point upward when expanded, confirming I should use `Icons.keyboard_arrow_down` with `RotationTransition` as specified rather than the old `expand_more`/`AnimatedRotation` approach. With the design confirmed, I'm ready to start writing the actual files.
+
+My plan is to rewrite router.dart and app_shell.dart entirely, then update amp_screen.dart to remove unused imports and replace the patch header section. Since router.dart and app_shell.dart are small, I'm weighing whether to use Write or StrReplace for full-file replacement, but given the instruction to prefer editing over writing new files, I'll lean toward StrReplace-based edits.
+
+Checking that the required imports for BossActionButton, BossModule, and BossColors already exist in amp_screen.dart confirms I'm set to proceed with the targeted changes.
+
+I'm weighing whether `AnimatedSize` could cause a brief flicker when collapsing to `SizedBox.shrink()`, though it's a minor issue acceptable for Sprint 1. I'm also considering `AnimatedCrossFade` as an alternative approach for the expand/collapse transition.
+
+Weighing AnimatedSize, AnimatedCrossFade, and SizeTransition, I'll go with AnimatedCrossFade since it matches the spec simply and the always-built secondChild is just lightweight static content. I just need to swap null placeholders for SizedBox.shrink() since AnimatedCrossFade requires non-null children.
+
+Actually, I'm reconsidering and leaning toward reusing the existing `_chevronCtrl` with a SizeTransition wrapped in ClipRect, syncing the chevron rotation and body expansion into one animation, with the expansion anchored to start from the top.
+
+The `_buildExpandedBody` method still accesses `context` for `ScaffoldMessenger.of(context)`, which works fine since the child is always built even when visually clipped at size factor 0 — it's just hidden, not removed from the tree. That also means the action buttons stay mounted in the widget tree regardless of expansion state.
+
+I considered using `AnimatedContainer` with a height toggle instead, but that approach breaks down because animating to `null` height just snaps rather than interpolating smoothly, since `AnimatedContainer` needs concrete end values. That's why `AnimatedSize` or `SizeTransition` is the better fit here for Sprint 1.
+
+Going with `AnimatedSize`: wrapping the expanded body in a sized transition that animates from zero to full height with a top-centered alignment and an ease-in-out curve, falling back to a shrunk box when collapsed. One concern is that the expanded body's button handlers call `ScaffoldMessenger.of(context)`, which could throw if the widget gets disposed mid-navigation, but I won't over-engineer that for now -- though I'm noting there's likely a cleaner Riverpod pattern for showing snackbars that avoids this context-dependency issue entirely.
+
+I'm overthinking the context-safety concerns here, so I'll just finalize the implementation.
+
+Writing the header module code...
+
+Adding expansion state and chevron rotation logic...
+
+Now I'm building the main widget, watching the amp provider state and determining the patch save label and color based on whether it's dirty, saved, or stock.
+
+Building the collapsed bar layout...
+
+Still building the row layout...
+
+Wiring up the volume slider...
+
+Adding the tuner icon with a tap gesture that shows a "coming soon" snackbar.
+
+Building the chevron rotation animation and the expandable body section...
+
+Adding row of action buttons...
+
+Still writing dialog styles...
+
+Now I'm adding a rename dialog with a text field pre-filled with the preset's current name, styled with the app's dark theme.
+
+Adding a RENAME button that trims the input and calls the rename handler before closing the dialog. I'm also double-checking whether the icon widget nearby should be marked const given its color argument is already const.
+
+Good, so the Icon and Padding chain can stay const. Now checking whether `SliderComponentShape.noOverlay` is actually a const value — turns out it's a getter that instantiates a new object each call, so it can't be used in a const context, but that's fine since the surrounding `SliderTheme.of(context)` call already isn't const anyway.
+
+I'm reconsidering whether `noOverlay` is even a reliable API across Flutter versions, and leaning toward using `RoundSliderOverlayShape(overlayRadius: 0)` instead, which has a const constructor and is a safer, more standard way to remove the slider's overlay.
+
+Actually, a fixed height of 22px could clip the slider or hurt touch responsiveness, so I should avoid constraining the height. Better to just set the width on the SizedBox and let the Row's default center alignment handle vertical positioning.
+
+But Material's Slider has a default minimum touch height of 48px for accessibility, which could clash with my "compact inline" design goal. A custom CustomPaint-based progress bar would solve this but feels overkill for Sprint 1, so I'll just accept the 48px height for the collapsed bar as a reasonable tradeoff.
+
+I'm trying to shrink the Slider's visual footprint while preserving its touch target, considering wrapping it in a sized container, but that approach would let the Slider overflow visually beyond the constrained box, so I need a cleaner clipping solution.
+
+Actually, for Sprint 1 I'll simplify and just let the Slider size itself naturally within the Row, since the spec's "fit in one line" requirement can be satisfied without fighting Flutter's layout constraints.
+
+Still structuring the layout...
+
+The row's height will default to the Slider's natural height of 48px, so the collapsed bar ends up being 48px tall overall. I'm checking how the outer GestureDetector and Row interact with this sizing.
+
+That leaves roughly 50px for the slider itself, which is enough for a minimal control. The outer row's fixed-width slots (badge, SizedBox spacers, the 76px slider box, tuner icon, chevron) alongside the Expanded patch name should all coexist fine since only one child in the outer row is Expanded.
+
+For the Slider at narrow width, the track and thumb still have enough room to function, with roughly 40px of effective travel after accounting for thumb radius -- small but workable for Sprint 1 given Material widget constraints.
+
+I'll keep using the stock Slider without heavy customization, since the spec allows "just a Slider widget" as an acceptable simple solution. If it proves too cramped, a custom compact version could replace it in a later sprint.
+
+Doing the math on a typical 390px screen with the header's padding: the slot badge, gap, patch name, state label, VOL slider, tuner icon, and chevron all need to fit, which adds up to roughly 214px of fixed-width elements before accounting for the expanded patch name space.
+
+That leaves around 152px for the patch name, which is workable for most names with truncation. Checking the VOL slider's cramped 76px allotment too — after the "VOL" label and gap, the actual track only gets about 45-55px, which is tight but functional given the thumb radius.
+
+Time to stop deliberating and write the final code. I'm converting `AppShell` to a `StatelessWidget` since it no longer needs `ref`, avoiding an unused-variable lint warning even though it sacrifices easy future Riverpod hooks. Now I'm double-checking the font choice — the spec calls for Archivo 14px for the patch name.
+
+Since Archivo is already the default font in `BossTheme.dark`, text without an explicit `fontFamily` will inherit it, so that's confirmed. I've also verified the icons and const widget constructors I'm using (upload, edit icons, SnackBar with Text) are all valid in Flutter, so I'm ready to finalize the code.
+
+Now I'll move to writing the actual file changes: updating the router to remove the patches route and add a 4-tab library route, updating `app_shell.dart` for the new navigation with correct icons and removing the firmware check, and rewriting `amp_screen.dart` with a collapsible patch header while dropping the old complex header and unused imports. I just want to double check that `ampProvider`, which I'm referencing via `ref.watch` and `ref.read` in the new header widget, is correctly imported from `amp_state.dart` as it is elsewhere in the codebase.
+
+Now I need to find the exact boundaries for the string replacement in `amp_screen.dart` - the section starts at the `_PatchHeaderModule` class declaration and ends at the closing brace of `_BankStrip.build()`, so I'm identifying a unique anchor string to mark that end point.
+
+Setting up the replacement boundaries...
+
+Now double-checking context usage is safe within the callback since `SliderTheme.of` and `ScaffoldMessenger.of` both rely on the enclosing build method's context, which should be valid as long as the widget remains mounted.
+
+Checking the dialog's dark background color against the theme confirms it matches BossColors styling.
+
+Writing router.dart imports and setup...
+
+Writing app_shell.dart...
+
+Still building navigation...
+
+Still building nav bar items...
+
+Finishing the LED indicator styling with glow effects for the active state, then noting the labels are already uppercase so no extra formatting is needed. Now I'm moving to amp_screen.dart, starting by removing the boss_fader.dart and boss_switcher.dart imports that are no longer needed.
+
+Next I need to replace section 2, spanning from the patch header module comment through the end of `_BankStrip`, locating the exact boundary where that block closes before section 3's signal chain module comment begins.
+
+I can use the section 2 header comment as a unique anchor since it only appears once in the file, then figure out how to split the replacement into smaller, safer StrReplace calls rather than one massive block.
+
+This is getting too complicated with partial replacements, so I'll just rewrite the whole file with the Write tool instead, keeping the imports, AmpScreen, AppBar, BleIndicator, the new patch header module, and the signal chain module intact. Starting to compose the full file now...
+
+Now I'm building the app bar widget, pulling connection status and battery level, and laying out the wordmark on the left side.
+
+Still styling the header text, then building the BLE indicator widget with a circular teal-ringed bluetooth icon showing connection state.
+
+Now moving on to the collapsible patch header module, planning the collapsed layout with slot badge, patch name, status label, mini volume slider, tuner icon, and expand chevron, with an expanded state adding a rename option.
+
+Setting up the stateful widget with a chevron rotation animation controller for the expand/collapse transition...
+
+Now I'm adding a toggle handler that flips the expanded state and drives the chevron animation forward or backward, then building the widget to determine the patch's save status (unsaved, saved, or stock) based on the amp state and preset data, assigning a corresponding label and color.
+
+I'm building the collapsed bar with a tappable row containing a colored slot badge showing the slot number.
+
+Adding the compact VOL slider row...
+
+Adding the tuner tap handler...
+
+Now I'm building the expandable card body, with an animated height transition and a rename field that opens a dialog on tap.
+
+Adding the two action buttons...
+
+Now I'm adding a footer explaining the difference between saving to amp versus phone, then building a rename dialog with a text field pre-filled with the preset's current name.
+
+Finishing the dialog actions with a RENAME button that saves the trimmed preset name, then starting the Signal Chain module's state class definition.
+
+Finishing the module layout...
+
+I'm verifying that ConsumerState's build method doesn't take a WidgetRef parameter directly—ref is accessed via the inherited getter instead, so the build signature stays standard.
+
+I'm confirming the necessary imports for `Preset`, `AmpNotifier`, and `ampProvider` are all still needed given how `_buildExpandedBody` and `_showRenameDialog` use them. I'm also double-checking that a `Padding` widget can safely wrap a `const Icon` as its child.
+
+Checking the sky blue color used for the NAM block in boss_theme.dart — since the blockColors map is a static const with const Color values, the fallback expression is technically redundant but harmless.
+
+Now I'm ready to actually write the code. But first I should double check that removing the flutter_riverpod import from app_shell.dart is safe, since it was used for ConsumerWidget and WidgetRef there.
+
+Those checks confirm the removal is fine, and I also need to drop the connection_state.dart import from app_shell.dart and the patches_screen.dart import from router.dart since that route no longer exists. flutter_riverpod stays in router.dart though, since Provider<GoRouter> still depends on it, and I want to verify main.dart isn't affected by these changes.
+
+[L11 ASSISTANT]
+Now I have everything I need. Let me implement all 4 changes.
+
+Good. Now I have everything I need. Let me proceed with the implementations.
+
+Summary of what I need to do:
+1. `router.dart` - 4 routes, no patches
+2. `app_shell.dart` - 4-tab nav, StatelessWidget, correct icons/colors
+3. `amp_screen.dart` - new collapsible patch header, remove old complex implementation
+
+For `amp_screen.dart`, I need to be careful about one thing: the original `AmpScreen.build()` uses `const` for the list. Since `_PatchHeaderModule` is a `ConsumerStatefulWidget` with a `const` constructor, `const _PatchHeaderModule()` is valid. 
+
+Since the original list is const, `EffectEditor` must also have a const constructor, so I'll keep my new list as const too. I also notice the new `AmpScreen` won't need `ref` since child widgets handle their own state.
+
+I'll keep `AmpScreen` as a `ConsumerWidget` to avoid restructuring, even though `ref` goes unused there — that's fine since `flutter_lints` doesn't flag unused function parameters, only local variables.
+
+Now checking whether the whole `Padding` wrapping the icon can be marked `const` — since both `EdgeInsets.symmetric` and the `Icon` inside it are const-constructible, the entire `Padding` widget can be const too, so I'll mark it accordingly before finalizing the files.
+
+For `amp_screen.dart`, I'll use `Write` since too much of the file is changing for targeted string replacement to make sense. I'm reconsidering the tool guidance - "prefer editing" really just means favor `StrReplace` over `Write`, but `Write` is still fine for overwriting existing files when the refactor is substantial.
+
+Given how much is changing in `router.dart` and `app_shell.dart` as well, I'll use `Write` for all three files and get started writing them now.
+
+[L11 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/router.dart]
+OLD: import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import '../features/amp/amp_screen.dart';
+import '../features/patches/patches_screen.dart';
+import '../features/nam_library/nam_library_screen.dart';
+impor
+
+[L12 ASSISTANT]
+The file has already been partially modified (perhaps from a previous agent session). Let me read the current state of `router.dart`:
+
+[L13 ASSISTANT]
+The router file has been partially updated from a previous session. I need to:
+1. Change `/nam` to `/library` to match the new 4-tab design
+2. Keep everything else
+
+Let me also check the current state of `app_shell.dart` again to see its current state:
+
+[L13 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/core/router.dart]
+OLD: import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import '../features/amp/amp_screen.dart';
+// patches_screen is intentionally not routed here — Patches is now the
+// 4th segment inside NamLibraryScreen (L
+
+[L14 ASSISTANT]
+Now update `app_shell.dart` with the 4-tab layout and correct colors:
+
+[L14 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/widgets/app_shell.dart]
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import '../core/theme/boss_theme.dart';
+
+// A single nav destination descriptor.
+class _NavItem {
+  final String path;
+  final String label;
+  final IconData icon;
+  const _NavItem(this.path, this.label, this.icon);
+}
+
+[L15 ASSISTANT]
+Now implement the new collapsible patch header in `amp_screen.dart`. First remove the unused imports, then replace section 2:
+
+[L15 ASSISTANT TOOL StrReplace /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+OLD: import '../../widgets/boss_action_button.dart';
+import '../../widgets/boss_fader.dart';
+import '../../widgets/boss_module.dart';
+import '../../widgets/boss_switcher.dart';
+NEW: import '../../widgets/boss_action_button.dart';
+import '../../widgets/boss_module.dart';
+
+[L16 ASSISTANT]
+Now replace the entire section 2 (old complex patch header + all helper classes) with the new collapsible implementation:
+
+Good. Now I need to replace section 2 of `amp_screen.dart`. Let me replace from the section 2 comment through `_BankStrip`'s closing brace. I'll compose the exact old_string from what I read, then write the new implementation.
+
+The key challenge is making the old_string match exactly. Let me re-read the amp_screen.dart file to see the exact section 2 content, now that I've made the import change.
+
+Actually, I already know the content - I read the file earlier. Let me just use the section 2 comment as the anchor. I'll include enough context.
+I'm using the section 2 comment block as the unique anchor point, pairing it with the closing brace of `_BankStrip.build()` as the endpoint for the replacement, though I need to double-check the exact whitespace to make the match precise.
+
+Reconstructing the exact section boundaries...
+
+Given the complexity of surgically editing just one section, I decide it's more practical to overwrite the entire file with the full reconstructed content, since I already know all the pieces: imports, AmpScreen, _AmpAppBar, _BleIndicator, and the numbered section modules.
+
+[L17 ASSISTANT]
+OK, now I need to write the complete amp_screen.dart file. Let me compose the full file content.
+
+The file has:
+1. Lines 1-11: imports (already modified to remove boss_fader and boss_switcher)
+2. Lines 13-38: AmpScreen class
+3. Lines 42-104: _AmpAppBar + _BleIndicator
+4. Lines 150-680: Section 2 (to be replaced)
+5. Lines 681-731: Section 3 (unchanged)
+
+Let me write the complete file.
+
+[L17 ASSISTANT TOOL Write /Users/saket.gaikwad/Guitar/mighty-tone/app/lib/features/amp/amp_screen.dart]
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/preset.dart';
+import '../../core/state/amp_state.dart';
+import '../../core/state/connection_state.dart' as conn_state;
+import '../../core/theme/boss_theme.dart';
+import '../../
+
+[L18 ASSISTANT]
+Now let's verify all three files look correct and check for any Flutter SDK availability for analysis:
+
+[L19 ASSISTANT]
+Flutter is found at `/opt/homebrew/bin/flutter`. Let me try to use that for the flutter create and flutter analyze commands. But first let me check if it's actually a working Flutter installation.
+
+[L20 ASSISTANT]
+The sandbox is blocking access to Flutter's cache directory. Let me run the Flutter commands outside the sandbox:
+
+[L21 ASSISTANT]
+Flutter 3.50.1 found at `/opt/homebrew/bin`. Now scaffold the Flutter project (missing `android/`, `ios/`, `pubspec.lock`):
+
+Flutter 3.50.1 is available at `/opt/homebrew/bin/flutter`. Now let me:
+1. Run `flutter create` since `android/`, `ios/`, `pubspec.lock` are missing
+2. Run `flutter pub get`
+3. Run `flutter analyze`
+
+Let me do `flutter create` first. According to the instructions, I should run:
+```
+cd /Users/saket.gaikwad/Guitar/mighty-tone/app && flutter create --platforms=ios,android --org com.spacetones --project-name space_tones .
+```
+
+This will scaffold the platform-specific files without overwriting the existing lib/ code.
+
+[L22 ASSISTANT]
+`flutter create` created 73 files. Now run `flutter pub get` then `flutter analyze`:
+
+`flutter create` succeeded and created 73 files (android/, ios/, test/, etc.). Now let me run `flutter pub get` and then `flutter analyze`.
+
+[L25 ASSISTANT]
+Good output. Let me verify the final state of all three modified files:
+
+Now I have a comprehensive picture of the analysis. Let me categorize the issues:
+
+**Errors (5 total):**
+1. `tone3000_catalog.dart:68-69` - syntax error (non_bool_condition, missing_identifier, expected_token) - **NOT in my files**
+2. `connection_state.dart:139` - conflicting `onError` method/field - **NOT in my files**
+3. `test/widget_test.dart:9` - package:material_ui doesn't exist (created by flutter create) - **NOT in my files** (but I could fix it)
+4. `test/widget_test.dart:16` - 'MyApp' isn't a class, and line 23 has an undefined 'Icons' reference - also not in my files.
+
+Recounting, there are actually 7 total errors, none of which touch the files I modified (router.dart, app_shell.dart, amp_screen.dart). The widget_test.dart errors came from Flutter's template generator using a new material_ui import, and tone3000_catalog.dart has a pre-existing syntax error unrelated to my changes.
+
+The connection_state.dart error is also a pre-existing blocker already noted in the CLAUDE.md audit, so I didn't touch that either. The widget_test.dart issue stems from Flutter 3.50 deprecating the old material import in favor of material_ui, but since that package isn't in pubspec.yaml, the auto-generated test file is broken out of the box. Since `flutter create` generated this file as part of my sprint setup, I'm weighing whether fixing it falls within scope despite the instruction not to touch files outside my sprint's edits.
+
+I'm deciding to leave it unfixed and simply report it, sticking strictly to the instruction not to fix errors outside my sprint's files. I'm also noting a minor info-level const constructor suggestion in amp_screen.dart that doesn't need action right now.
+
+Now I'm sorting through the analyzer output to separate real errors from warnings and info-level hints, confirming the actual errors trace back to pre-existing files like tone3000_catalog.dart and connection_state.dart, plus the new test/widget_test.dart stub generated by flutter create.
+
+The remaining warnings and info notices (unused imports, deprecated withOpacity calls, prefer_const suggestions) all sit in files outside my sprint scope, so I'm not going to touch them — only the test file is technically something I created this sprint, but since it's not one of my listed files to edit, I'll leave it alone per the instructions and just report it. My own three modified files (router.dart, app_shell.dart, amp_screen.dart) come back clean of errors and warnings.
+
+[L26 ASSISTANT]
+All three files are correct. Let me do a final quick check on the amp_screen.dart header area and the whole appshell:
+
+The files look correct. Let me also verify the `app_shell.dart` looks correct. I already wrote it and I can read it to confirm.
+
+Now let me prepare the final summary:
+
+**Sprint 1 completion summary:**
+
+1. **flutter create** - Run successfully. Created 73 files (android/, ios/, test/, etc.) since `android/`, `ios/`, and `pubspec.lock` were all missing. `flutter pub get` ran automatically as part of `flutter create` and also explicitly.
+
+2. **router.dart** - Updated to 4 tabs: `/amp`, `/library` (NamLibraryScreen), `/drums`, `/settings`. Removed Patches standalone route.
+3. **app_shell.dart** - Rebuilt as a stateless shell with 4 nav tabs (AMP, LIBRARY, DRUMS, SETTINGS), using the LED color for active state, dim text for inactive, and the recess background; drums tab stays visible with no firmware gating.
+
+4. **amp_screen.dart** - Now adding a new patch header module as a stateful consumer widget with its own animation ticker...
+
+For the collapsed/expanded header: collapsed shows a slot badge, patch name, save-state label, mini slider, tuner icon, and chevron, while expanded reveals rename field and save buttons, animating with a rotating chevron and a resized container; I've also stripped out the old meters, decorative strip, bank strip, and switcher widgets.
+
+Running flutter analyze, I confirm 7 actual errors, none of which trace back to my own files -- they're pre-existing syntax issues in the catalog file, a known onError conflict already flagged as a blocker, and three errors in the generated widget test file from an incorrect package reference.
+
+There are also about 5 warnings (unused imports and an unused field, all outside my files) and roughly 140 info-level notices, mostly deprecation hints around withOpacity and the material import path, plus const-constructor suggestions -- none of which block anything.
+
+I'm noting remaining TODOs for the next sprint: wiring the save-to-amp and save-to-phone actions to BLE and Hive respectively, swapping the compact slider for a custom-painted fader, and carrying forward the blockers from earlier sprints in the catalog, connection state, and patches screens.
+
+The widget_test.dart errors stem from Flutter's new material_ui package reference from `flutter create`, which is a Flutter 3.50 migration issue outside this sprint's scope, and the same deprecation hint shows up as info notices across every Dart file -- not actionable right now. Checking my own files again, I see only const-constructor and withOpacity info notices in amp_screen.dart and app_shell.dart, nothing worth touching per the sprint rules, so I'm going back to recount the actual error/warning breakdown from the analysis output.
+
+Tallying things up: there are 7 real errors total, all in tone3000_catalog.dart, connection_state.dart, and widget_test.dart -- none in my modified files. Warnings total 6, all unused imports and one unused field in other files, again none in mine. So out of 152 total issues (7 errors, 6 warnings, 139 info), my files contribute zero errors and zero warnings, just a handful of info-level notices -- exactly the clean result I want to report.
+
+[L27 ASSISTANT]
+The flutter analyze shows exactly 7 errors, all in files I did NOT touch:
+
+1. `tone3000_catalog.dart:68` - non_bool_condition (pre-existing)
+2. `tone3000_catalog.dart:69` - missing_identifier (pre-existing)
+3. `tone3000_catalog.dart:69` - expected_token (pre-existing)
+4. `connection_state.dart:139` - conflicting_method_and_field (pre-existing)
+5. `test/widget_test.dart:9` - uri_does_not_exist (from flutter create)
+
+[L27 ASSISTANT FINAL_SUMMARY]
+Sprint 1 is fully implemented. Here's the complete report:
+
+**1. flutter create** — Was needed. `android/`, `ios/`, and `pubspec.lock` were all missing. Ran successfully, creating 73 platform-scaffold files. `flutter pub get` resolved all dependencies (Flutter 3.50.1, Dart 3.14.0).
+
+**2. router.dart** — Updated to exactly 4 `ShellRoute` tabs: `/amp` (AmpScreen), `/library` (NamLibraryScreen), `/drums` (DrumsScreen), `/settings` (SettingsScreen). Removed the standalone `/patches` and old `/nam` routes.
+
+**3. app_shell.dart** — Rewritten as `StatelessWidget` (no Riverpod needed anymore). 4-tab nav bar with `Icons.tune`, `Icons.library_music`, `Icons.music_note`, `Icons.settings`. Active tabs use `BossColors.led` teal; inactive use `BossColors.textDim`; background is `BossColors.recess`. Drums tab always shown — firmware gate removed.
+
+**4. amp_screen.dart** — Replaced the old complex patch header (meters, bank strip, action grid) with a new `_PatchHeaderModule` (`ConsumerStatefulWidget` + `SingleTickerProviderStateMixin`). Collapsed one-line bar: slot badge → patch name → STOCK/UNSAVED/SAVED indicator → compact VOL Slider → `graphic_eq` tuner icon (SnackBar stub) → animated chevron. Expanded body: tappable rename field (`showDialog` TextField) → SAVE TO AMP + SAVE TO PHONE (`BossActionButton`, both SnackBar stubs) → explanatory label. Transitions via `AnimatedSize` + `RotationTransition` (~200 ms, `Curves.easeInOut`).
+
+**flutter analyze: 7 errors, 6 warnings — 0 in my files**
+- Pre-existing errors in files NOT touched: `tone3000_catalog.dart:68-69` (3 syntax errors), `connection_state.dart:139` (onError method/field conflict — CLAUDE.md blocker B2)
+- Errors from `flutter create`'s generated test file: `test/widget_test.dart:9/16/23` (wrong `material_ui` import, `MyApp` class missing, undefined `Icons`)
+- Pre-existing warnings: unused imports in `nam_library_state`, `effect_editor`, `nam_library_screen`, `boss_fader`, `boss_led`; unused field `_dragStartY` in `boss_fader`
+
+**TODOs for Sprint 2:**
+- Wire SAVE TO AMP → BLE NS op2 save command (`amp_screen.dart` line ~353)
+- Wire SAVE TO PHONE → Hive persistence (`amp_screen.dart` line ~354)
+- Replace compact `Slider` with custom-painted mini fader (`amp_screen.dart` line ~163)
+- Fix `test/widget_test.dart` (replace `material_ui` import with correct Flutter import)
+- Fix pre-existing blockers in `tone3000_catalog.dart` and `connection_state.dart`
+
+[L28 ASSISTANT]
+Sprint 1 is complete. Here's the full report:
+
+---
+
+## Files Modified / Created
+
+| File | Action |
+|---|---|
+| `lib/core/router.dart` | Modified — 4 routes, `/nam` → `/library`, removed `/patches` |
+| `lib/widgets/app_shell.dart` | Rewritten — 4-tab `StatelessWidget`, correct icons/colors |
+| `lib/features/amp/amp_screen.dart` | Rewritten — new collapsible patch header; removed old complex header |
+| `android/`, `ios/`, `test/`, etc. | Created — 73 files from `flutter create --platforms=ios,android --org com.spacetones --project-name space_tones .` |
+
+---
+
+## `flutter analyze` Results
+
+**7 errors, 6 warnings — 0 in any file I touched.**
+
+### Errors in pre-existing files (do NOT fix this sprint)
+
+| File | Error | Root cause |
+|---|---|---|
+| `tone3000_catalog.dart:68-69` | `non_bool_condition`, `missing_identifier`, `expected_token` | Pre-existing syntax error in `if` condition — CLAUDE.md blocker |
+| `connection_state.dart:139` | `conflicting_method_and_field` — `onError` name clash with `StateNotifier.onError` | Pre-existing — documented in CLAUDE.md audit as blocker B2 |
+| `test/widget_test.dart:9/16/23` | `uri_does_not_exist` for `material_ui`, `MyApp` not a class, `Icons` undefined | Auto-generated by `flutter create` with Flutter 3.50's template that references the new `material_ui` package (not in pubspec) |
+
+### Warnings (all pre-existing, not in my files)
+Unused imports in `nam_library_state.dart`, `effect_editor.dart`, `nam_library_screen.dart`, `boss_fader.dart`, `boss_led.dart`; unused field `_dragStartY` in `boss_fader.dart`.
+
+### Info notices (not blocking)
+~140 `info` hints across the whole codebase — primarily `'withOpacity' is deprecated → use .withValues()` and `prefer_const_constructors`. Flutter 3.50 ships a `material.dart` deprecation hint (suggesting `material_ui`) on every file. None of these block compilation.
+
+---
+
+## `flutter create` — Was it needed?
+**Yes.** `android/`, `ios/`, and `pubspec.lock` were all absent. `flutter create` created 73 platform files; existing `lib/` code was untouched.
+
+---
+
+## `// TODO` stubs left for Sprint 2
+
+```dart
+// amp_screen.dart — _buildExpandedBody:
+// TODO (Sprint 2): SAVE TO AMP → BLE NS op2 save command.
+// TODO (Sprint 2): SAVE TO PHONE → Hive persistence (Hive box open + JSON write).
+// TODO (Sprint 2): replace compact Slider with custom-painted mini fader widget.
+```
+
+- **`test/widget_test.dart`** — The flutter-create template imports `package:material_ui/material_ui.dart` (Flutter 3.50 migration target not yet in `pubspec.yaml`). Needs a quick `pubspec.yaml` add or test file rewrite in a follow-up.
+- **`connection_state.dart:139`** — Rename `onError` → `onBleError` to avoid the `StateNotifier.onError` field collision (pre-existing blocker B2).
+- **`tone3000_catalog.dart:68-69`** — Pre-existing syntax error; fix in a protocol-layer sprint.

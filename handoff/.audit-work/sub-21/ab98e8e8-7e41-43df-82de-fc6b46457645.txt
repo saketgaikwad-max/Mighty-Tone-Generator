@@ -1,0 +1,485 @@
+# SOURCE: subagent of 21-2026-11-23-flutter-app-space-tones-context: ab98e8e8-7e41-43df-82de-fc6b46457645.jsonl
+# FILE: /Users/saket.gaikwad/.cursor/projects/Users-saket-gaikwad-Guitar/agent-transcripts/b2ef8d11-49ad-4eec-b8ec-0dcc8cca1fcd/subagents/ab98e8e8-7e41-43df-82de-fc6b46457645.jsonl
+
+[L1 USER]
+<timestamp>Saturday, Nov 28, 2026, 12:06 PM (UTC+5:30)</timestamp>
+<user_query>
+You are an expert in acoustic guitar signal processing, studio recording engineering, and embedded guitar amp firmware. You have been asked to do a DEEP, CRITICAL, ANALYTICAL review of the ideal signal chain design for getting studio-quality acoustic guitar sound from the NUX Mighty Space guitar amp with custom SPCNAM01 firmware.
+
+## Target sound reference
+John Mayer acoustic recordings — specifically:
+- 'Neon', 'Stop This Train', 'Slow Dancing In a Burning Room' acoustic version
+- The characteristic warm, airy, present mic'd acoustic sound
+- Sounds like it was captured in a room with a Neumann KU100 or AKG C414 at the 12th fret
+- NOT plugged-in acoustic → electric amp (which sounds honky, harsh, lifeless)
+- NOT heavily processed or studio-manufactured — natural but beautiful
+
+## Platform context — read these files first
+1. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/SPACE-PLATFORM-REFERENCE.md` — exact firmware capabilities, block types, signal chain architecture
+2. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/FIRMWARE-HANDOFF-V3.md` — what firmware mods have been done, what blocks are available in SPCNAM01 V5
+3. `/Users/saket.gaikwad/Guitar/mighty-tone/docs/ACOUSTIC-GUITAR-SETTINGS.md` — the acoustic guitar setup work done so far (per-preset Studio Comp settings)
+4. `/Users/saket.gaikwad/Guitar/mighty-tone/firmware/v5/src/target/link/nam_controls.cpp` — NAM block controls and EQ knob ranges in r24
+
+## The hardware
+- NUX Mighty Space guitar amp with SPCNAM01 V5 r24 firmware
+- Input: acoustic guitar with **passive undersaddle piezo pickup** (similar to EJ200CE)
+- Signal path blocks available in SPCNAM01: CMP (Studio Comp), EQ/CUT, NAM block (with bass/mid/treble/gain/mix/out), IR cab loader
+- The user has access to custom IR files (acoustic body IRs from the acousticir.ovh database)
+- The firmware is now being updated to have TWO acoustic-specific NAM captures in slots 4 and 5:
+  - Slot 4: Hotone OMNI AC (ESR 0.0028) — acoustic emulator pedal capture, purpose-built
+  - Slot 5: Harley Benton CLP5 (ESR 0.0288) — natural guitar → mic transfer function
+- These acoustic NAM captures were TRAINED on piezo input signal, so they expect raw piezo signal (not pre-processed)
+
+## Questions to answer analytically
+
+### 1. Signal chain block order
+What is the OPTIMAL block order for acoustic guitar? Consider:
+- Should there be a high-pass filter BEFORE the NAM block? At what frequency? Why?
+- Should there be a low-pass filter BEFORE the NAM block?
+- Should compression come before or after the NAM block?
+- Is the IR cab block useful for acoustic, or does it hurt the natural sound?
+- What type of IR (acoustic body IR vs speaker cab IR) should go in the cab slot?
+
+### 2. Pre-NAM conditioning
+The Hotone OMNI AC and Harley Benton CLP5 were trained on raw piezo input. What pre-processing (if any) should be done BEFORE hitting these NAM captures?
+- Piezo signals are typically 6-12 dB louder than passive electric pickups
+- Piezo signals have characteristic harshness around 2-3 kHz ('piezo quack') and 400 Hz boominess
+- If we over-process before the NAM, we're feeding it something it wasn't trained on and will get wrong output
+- If we under-process, the extra level and harshness might saturate the NAM in unexpected ways
+
+### 3. NAM EQ knobs (bass/mid/treble) in r24 scale
+The SPCNAM01 r24 firmware maps stored 0–100 → engine 0–24 for EQ, with 50=flat. What specific values would you recommend for bass/mid/treble for the acoustic slots to get the John Mayer-style warmth and presence?
+
+### 4. Post-NAM processing
+After the NAM block produces the mic'd acoustic sound:
+- Should there be EQ shaping? What character?
+- Should there be reverb? What type (room vs hall vs plate)? Amount?
+- Should there be compression? For dynamics control or level stabilization?
+- Master level / output level considerations?
+
+### 5. The cab slot for acoustic
+The user is keeping the cab IR slot active (open) for their own acoustic body IRs. Comment analytically:
+- Acoustic body IRs (from acousticir.ovh) transform the remaining piezo character into natural acoustic resonance
+- For the Harley Benton CLP5 (actual guitar → mic NAM), does loading an additional acoustic IR make sense, or does it double-process and hurt the sound?
+- For the Hotone OMNI AC (pedal emulator NAM), does an additional acoustic IR help?
+- Recommend: should both slots have the cab active, or only one?
+
+### 6. The electric preset slots for acoustic playing
+The electric amp captures (Fender Twin, Dumble, Marshall, Vox) in the other slots were trained on electric guitar signals through real amp circuits. When the user plays acoustic through these:
+- Does the piezo signal have too much energy and cause NAM to saturate?
+- What does the Studio Comp in ACOUSTIC-GUITAR-SETTINGS.md actually accomplish for the NAM's input?
+- For acoustic through Fender Twin NAM specifically — is there acoustic character, or does it sound strictly like an acoustic guitar through a Fender Twin amp (more of a recording technique)?
+
+### 7. The 'almost like a studio recording' goal
+Be brutally honest: can a guitar amp (NUX Mighty Space) reproduce the John Mayer acoustic studio sound? What is the ceiling of quality achievable with this setup? What are the specific limiting factors?
+
+## Format of response
+Provide a structured, specific, numerical analysis. For every block order recommendation, state WHY with signal processing reasoning. For every EQ value, state the frequency reasoning. For every trade-off, state both sides and pick one with justification.
+
+This is analytical output only — do NOT modify any files. Just return a thorough written analysis. The firmware team will implement based on your analysis.
+</user_query>
+
+[L2 ASSISTANT]
+I'll read the four platform files first, then write up the analysis.
+
+I need to look at the files first, so I'll read them before deciding anything else.
+
+[L3 ASSISTANT]
+I'm going back into SPACE-PLATFORM-REFERENCE to pin down the signal chain and node order, including where NAM fits and what CAB does on V5, so I'm searching for the NAM positions, "chain", and "node".
+
+[L5 ASSISTANT]
+The NAM model is a very small A2-Lite 1871 network, which will constrain things a lot. I need to check the FIRMWARE-HANDOFF-V3 doc for the acoustic slots, clipping and headroom, input gain, the 48 kHz sample rate, and IR length, so I'm going to grep for those.
+
+[L6 ASSISTANT]
+I'm going to check the docs on the input stage, ADC, and NAM input level, then look at how the cut EQ is implemented (filter order and slope) and how long the CAB IR is. I'll grep the firmware source for "cut_eq" to find it.
+
+[L7 ASSISTANT]
+The IR resolution here is 512 samples, which works out to about 10.7 ms at 48 kHz, according to the NUX report. That's a real limit for acoustic body IRs, which usually run 50 to 200 ms or more. The report isn't on my precedence list, so I'll label it as coming from the NUX firmware report and not verified by me. I also want to check the context of that line, and look at the EQ filter slope in cut_eq_runtime.
+
+[L9 ASSISTANT]
+I'm setting the cut EQ to a 2nd-order Butterworth state-variable filter with Q of 0.707, giving 12 dB per octave for the high-pass and low-pass. The low-cut knob maps logarithmically from 20 Hz to 1 kHz, so I'm working out the per-step multiplier and checking that 80 Hz lands around step 35.
+
+Working out the high-cut mapping now: the step multiplier is about 1.0307 per position, so 8 kHz falls near index 69 and 10 kHz near index 76. I'm also checking that the printed value at index 49 matches, which it does. Index 0 maps to 1 kHz, and I need to confirm whether a zero setting turns off both the high and low cuts.
+
+Only one cut EQ exists in this chain (node 4), so a pre-NAM high-pass and a post-NAM shaping EQ can't both be done with it. I'm wondering whether the CAB low/high cut or the FX A/B blocks could cover that, so I'll check what types the FX A/B blocks are.
+
+[L10 ASSISTANT]
+I'm noting that the FX A/B setup doesn't include EQ, so I can skip that. For the NAM control EQ, the gain table runs from index 0 to 96: index 48 is unity (0 dB), index 96 is +20 dB, and index 0 is about −24 dB, which works out to 0.5 dB per step. Each EQ band index maps to a gain index of 2p+24.
+
+I'm working out how the stored EQ values map to dB: each band step is about 4.17 stored units, so the mapping is roughly floor(v × 0.24) − 12. That puts stored 50–54 at 0 dB and 48–49 at −1 dB, with the default 48/50/50/50/100/48 settings flat in the middle. The gain input is a separate trim before the NAM model, spanning −24 to +24 dB in 0.5 dB steps.
+
+Since the gain is a linear input trim, I can pull the piezo level down with it (around −6 to −12 dB) instead of reaching for a compressor. Then the EQ runs after the model in a three-band split, so the level setting comes before the tone shaping.
+
+I'm now looking at the EQ's three-band split: a one-pole lowpass near 150 Hz and another near 3 kHz, with the mid band as the difference between them. The band gains add to the dry signal, so with all three at unity the output is flat. Because the mid band spans roughly 150 Hz to 3 kHz, it's a broad cut covering most of the guitar's body rather than a narrow notch aimed at the piezo's quack.
+
+Now I'm checking whether the mix control's dry signal is the raw piezo before any gain, since the blend-back might be ungained, which would matter for an acoustic tone.
+
+I'm checking whether the NAM output is mono before the EQ, since the finish step writes the same value to both channels and that should be fine. The EQ runs after the model, so for an acoustic patch it works as a tonal shaper on top of the capture. I'll keep the mix at 100 to avoid adding raw piezo back in, and use the preset's master level to set the output.
+
+I'm checking how well the A2-Lite model fits the two captures, since the ESR of about 0.029 on the CLP5 is noticeably higher than the OMNI's. For a near-linear acoustic simulation that error level could be audible, so I want to know how much of the response the network can actually cover.
+
+[L11 ASSISTANT]
+I'm adding up the receptive field: the 14 dilated layers contribute 4090, the two kernel-15 layers contribute 196, and the final seven layers contribute 2045.
+
+I'm working out the receptive field at about 6,346 samples, roughly 132 ms at 48 kHz, and checking that the layer kernels and dilations add up to 23 layers. That span should cover body resonances lasting 50 to 150 ms. I'm also comparing the error-to-signal ratios: the OMNI AC at 0.0028 is far better than CLP5 at 0.0288, which is about ten times the error.
+
+I'm checking whether the training signal actually matches the piezo claim: NAM captures usually reamp a standard input file of sweeps, DI guitar, and noise, so what gets learned is the device's response, not the source instrument. I can't confirm the capture method from the repo, but the training level range matters more, since quality drops for amplitudes the model never saw. I'm also weighing what the Omni AC and CLP5 actually do, since I'm not certain about the Omni AC's acoustic modes.
+
+I'm trying to recall the Omni AC's control layout, whether it has a Piezo mode, but I'm not confident about it. I can't verify the Harley Benton CLP5 either, so I won't guess at its features. The real question is whether the Omni AC capture is an electric-to-acoustic simulation or a piezo correction, and the TONE3000 metadata should settle that, since feeding a piezo signal into the former would make it overly bright.
+
+I'm checking the Harley Benton CLP5 claim, which I'll take on the user's word but flag as unverified. I also notice the plan replaces slots 4 and 5 (the Mesa and the AER), and the AER may be the better acoustic option since it's a mic'd amp and cab, so I want to raise that as a possible regression.
+
+I'm weighing the post-NAM options next, since the chain has only one EQ node and the NAM block already has its own broad post-EQ. The CAB block's low-cut and high-cut filters could handle some of that shaping instead, so I'm considering whether a pre-NAM high-pass is worth the slot.
+
+I'm weighing whether to spend the single EQ node on a pre-NAM high-pass to trim the sub-bass that piezo pickups pick up from body thumps and handling, or on a post-NAM six-band cut for more precise tone sculpting. Piezo has strong low-end energy, including the low-E fundamental around 82 Hz, so a high-pass before the model would keep that out of the amp's input stage.
+
+Weighing an HPF before the NAM block against a post-NAM EQ: filtering before the compressor keeps thumps from triggering it, and since the model is close to linear, the order otherwise matters little. A 70–80 Hz high-pass at 12 dB/oct is a small change from what the capture learned, so it looks safe. I'm now checking whether a low-pass before the model would also help with the piezo's top end.
+
+I'm weighing whether a high-cut before the model is worth it at all, since the sim may depend on the top end, and the only real candidate is a gentle cut around 14 kHz to clear out noise above the piezo's useful range.
+
+I'm checking the cut EQ's filter math for a high-cut near 14 to 16 kHz, then turning to the high-pass: it's a 12 dB/oct Butterworth, so at 80 Hz it sits 3 dB down, which would touch the low E fundamental at 82 Hz.
+
+I'm weighing whether the high-pass should be 60 to 70 Hz instead of 80, so it doesn't eat into the low E fundamental, and I'm leaning toward keeping the cut gentle and the low end of the reference sound intact.
+
+I'm working out the cutoff for the high-pass filter, settling on about 65 Hz so the low E fundamental at 82 Hz only loses around 1.5 dB. I'm checking the Butterworth math at 41 Hz and 30 Hz to see how much subsonic energy gets removed.
+
+I'm comparing the 80 Hz high-pass against a 70.8 Hz one: at 80 Hz the low E fundamental near 82 Hz drops about 2.75 dB, while 70.8 Hz only costs it roughly 1.9 dB. I'll settle on the lower cutoff to keep the low end intact.
+
+I'm comparing the 70.8 Hz high-pass against 80 Hz, which drops the 82 Hz low E by about 1.9 dB rather than 2.75 dB. I'm also weighing whether the compressor belongs before or after the model: piezo transients have a high crest factor, so a detector ahead of the model would clamp them before the sim shapes the sound.
+
+I'm weighing whether the compressor should sit after the model, the way a studio engineer would compress a mic'd signal, rather than ahead of it. The Studio Comp's attack and ratio mapping isn't documented, so I'd need to check that before setting anything, and I'm also wondering whether the NAM input gain is the better way to protect the model from hot piezo levels.
+
+I'm checking whether NAM's learned response could act oddly when the piezo signal goes past the amplitudes it was trained on. Since a LeakyReLU network extrapolates piecewise linearly, the risk is less hard clipping than unpredictable distortion, and I want to see whether the ADC or the input path clips before the model even gets the signal.
+
+I'm checking the input impedance next: a passive piezo is a capacitive source, so a 1 MΩ input with roughly 1 nF of piezo capacitance would put a high-pass near 159 Hz. That would explain why piezo sounds thin and honky, and it's worth flagging alongside the EJ-200CE note.
+
+I'm checking the input impedance math: with roughly 1 nF of piezo capacitance against a 1 MΩ input, the bass would roll off near 159 Hz, and 2 nF would push that down to about 80 Hz. That means the source is already bass-shy, so I should keep any pre-NAM high-pass low, around 70 Hz or less, and handle the rest with a bass boost after the model.
+
+I'm considering whether a passive DI with a pad would be the right choice here, since the Mighty Space's input impedance matters for the piezo's bass loss. A J48 is active and phantom-powered, so it wouldn't fit a passive-DI recommendation, and I need to check that the setup notes say which one they mean.
+
+I'm noticing that a passive DI box would load a passive piezo badly, since its low input impedance would filter out most of the bass, so the doc's advice to use one looks wrong. A proper fix would be an active acoustic preamp or buffer with a high-impedance input, such as an LR Baggs or Fishman unit.
+
+I'm noticing that the ACOUSTIC-GUITAR-SETTINGS note claims a piezo with no correction gives static or silence, but the firmware handoff traces the acoustic silence to the version-hook degraded mode, not to input level. That makes the doc's diagnosis look suspect.
+
+I'm noticing that the comp settings doc's claim that an uncorrected piezo gives silence is undercut by the firmware handoff, which traces the acoustic silence to the version-hook degraded mode rather than to input level. I'm also wondering whether the Studio Comp's heavy threshold and ratio settings really solve a level offset, since that's a static gain problem better handled by the NAM input gain.
+
+I'm checking whether the signal chain order is right: the seeded chain puts the cab IR last, after reverb, which would push the reverb tail through the cab filtering. I'm also looking at whether the NAM input gain needs to come down another 6 to 12 dB for acoustic levels.
+
+I'm checking the chain order next: the seeded setup puts the cab IR last, after reverb, so the room tail would get body coloration, which is wrong. The body resonance should come before the room, so I'd set the order explicitly over SysEx. I'm also thinking the noise gate should stay off or very low, since it would cut the natural decay.
+
+I'm checking how a 512-sample body IR would hold up at 48 kHz: about 10.7 ms, which gives roughly 94 Hz of frequency resolution. That's too short to capture the long decays of the low body modes, so it would reduce to a broad spectral tilt with little useful detail below around 200 Hz.
+
+I'm checking whether the user IR is at 48 kHz, since a 44.1 kHz IR loaded without resampling would shift the response by about 8.8%. I'm also noting that the seeded cab node is bypassed for amp-plus-cab captures, so the body IR's placement in the chain matters.
+
+I'm considering whether running both CLP5 and a body IR is double-correcting the piezo, since each is typically a piezo-to-mic curve that boosts the low body and cuts the upper-mid quack. Pedal DI outputs carry no speaker, so a guitar-speaker cab IR would add the honky, rolled-off sound I want to avoid, which points toward bypassing that node or using only a full-range body IR.
+
+I'm weighing whether the OMNI AC's acoustic mode would also double up the piezo correction, since it might bake in body boost and mid scoop like CLP5 does. If it was built for magnetic-pickup input, its curve wouldn't match a piezo at all, which means I'd need its intended input before deciding.
+
+I'm weighing whether to settle the OMNI AC question by measurement instead of guessing: record the NAM-only output over USB, compare its long-term average spectrum against a mic'd acoustic reference, and let the gap decide whether the body IR is needed. For the cab slot, I'm leaning toward keeping it off on the OMNI AC preset.
+
+I'm weighing the alternative of bypassing NAM entirely and running a body IR on its own, the classic piezo-to-mic setup, since that would avoid stacking two corrections.
+
+I'm settling on a cab-bypassed default for both acoustic slots, since each already applies a piezo-to-mic correction. I'm also weighing an "IR-only" preset with NAM bypassed for an A/B comparison, which is the canonical way those body IRs are meant to be used, though the 512-tap limit makes it a weak fit.
+
+I'm weighing whether to leave both acoustic slots with the cab bypassed, or to use the body IR in just one of them. Since CLP5 and OMNI AC each already shape the piezo signal, the cleaner option seems to be a dedicated preset with NAM bypassed for the IR-only comparison.
+
+I'm leaning toward keeping the cab active only on the OMNI AC slot, since CLP5's model is already a guitar-to-mic correction that a body IR would just stack onto. The OMNI AC is more of a voicing stage, so an IR after it can add body detail, though with 512 taps it mostly shapes the mids and highs.
+
+I'm settling the cab question by noting that CLP5 should stay off, since its model already does the piezo-to-mic correction a body IR would repeat. For the OMNI AC slot I'm leaning toward a default-on IR, chosen for undersaddle piezo and 12th-fret mic matching, minimum phase and under 512 samples after conversion, then checking it by A/B. Next I'll look at the NAM EQ values.
+
+I'm going to set the EQ for each acoustic slot: the bass is a low shelf around 150 Hz, the treble a high shelf around 3 kHz, and the middle is broadband in between. For the Mayer-style voicing, I want a gentle low-end warmth and moderate presence, but the boxy 300–800 Hz range isn't something this EQ can target precisely. Since the captures already handle the piezo correction, these adjustments should stay small, starting with about +2 dB in the bass and −1 dB in the mids on the OMNI AC slot.
+
+I'm settling the starting EQ for the CLP5 slot, mostly by reasoning from the physics rather than from guessing at its sound. A piezo pickup loaded at around 1 MΩ loses low end below about 150 Hz, which is exactly where the bass shelf crosses over, so a modest bass lift there should compensate. I'll keep the CLP5 mids flat and nudge the treble up slightly, rather than assuming the capture is dark just because of mic distance.
+
+I'm settling the treble on both slots to be small, around 0 to −1 dB, since the 3 kHz shelf partly covers the 2–5 kHz quack range but would also dull the air I want to keep. The bass is where the piezo loading loss sits, so a +2 to +3 dB lift on a 150 Hz low shelf should offset it.
+
+I'm working out the stored EQ values for each step: each dB setting maps to a stored number through a ceiling formula, and I'm checking the band edges by hand. Working through the steps around 0 dB, the −1 dB band comes out at 46–49 and the 0 dB band at 50–54, so the ranges hold up when I test a value at the top of each.
+
+I'm converting the stored EQ values for each band, checking the step boundaries around 0 dB with the ceiling formula. I'm settling on starting picks for the OMNI AC slot: a bass lift of about +3 dB, a slight mid cut, and treble left flat.
+
+I'm settling the CLP5 slot at a bass lift of about +2 dB, mids flat, and treble at +1 dB, though that treble value is a guess I still need to check. My reasoning for the treble is that the ESR is dominated by low and mid energy, so the error figure doesn't tell me much about high-frequency accuracy.
+
+I'm leaving the treble at 0 dB for now and planning to adjust it by ear. For the gain trim, I'll start the acoustic captures at 48 for 0 dB, or drop to 40 if they were trained hot, and watch the clip meters on pages 112–115 for overload. Then I'll set the output level so the preset sits at a similar loudness to the others.
+
+I'm turning to the Studio Comp on the acoustic slots, and I'll start it gentler than the documented values, around threshold 40, ratio 35, and release 50, with makeup set for unity gain. The mapping for those parameters isn't something I've confirmed yet, so I'll flag it as unverified. On reverb, I'm leaning toward a Room type as the base, since playing through an amp in a room already adds natural reverb and a long tail would double it, though a direct headphone or USB recording would need more.
+
+I'm weighing a Room reverb for amp-in-room playing, with a Hall or Plate as the option for headphones or USB recording, and I'm still deciding which one to pick as the default.
+
+I'm settling on a Hall for USB or headphone recording, with its pre-delay keeping the attack clean, and a short Room for playing through an amp in a room. I'll treat the 0–100 values as unverified until I can map them to milliseconds, and I'm keeping delay off and modulation off since chorus would sound unnatural on acoustic.
+
+I'm checking whether the cut EQ belongs before or after the NAM stage, since with the cab bypassed on the CLP5 slot its filters aren't available. Because the acoustic model is close to linear, a high-pass before or after it should sound nearly the same, so the real difference comes down to how it interacts with the compressor that follows.
+
+I'm settling on a pre-NAM high-pass, because the piezo picks up heavy subsonic transients from percussive slaps, and the network could react poorly to those outside its training range. I'm also weighing a 6-band EQ placed before the NAM stage as another option.
+
+I'm settling the final chain order: the cut EQ sits before the NAM stage, then the compressor, then the cab, with the effects block bypassed and modulation off.
+
+I'm settling the processing order: the cut EQ before the NAM stage, then the cab, then the compressor, with delay and reverb at the end and the bypassed blocks slotted in wherever they fall. I'm checking that the nine node positions form a full permutation so none get dropped or duplicated.
+
+I'm checking whether the piezo's energy could push the NAM model past its range, and I'm planning to handle that with the input gain trim, dropping it by about 6 steps.
+
+I'm working through the gain staging for the acoustic slots: the piezo's sharp attack transients, often 10 dB or more above sustain, clip the modeled preamp on every pick attack, which produces the spitty, harsh attack while the sustain stays clean. A compressor ahead of the NAM stage would reduce that crest factor before the modeled saturation, which is the real benefit of the Studio Comp approach.
+
+I'm weighing whether the pre-NAM compressor makes sense for electric amp captures too, since it would cut the crest factor the same way it does for acoustic, though the threshold and ratio values look heavy and I can't map them yet. I also want to check how NAM's training range and amplitude limits apply to electric input, then compare that against the documentation's claim that captures expect electric guitar and produce static or no sound without correction.
+
+I'm checking the doc's claims against what the firmware actually does: its "Quality %" figures aren't backed by any measurement, and its "static or no sound" warning may really be clipping. I also need to sort out an indexing mismatch, since the doc counts slots from 1 while the firmware counts from 0, so "slots 4 and 5" could mean Mesa and AER or Marshall and Mesa depending on the convention. Then I'm wondering whether the Fender Twin capture includes its speaker cab, which matters for how the captured tone should be shaped.
+
+I'm questioning whether the Fender Twin captures include a speaker cab, since all the seeded presets have the cab bypassed, which could leave electric amp tones sounding fizzy without one. I don't know yet whether these captures are amp-only or amp-plus-cab, so I'll flag that as something to check.
+
+I'm moving on to the limits of what this approach can capture: an undersaddle piezo picks up string and saddle vibration rather than the air the top radiates, so that part of the sound can only be approximated with a fixed filter. A single IR also averages over every note, though each note excites the body differently.
+
+I'm moving on to the ceiling of what this approach can reach. A2-Lite is tiny next to a standard NAM model, so it can only hold so much nuance, and the piezo's input impedance and front end are still unmeasured, which could cost bass and add noise. Even with a good model, the piezo only hears string and saddle vibration, so the result will sound mic-like in a mix but won't be indistinguishable on its own.
+
+I'm on the limits of the playback side now: a combo cabinet radiates sound differently from a guitar body, so whatever the studio recording captures gets reshaped again by the Mighty Space's own speaker before it reaches the ear.
+
+I'm on the playback ceiling now: through the USB or headphone output the result could approach a good DI-plus-IR acoustic recording, but through the amp's own small speaker it would sound more like a good acoustic amp, never a studio record. Reverb quality and parameter mapping are still unknown, and since the NAM output is mono, any stereo width would have to come from the reverb alone.
+
+I'm noting that the Martin-style acoustic and the mix processing (multiband compression, EQ, mastering) also shape the reference sound, so the capture can't account for everything on the record. The Studio Comp attack and ratio mapping, the reverb parameter scaling, and the CAB P1–P3 settings are all still unknown, so they go on the list of things that need reverse engineering.
+
+I'm checking the NAM tone ranges against the docs: the gain limit is 96 and EQ is capped at 24 through the CC path. The NG write range for bass, mid and treble is also 0 to 24, but my values are stored on a 0 to 100 scale, so I need to work out how the remap would shift them.
+
+I'm checking whether the NG write stores those bass, mid and treble values on the same 0 to 100 scale or on the 0 to 24 range, since a mismatch there would shift the tone by a lot.
+
+[L13 ASSISTANT]
+I made no file changes. The single most important finding is that the NAM block's own gain knob is already a clean input trim before the model, from −24 to +24 dB in 0.5 dB steps (`prepare()` in `nam_controls.cpp`). That means the piezo level problem doesn't need the heavy compressor settings in `ACOUSTIC-GUITAR-SETTINGS.md`. Below I cover the platform facts the advice depends on, then your seven questions, then the open items the firmware team has to resolve.
+
+## Platform facts that shape every recommendation
+
+These come from the r24 source and `SPACE-PLATFORM-REFERENCE.md`:
+
+- **NAM gain** (stored 0–96, 48 = 0 dB) scales the input before the model at 0.5 dB per step. A setting of 36 is −6 dB; 24 is −12 dB.
+- **NAM bass/mid/treble act after the model.** They are not a pre-EQ. The bands come from two one-pole crossovers at 150 Hz and 3 kHz, so bass is a low shelf below about 150 Hz, mid is a broad plateau from 150 Hz to 3 kHz, and treble is a high shelf above about 3 kHz. Range is ±12 dB in 1 dB steps. None of these can make a narrow cut.
+- **Stored-value quirk in r24.** `remap_eq` floors `v*24/100`, so the steps are uneven:
+
+| dB | −3 | −2 | −1 | 0 | +1 | +2 | +3 | +4 |
+|---|---|---|---|---|---|---|---|---|
+| Stored range | 38–41 | 42–45 | 46–49 | 50–54 | 55–58 | 59–62 | 63–66 | 67–70 |
+
+  Stored 48 is actually −1 dB, not flat. Always write the middle of a range.
+- **Mix blends back the raw signal from before NAM.** For acoustic, anything below 100 adds back exactly the piezo quack you're trying to remove.
+- **The NAM output is mono.** The left and right channels are identical.
+- **Cut EQ** (EQ node type 4, `cut_eq.cpp`) is a 2nd-order Butterworth state-variable filter, 12 dB per octave.
+  - Low cut: v=29 is 60.5 Hz, v=33 is 70.8 Hz, v=36 is 79.7 Hz, v=41 is 97 Hz.
+  - High cut: v=65 is 7 kHz, v=77 is 10 kHz, v=88 is 13.9 kHz. 0 turns it off.
+- **There is only one EQ node.** You get either the cut EQ, the 6-band, or the 10-band, not two of them. Other filtering after NAM can only come from the NAM tone knobs and the cab block's Low Cut (P5) and High Cut (P6).
+- **The A2-Lite model is tiny.** It has 1,871 weights and 3 channels. Its receptive field works out to about 6,350 samples, roughly 130 ms. That window is long enough to represent body resonances, but there is very little capacity to model complex ones.
+- **The cab IR resolution is 512 samples** (10.7 ms, which gives about 94 Hz frequency resolution). This figure comes from `NUX-Firmware-Mod-Report.html`, not from the RE. **We need to check the RE** to confirm it.
+- **The seeded chain order puts CAB last, after reverb.** The seeded order is [1..9] (§4.2), so the reverb tail gets filtered by the IR. That is wrong for a body IR, which belongs before the room sound.
+
+## 1. Block order
+
+Recommended order, sent as the nine LINK bytes in SysEx `0x0D`: **[4, 3, 9, 1, 2, 6, 5, 7, 8]**
+
+That is: Cut EQ → NAM → CAB → Studio Comp → (EFX, MOD, NG, all bypassed) → Delay → Reverb. Bypassed nodes are skipped by `compile()`, so their position costs nothing.
+
+- **Low cut before NAM: yes, at 70 Hz (v=33).**
+  - Why: piezos respond strongly to body knocks, handling noise and percussive slaps (the technique in "Neon"). Those produce large transients below 50 Hz that carry no musical content. A WaveNet with LeakyReLU, pushed outside the amplitude range it was trained on, has no defined behaviour, so subsonic peaks can intermodulate into the audible range.
+  - The capture is close to linear, so filtering before or after NAM gives nearly the same frequency response. Filtering before also protects the model.
+  - Cost at 70.8 Hz: the low E fundamental (82 Hz) drops about 1.9 dB, while 40 Hz drops about 10 dB.
+  - Use 80 Hz (v=36) for heavy strumming; 82 Hz then drops about 2.75 dB.
+  - Don't go higher. A passive piezo already loses bass at the amp input (see section 2), and adding a higher filter on top makes it thin.
+- **High cut before NAM: no (p[37]=0).** The acoustic capture shapes the top end itself. Even a 10 kHz cut at 12 dB per octave removes the string detail its "air" depends on. Control hiss and fizz after NAM instead.
+- **Compression: after NAM for the acoustic slots, before NAM for the electric slots.**
+  - For a near-linear acoustic capture, the order only changes what the compressor's detector hears. After NAM, it reacts to the mic-like signal, which is how studios work (compress the mic channel, not the piezo).
+  - Before NAM, the detector chases piezo transient spikes and pumps unnaturally.
+  - Level matching is done by the NAM gain knob, not the compressor.
+- **CAB: depends on the capture** (see section 5). Never use a speaker-cab IR for acoustic: it rolls off around 5 kHz with a mid hump, which is the "honky acoustic through a guitar amp" sound you want to avoid. Only use an acoustic body IR (piezo-to-mic correction) or nothing.
+
+## 2. Conditioning before NAM
+
+I'd push back on the premise that these captures were "trained on piezo." Standard NAM training reamps a fixed input file (sweeps, noise and electric DI) through the device, and ESR is measured on that file. The model learns the device's input/output behaviour regardless of instrument. Two things actually matter:
+
+1. **Amplitude:** what level was the reamp signal, relative to what your piezo produces?
+2. **Device intent:** was the pedal designed for piezo input? If the OMNI AC capture was made in an electric-to-acoustic mode, feeding it piezo will double the brightness. Check the TONE3000 page or capture notes.
+
+What to do before NAM:
+
+- **Level:** use the NAM gain knob only. Start acoustic slots at **40** (−4 dB). If the capture's original `.nam` JSON has `input_level_dbu` metadata, use it to calibrate. Our MAP2 conversion drops metadata, so read it from the source file. Then strum hard and check the clip meters (NP pages 112–115). Back off in 4-step (−2 dB) increments if the attack sounds grainy.
+- **Low cut at 70 Hz**, as above. Nothing else.
+- **No pre-EQ for quack (2–3 kHz) or boom (400 Hz).** Removing those is the capture's job. Pre-cutting them means the capture's correction curve is applied to a signal that has already been corrected, giving a hollow, over-scooped result.
+
+**A hardware issue the firmware can't fix.** A passive piezo is a capacitive source. Into a 1 MΩ input it forms a high-pass filter: f = 1/(2πRC).
+
+| Piezo capacitance | Corner at 1 MΩ |
+|---|---|
+| 0.5 nF | 318 Hz |
+| 1 nF | 159 Hz |
+| 2 nF | 80 Hz |
+
+This loading is the main cause of thin, quacky piezo tone. The Mighty Space's input impedance is not documented in any of our sources, so it needs measuring. Two corrections to the existing doc:
+
+- The "passive DI with −20 dB pad" advice in `ACOUSTIC-GUITAR-SETTINGS.md` is wrong for a passive piezo. A passive DI transformer presents roughly 100–200 kΩ, which pushes the corner up near 1 kHz. Also, the Radial J48 it names is an active DI.
+- The right fix is a 5–10 MΩ buffer or acoustic preamp in front of the amp. Of everything in this analysis, that is the largest single quality gain.
+
+## 3. NAM tone knobs (r24 stored values)
+
+These knobs act after the model as broad shelves, so use them gently. Starting points:
+
+| Slot | Gain | Bass | Mid | Treble | Mix | Out |
+|---|---|---|---|---|---|---|
+| OMNI AC | 40 | **64** (+3 dB) | **48** (−1 dB) | **52** (0) | 100 | match by ear (48 = 0 dB) |
+| CLP5 | 40 | **60** (+2 dB) | **52** (0) | **52** (0) | 100 | match by ear |
+
+- **Bass +2 to +3 dB:** the bass shelf corner (one-pole, 150 Hz) lines up almost exactly with the first-order piezo loading corner (80–160 Hz). A +3 dB shelf there partly undoes that loss and restores the 100–200 Hz warmth of the reference recordings.
+- **Mid −1 dB (OMNI AC only):** this band covers the whole 150 Hz–3 kHz plateau, so a cut acts as a gentle "lows and highs up" tilt, not a boxiness fix. Keep it to −1 dB at most, or the guitar loses body.
+- **Treble 0:** both captures are supposed to correct the top end already. If quack is still there, go to 46–49 (−1 dB). If it lacks air, go to 55–58 (+1 dB). Don't go beyond ±2 dB, because a 3 kHz shelf affects quack and air together.
+
+**Conflict to resolve:** the workspace rule "bass/mid/treble ≤ 24" and the reference doc's "NG write range 0–24" don't match the r24 source.
+
+- `nam_controls_runtime.cpp` writes the stored 0–100 value directly.
+- `decode()` then maps 24 to engine 5, which is −7 dB.
+- So under the current app rule, flat and every boost are unreachable.
+
+The firmware and app teams must agree on which scale NG writes use before any of the values above can be applied.
+
+## 4. Processing after NAM
+
+- **EQ shaping:** only through the NAM knobs, plus the cab's low and high cut when the cab is active. If the cab is active, a gentle high cut around 14–16 kHz will tame hiss; the P6 frequency mapping needs RE.
+- **Studio Comp after NAM:** aim for 2–4 dB of gain reduction on strums and almost none on fingerpicking, with release around 45. The documented settings (threshold 20–22, ratio 62–70) are far too heavy for this job.
+  - We need to check the RE for Studio Comp's threshold curve, its ratio curve, and its fixed attack time; the block exposes no attack control.
+  - Until then, start around threshold 45, ratio 30, release 45 and gain at unity by ear, and confirm with an A/B of the USB recording.
+- **Reverb:**
+  - **Through the amp's speaker:** use Room, short and low (Decay about 30, Tone about 50, Level about 20). The real room is already adding reflections, and a long tail on top turns to mush.
+  - **Through USB or headphones:** use Hall (Decay about 35, Pre-Delay about 25, Level about 25). Pre-delay keeps the pick attack dry ahead of the tail, which is the "present but spacious" studio quality.
+  - Plate (Decay about 35, Level about 20) is the alternative if you want more sheen.
+  - The mapping from these 0–100 values to milliseconds needs RE.
+- **Delay, modulation and noise gate: off.** Chorus is the opposite of natural, and a gate cuts off the acoustic decay.
+- **Level:** set NAM Out so peaks don't clip (check NP pages 112–115), then match loudness across presets with the master level byte p[84].
+
+## 5. The cab slot
+
+Truncated to 512 samples, an acousticir.ovh body IR can't reproduce the narrow low-frequency body resonances (the air resonance near 100 Hz). In practice it acts as a static EQ curve that is accurate from roughly 200 Hz up.
+
+Two conditions for using one at all:
+
+- Convert it to **minimum phase** before truncating, then apply a fade-out. Plain truncation causes ripple. The planned W7 IR-prep tool already includes minimum-phase conversion.
+- Make sure it is **resampled to 48 kHz**. A 44.1 kHz IR loaded unconverted shifts the whole response up by 8.8%.
+
+| Slot | Cab | Reasoning |
+|---|---|---|
+| **CLP5** | **Off** | It is described as a guitar-to-mic transfer function, which is exactly what a body IR is. Running both applies the same correction twice (twice the bass bump, twice the mid scoop), giving a boomy, hollow sound. Its ESR is also 0.0288, about −15.4 dB of error relative to the signal, so its own error is already audible. |
+| **OMNI AC** | **On, optional** | It is a voicing preamp (ESR 0.0028, about −25.5 dB of error), so it is more of a character stage than a full piezo-to-mic transform. A short body IR can add mid and upper-mid body detail it lacks. Keep it only if an A/B shows it improves things. |
+
+So only one slot should have the cab active, the OMNI AC slot. The decision should rest on a measurement:
+
+1. Record USB output of the same passage with the cab on and off.
+2. Compare the long-term average spectrum in 1/3-octave bands against a reference mic'd acoustic recording.
+3. Keep the IR only if it reduces the remaining 1–4 kHz error without exaggerating the 100–250 Hz region.
+
+The textbook use of acousticir.ovh IRs is raw piezo into an IR with no other processing. That configuration (NAM bypassed with CC 3 bit 6, IR active) is worth testing as a reference point.
+
+## 6. Acoustic through the electric slots
+
+- **Saturation:** a hotter piezo doesn't cause unpredictable failure. It pushes the modelled amp into breakup earlier, just like a hot pickup would. The real issue is crest factor: piezo pick transients sit about 10 dB or more above the sustain, so every attack clips the modelled preamp while the sustain stays clean. That is the spitty, harsh attack.
+- **What the existing doc's Studio Comp settings actually do:** reduce crest factor before the modelled saturation. That is a legitimate reason for a compressor before NAM on electric slots. But the doc uses the compressor to do level matching as well, which the NAM gain knob does more cleanly. Better approach:
+  - Drop NAM gain 12–20 steps (6–10 dB) from the slot's current setting. That is 48 if NG was never written, given the seed defect in §4.2.
+  - Lighten the compressor so it only shaves transients. The exact values need the Studio Comp RE.
+- **Corrections to `ACOUSTIC-GUITAR-SETTINGS.md`:**
+  - **Wrong cause of silence.** The doc says that without correction you get "static, noise, or no sound." The handoff doc shows the acoustic silence came from the r23 version hook putting the app into degraded mode, which r24 fixes. It was not caused by level.
+  - **Untested numbers.** The "quality %" figures and the claim that the AER capture was "trained on an acoustic instrument scenario" have no measurement behind them.
+- **Fender Twin with acoustic:** no acoustic character is added. It sounds strictly like an acoustic guitar through a Fender Twin, which is a production choice rather than a mic'd sound. The blackface tone stack's mid scoop does soften piezo honk a bit, and a speaker rolloff (if the capture includes the cab) removes the air.
+  - All seeded slots have the cab bypassed (p[9]=0x41). If the Twin capture is amp-only, it is currently playing with no speaker at all, which is fizzy and harsh for any instrument. **We need to check** whether each electric capture is amp-only or includes a cab.
+
+## 7. Can it reach the "studio recording" target?
+
+Honestly, no, not as a solo instrument heard side by side with the reference. Through USB or headphones, with a high-impedance buffer and a well-matched capture, the ceiling is "a very good piezo-plus-IR acoustic DI." That sits well in a mix and is clearly better than plugging into an electric amp, but an attentive listener soloing it next to "Stop This Train" will still hear piezo. Through the amp's own speaker, the ceiling is "a good acoustic combo amp," like the AER, never a record.
+
+The limiting factors, in order of impact:
+
+1. **The source itself.** An undersaddle piezo senses string and saddle force, not the sound radiated by the top and the air. Any correction is one fixed, averaged filter, while a real mic's response changes note by note as different body modes are excited.
+2. **Input loading and the analog front end.** The bass loss and the noise floor can't be undone downstream. Input impedance and input headroom are both undocumented, and clipping at the converter can't be fixed in firmware.
+3. **Model capacity.** 1,871 weights and 3 channels, with CLP5 at about 15 dB error relative to signal.
+4. **The 512-tap IR** (pending RE confirmation): no body resonance below about 200 Hz.
+5. **Coarse EQ.** There is no narrow or parametric band and only one EQ node.
+6. **Mono NAM.** Studio acoustic is often a stereo mic pair, and width here can only come from reverb.
+7. **Playback.** A combo speaker in a room is not studio monitors.
+8. **Beyond the rig.** Much of the target is the guitar, fresh strings, the player, and mix and mastering processing. One aside: the KU100 is a binaural dummy head, not a 12th-fret acoustic mic. A C414 or a small-diaphragm condenser at the 12th fret is the realistic reference.
+
+## Open items for the firmware team
+
+**Needs RE before implementation:**
+
+- Studio Comp curves (threshold, ratio, attack).
+- Reverb parameter scaling (decay and pre-delay in milliseconds).
+- Cab P1–P3 meaning and the P5/P6 frequency mappings.
+- Confirmation of the 512-sample IR length.
+- The Mighty Space input impedance and converter headroom (bench measurement).
+
+**Inconsistencies to fix:**
+
+- NG and CC bass/mid/treble scale: the app's 0–24 rule versus the r24 source's stored 0–100.
+- **Slot indexing is ambiguous.** "Slots 4 and 5" are Mesa and AER in zero-based firmware numbering, but Marshall and Mesa in the doc's one-based numbering.
+  - Replacing AER (zero-based slot 5) removes the existing acoustic-voiced capture.
+  - I'd suggest replacing Mesa and Marshall (or Mesa and Vox) instead, and keeping AER.
+
+**Highest-value firmware addition:** the planned parametric EQ type 5, ideally with one band usable as a high-pass. That would give a narrow 2–3 kHz quack cut and a 200–400 Hz boom cut in the one EQ node. Next after that is longer IR support, which depends on the CPU budget staying under 150 ticks on NP page 8.
+
+The doc says NG accepts only 0–24 for writes, but the source code actually takes stored values up to 100, so I'll trust the source over the doc. The workspace rule caps the NAM tone CC ranges at 24, though, which clashes with that: if the app sends 24 as a stored r24 value, it decodes to 5, which works out to −7 dB. That mismatch looks like a real problem I need to sort out.
+
+I'm checking the gain and crossover numbers: the ±24 dB range at 0.5 dB per step works out, and the crossover coefficient gives about 3 kHz. The bigger issue is that the app's "≤24" rule, combined with the firmware's flat value at 50, means the user can't reach flat or boosted settings, so I need to flag that for the firmware team.
+
+I'm checking the crossover math: the mid band is the 3 kHz low-pass minus the 150 Hz low-pass, which stays close to unity around 670 Hz, so the mid region sits roughly flat from 150 Hz to 3 kHz. The bass and mid split at 150 Hz also runs through the "warm" range at 100–250 Hz, and the treble band starts around 10 kHz.
+
+I'm thinking about whether the training data matters here: the model learns the device's input-output behavior regardless of which instrument fed it, so "trained on piezo" only matters through the pedal's design and the reamp level. Pre-processing should stay minimal, just a level trim through the NAM gain and a subsonic high-pass, and I'd check the input level metadata in the .nam file to get that right.
+
+I'm checking the source metadata for an input_level_dbu calibration value, since our extraction dropped it, and I'd need the amp's ADC full-scale to set the gain trim properly. A passive piezo can peak around 1–2 V on hard strums, so the headroom on this unit is what I still need to establish.
+
+I'm checking the low-band crossover math against the printed table: index 32 works out to about 70.8 Hz, which matches the table's neighbouring entries.
+
+Now I'm settling the high cut: I'll leave the pre-NAM high cut off, since a 12 dB/oct Butterworth would already roll off the 8–14 kHz air range I want to keep. The CAB's low and high cut controls still need reverse-engineering, and I'm still working out the Studio Comp's parameter mapping, with starting points of 45 threshold, 30 ratio, 50 gain and 45 release aiming for 2–4 dB of gain reduction.
+
+I'm settling on the Studio Comp settings: I don't have the mapping for its threshold, ratio and attack yet, so I'll treat the numbers as rough starting points and judge by ear rather than by a gain-reduction meter. For the electric slots, I'm keeping the compressor ahead of the NAM model and leaning on the NAM gain trim for most of the drive, with a lighter compression setting.
+
+I'm checking whether any of my recommendations need firmware changes, and they mostly don't. The one optional upgrade worth raising is the parametric EQ on the roadmap, which would let me target the 250 Hz boom and the 2.5 kHz quack notch directly; the open question is whether that type-5 EQ should include a high-pass band or whether a second EQ instance would be the cleaner route. A longer-IR option using partitioned convolution is also worth suggesting.
+
+Next I'm working out how the NAM model's receptive field and the ESR figures translate to dB, and I'm considering whether a longer partitioned convolution IR would fit the CPU budget.
+
+Now I'm working out the receptive field in samples and converting it to time, then checking the piezo loading corner against plausible capacitance values.
+
+Now I'm checking the electric slot gain trims against the seeded values, and the acoustic ones would need roughly 6–10 dB less drive.
+
+I'm sketching out the remaining notes: the gain on the electric slots likely defaults to 48 unless the app wrote a value, so on the acoustic ones I'd subtract roughly 12 to 20 steps from whatever is in use. I also want to check the master level stored per slot, and note that the doc's "Mesa high gain at 95%" claim is unsupported, since acoustic through a high-gain Mesa just distorts the piezo.
+
+[L13 ASSISTANT FINAL_SUMMARY]
+The best acoustic chain is a 70 Hz low cut, then NAM, then cab, then a light compressor, then delay and reverb. The NAM gain knob is a clean input trim and should handle piezo level instead of heavy compression.
+- Cab: off for CLP5, because stacking a body IR applies the same piezo-to-mic correction twice. Optional on OMNI AC, decided by A/B measurement.
+- NAM tone knobs: OMNI AC bass 64, mid 48, treble 52; CLP5 bass 60, mid 52, treble 52; gain 40 and mix 100 on both. These need the NG 0–24 vs 0–100 scale conflict fixed first.
+- Ceiling: a very good piezo-plus-IR DI sound over USB or headphones, not a studio record. The biggest limits are the piezo source and amp input loading (a 5–10 MΩ buffer helps most), the tiny model, and the short IR.
+- Still needs RE or bench measurement: Studio Comp and reverb parameter scaling, IR length, input impedance. Slot numbering is also ambiguous and may remove the AER capture.
+
+[L14 ASSISTANT]
+I made no file changes. The best acoustic chain is a 70 Hz low cut (cut EQ low cut v=33), then NAM, then the cab, then a light compressor, then delay and reverb. The NAM gain knob is a clean input trim before the model, so it should handle the piezo's extra level instead of the heavy compressor settings in the acoustic settings doc.
+
+- **Chain order:** send LINK bytes `[4, 3, 9, 1, 2, 6, 5, 7, 8]`. The seeded order puts the cab after the reverb, which filters the reverb tail through the IR. Leave the high cut before NAM off (0).
+- **Before NAM:** only a level trim (NAM gain, start at 40, which is −4 dB) and the 70 Hz low cut. No pre-EQ for quack or boom; removing those is the capture's job.
+- **Cab:** off for the Harley Benton CLP5, because a body IR is the same piezo-to-mic correction applied a second time. On the Hotone OMNI AC it's optional; keep it only if a USB A/B recording shows it helps.
+- **NAM tone knobs (r24 stored values):**
+
+  | Slot | Bass | Mid | Treble | Gain | Mix |
+  |---|---|---|---|---|---|
+  | OMNI AC | 64 (+3 dB) | 48 (−1 dB) | 52 (0) | 40 | 100 |
+  | CLP5 | 60 (+2 dB) | 52 (0) | 52 (0) | 40 | 100 |
+
+  The bass boost partly makes up for the bass the passive piezo loses at the amp input.
+- **After NAM:** a light compressor (2–4 dB of reduction, not the doc's threshold 20–22 and ratio 62–70). A short Room reverb through the amp, or Hall with pre-delay over USB or headphones. Delay, modulation and noise gate off.
+- **Electric slots:** a compressor before NAM is reasonable there because it tames piezo pick spikes. But drop NAM gain by 6–10 dB and lighten the compressor. The Fender Twin adds no acoustic character; it sounds like an acoustic through a Twin.
+- **Ceiling:** over USB or headphones, a very good piezo-plus-IR DI sound that sits well in a mix, but not a studio record when soloed. Through the amp's speaker, it sounds like a good acoustic combo amp.
+
+**Main limits:**
+- **The piezo itself:** it senses the saddle, not the sound coming off the top and air.
+- **Amp input loading:** it cuts bass. A 5–10 MΩ buffer or acoustic preamp is the biggest single improvement.
+- **The NAM model:** very small, and the CLP5's capture error is high enough to hear.
+- **The IR:** 512 samples, which can't reproduce the low body resonances.
+- **EQ and stereo:** EQ is coarse, and the NAM output is mono.
+
+**Fixes needed before the firmware team implements:**
+1. **Tone-knob scale conflict:** the app rule and the reference doc say bass, mid and treble go up to 24. The r24 source takes 0–100 with 50 as flat, so the app currently can't reach flat or any boost.
+2. **Slot numbering:** "slots 4 and 5" mean Mesa and AER counting from zero, but Marshall and Mesa in the doc's numbering. Replacing AER would remove the existing acoustic capture; I'd keep it.
+3. **Wrong cause in `ACOUSTIC-GUITAR-SETTINGS.md`:** it blames piezo level for the acoustic silence. The handoff doc shows the silence came from the r23 version hook, which r24 fixed. Its "passive DI with a −20 dB pad" advice is also wrong for a passive piezo.
+4. **Still needs reverse engineering or a bench test:**
+   - Studio Comp's threshold, ratio and attack behaviour.
+   - Reverb parameter scaling.
+   - What the cab block's first three parameters and its low/high cut values mean.
+   - The 512-sample IR length; this comes from a NUX report, not our own reverse engineering.
+   - The amp's input impedance and input headroom.
+
+The highest-value firmware addition would be the planned parametric EQ, ideally with one band that can act as a low cut. It would allow a narrow cut for the 2–3 kHz quack in the single EQ node.
