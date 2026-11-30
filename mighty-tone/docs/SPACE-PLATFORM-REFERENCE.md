@@ -2,7 +2,9 @@
 
 Status: authoritative. It replaces the partial specs in `MIGHTIER-APP-ANALYSIS.md`, `FEASIBILITY-ANALYSIS.md`, `PROJECT-PLAN.md` §1.7/§4.3, `TONE3000-API.md` §slot, `firmware/rea-global-analysis.md`, `firmware/rea-audio-analysis.md`, `firmware/v5-pp-audit.md` and the protocol comments in `app/lib/core/protocol/*.dart`. If one of those disagrees with this file, this file wins. Fix the code, not this document.
 
-Target: stock firmware V3.0.4, plus SPCNAM01 V5 **r23** (binary `firmware/NGA30W_SPCNAM01_v5_seeded_r23.bin`, sha256 `3a1b3ca1815c3a5ed3618e4011ba5ca8226bc2ef3eb5c3aae57213dba9aa8537`; seeded; source `firmware/v5/src/`). Flash this file, not r22 or earlier.
+Target: stock firmware V3.0.4, plus SPCNAM01 V5 **r24** (binary `firmware/NGA30W_SPCNAM01_v5_seeded_r24.bin`, sha256 `d47237fc1c18d2013ea5e42f3f3c986bd26d557825989b506cc958fda3a1eb2a`; seeded with r25-calibrated volume levels; source `firmware/v5/src/`). Flash this file, not r23 or earlier.
+
+**Acoustic build (Session 12 — NOT YET FLASHED):** `firmware/v5/out/r24-build/NGA30W_SPCNAM01_v5_seeded_r24_acoustic.bin`, sha256 `c5f8fa6ab9391dd41f5e310f34540da201edca44fe8bb0bc6df258331996b363`; slots 4 and 5 replaced with acoustic piezo-to-mic NAM captures (slot 4 = Hotone OMNI AC, slot 5 = Harley Benton CLP5 Parlor); slots 0–3 and 6 byte-identical to the electric r24. Flash only after volume calibration with `probe_r5_levels.py` (level/out at slots 4+5 are uncalibrated placeholders in this build).
 
 ## 0. Conventions
 
@@ -36,7 +38,7 @@ Target: stock firmware V3.0.4, plus SPCNAM01 V5 **r23** (binary `firmware/NGA30W
 | NAM tone "level" | Mightier/app: p[31] "Level", neutral 50 (`NamToneParams`) | V5 `nam_controls.cpp`: p[31] = **dry/wet mix %**, neutral 100 | **Mix, default 100.** At 50 the signal is half dry DI. | H |
 | `slot = 127` means "active" in NG/NF | Earlier docs | V5: 127 becomes 255, and the write requires `slot == active` | **Send the real active slot** (from NP page 25). 127 only works for reads. | H |
 | App N-protocol framing | `nam_protocol.dart`: `F0 43 58 70 'N' dir 'L' …` | V5: `F0 43 58 70 04 02 'N' <letter> 01 …` plus pack7 | **V5 is right.** Rewrite `nam_protocol.dart` (§1.6). `NO` (looper) does not exist. | H |
-| Firmware detection | PROJECT-PLAN: "SPCNAM01 identity" | **r23+**: version hook (`0x1502c`) re-enabled; version query returns stock 45-byte reply with bytes [4..11] = `SPCNAM01` (was build date `20241014`). NP page 1 = feature bitmask (see §1.3). **r6–r22**: hook was disabled, reply was stock identity. | Primary V5 test is still `NP 00` → `0x4E4C4B31` (§1.3). Use NP 1 for feature capability checks. | H |
+| Firmware detection | PROJECT-PLAN: "SPCNAM01 identity" | **r24+**: version hook (`0x1502c`) restored to stock — returns the original build date `20241014` at bytes [4..11] (NUX app parses this as a date; `SPCNAM01` caused degraded mode + acoustic-guitar silence). NP page 1 bit 1 cleared (`0x7FD`). **r23**: version hook injected `SPCNAM01`; NP page 1 = `0x7FF`. **r6–r22**: hook was disabled, reply was stock identity. | Primary V5 test is `NP 00` → `0x4E4C4B31` (§1.3). Use NP 1 for feature capability checks. Bit 1 = 0 means version reply is stock. | H |
 
 ---
 
@@ -85,9 +87,9 @@ Target: stock firmware V3.0.4, plus SPCNAM01 V5 **r23** (binary `firmware/NGA30W
 |---|---|---|---|---|
 | 0 | Scan: service UUID filter **plus** name prefix `MIGHTY` / `NUX NGA` | Advertisement | Name-only whitelists fail silently on new hardware revisions. Android allows 5 scans per 30 s, so back off. | H |
 | 1 | Connect (autoConnect=false, 5 s timeout), discover, enable CCCD | — | | H |
-| 2 | Wait **1 s**, then version query `80 80 F0 43 58 00 80 F7` | `F0 43 58 10 <40 bytes> F7` (45 B, `0x1502c`): **r23+** bytes [4..11] = `SPCNAM01`; [36..43] = product string `M.SPACE`. **r6–r22**: bytes [4..11] = `20241014` (build date). | Optional correlation only — **do NOT gate connection on this.** The NUX app reads bytes [4..11] as a build date; on r23 it will see `SPCNAM01` there and may flag an update. If it refuses to connect, ignore the version query and rely on step 3. | M |
+| 2 | Wait **1 s**, then version query `80 80 F0 43 58 00 80 F7` | `F0 43 58 10 <40 bytes> F7` (45 B, `0x1502c`): **r24+** bytes [4..11] = `20241014` (stock build date); [36..43] = product string `M.SPACE`. **r23**: bytes [4..11] = `SPCNAM01` (caused NUX app degraded mode — fixed in r24). **r6–r22**: bytes [4..11] = `20241014` (build date). | Optional correlation only — **do NOT gate connection on this.** The NUX app reads bytes [4..11] as a build date; non-date strings cause degraded mode. | M |
 | 3 | V5 probe `80 80 F0 43 58 70 04 02 4E 50 00 80 F7` (NP page 0) | V5: `F0 43 58 70 04 02 01 00 00 31 16 31 72 04 F7` → value 0x4E4C4B31 `NLK1`. Stock: unsupported (`7f 02`, stub `0x14457`) or no reply | Wait 500 ms. **This is the only reliable V5 test.** | H |
-| 3b (r23+) | NP page 1 | Feature bitmask (uint32): bit 0 = base protocol, bit 1 = version hook, bit 2 = clip meter, bit 3 = Plan A DSP, bit 4 = NAM controls, bit 5 = FX-A/B, bit 6 = preset bank, bit 7 = tuner, bit 8 = cut EQ, bit 9 = global buffer, bit 10 = chain reorder. r23 returns `0x7FF` (all 11 bits set). r6–r22 return 1 (bit 0 only). | Read after step 3. Gate Stage 1+ features on the relevant bit. | H |
+| 3b (r23+) | NP page 1 | Feature bitmask (uint32): bit 0 = base protocol, bit 1 = version hook (0 = stock date, 1 = custom identity), bit 2 = clip meter, bit 3 = Plan A DSP, bit 4 = NAM controls, bit 5 = FX-A/B, bit 6 = preset bank, bit 7 = tuner, bit 8 = cut EQ, bit 9 = global buffer, bit 10 = chain reorder. **r24+ returns `0x7FD`** (bit 1 cleared — version hook removed). r23 returned `0x7FF` (all 11 bits set). r6–r22 return 1 (bit 0 only). | Read after step 3. Gate Stage 1+ features on the relevant bit. | H |
 | 4 (V5) | NP pages 2, 5, 9, 23, 24, 25 | ready, model_crc, running, listen, buffer, bank page | §1.6.8 | H |
 | 5 | Preset dump `F0 43 58 70 0B 02 <slot> F7` for slots 0..6, sequentially | 3 frames per slot: `F0 43 58 70 0B 02 <slot> <0x30\|i> <≤50 B> F7` | Stock = EEPROM copy. On **V5 these are not the active presets.** Use NS op1 (§1.6.5). | H |
 | 6 | Current preset `F0 43 58 70 0C 02 F7` | 3 frames `… 0C 02 <slot> <0x30\|i> …`; done when tag == 0x32 | Gives the live 128 bytes and the current slot. Valid on V5. | H |
@@ -255,11 +257,11 @@ struct SaveBody { u32 model_crc;   // crc32 of the ACTIVE 8192-B model slot (inc
 | p[11..12] | nonce | nonce | nonce |
 | p[13] | — | 0 | 0 |
 | p[14..18] | — | model CRC as 5×7 bits (== NP page 5) | same |
-| p[19..24] | — | gain ≤96, bass ≤24, mid ≤24, treble ≤24, mix ≤100, out ≤96 | p[19] = record level ≤96 |
+| p[19..24] | — | r23: gain ≤96, bass ≤24, mid ≤24, treble ≤24, mix ≤100, out ≤96. **r24+:** all ≤100 (gain/out clamped to 96; bass/mid/treble remapped 0–100→0–24, 50=flat) | p[19] = record level ≤96 |
 
 **Reply.** Bytes 0–12 echo the request, with [9] = op | 0x40. [13] is the error (2 = bad slot, CRC or range). [14] is the active slot (127 if none). G replies add the 6 decoded controls and F7, 22 bytes in total. V replies add the record level and F7, 17 bytes.
 
-**What a write does.** It writes all four live copies with IRQs masked. G sets the marker p[125]=78 and p[126]=1, or keeps 2 if it was already 2. V decodes the 6 controls, then sets p[127] and the marker version 2. Writes are **not persisted**; send NS op2 afterwards.
+**What a write does.** It writes all four live copies with IRQs masked. G sets the marker p[125]=78 and p[126]=1, or keeps 2 if it was already 2. V (r24+): if no existing marker (`p[0x7D]!=78`), initializes bytes 27–32 to NAM defaults (48/50/50/50/100/48 in r24 scale) before stamping the marker; then sets p[127] and marker version 2. Writes are **not persisted**; send NS op2 afterwards.
 
 #### 1.6.7 NF — FX A / FX B (V5 extra blocks)
 
@@ -374,12 +376,12 @@ CC writes are latched by `0xcc78` and applied by `0xf216` → `0xefa2`. The appl
 | 20 | EFX P4 | p[23] / 0x17 | 0..100 | H |
 | 21 | EFX P5 | p[24] / 0x18 | 0..100 | H |
 | 22 | EFX P6 | p[25] / 0x19 | 0..100 | H |
-| 23 | AMP P1 Gain · **V5: NAM input gain** | p[27] / 0x1B | stock 0..100 · V5 0..96, 48 = 0 dB, 0.5 dB/step | H |
-| 24 | AMP P2 Master · **V5: NAM bass** | p[28] / 0x1C | V5 0..24, 12 = 0 dB | H |
-| 25 | AMP P3 Bass · **V5: NAM mid** | p[29] / 0x1D | V5 0..24 | H |
-| 26 | AMP P4 Middle · **V5: NAM treble** | p[30] / 0x1E | V5 0..24 | H |
+| 23 | AMP P1 Gain · **V5: NAM input gain** | p[27] / 0x1B | stock 0..100 · V5 0..96, 48 = 0 dB, 0.5 dB/step (r24+: 97–100 clamped to 96; r23: revert-all on out-of-range) | H |
+| 24 | AMP P2 Master · **V5: NAM bass** | p[28] / 0x1C | V5 r24+: 0..100, 50 = 0 dB; linear remap to 0..24 internal; r23: 0..24 only (CC > 24 reverts all six) | H |
+| 25 | AMP P3 Bass · **V5: NAM mid** | p[29] / 0x1D | V5 r24+: 0..100, 50 = 0 dB; linear remap to 0..24 internal; r23: 0..24 only (CC > 24 reverts all six) | H |
+| 26 | AMP P4 Middle · **V5: NAM treble** | p[30] / 0x1E | V5 r24+: 0..100, 50 = 0 dB; linear remap to 0..24 internal; r23: 0..24 only (CC > 24 reverts all six) | H |
 | 27 | AMP P5 Treble · **V5: NAM mix %** | p[31] / 0x1F | V5 0..100, 100 = full wet | H |
-| 28 | AMP P6 Bright/Presence/Cut/Tone/MidFreq · **V5: NAM output** | p[32] / 0x20 | V5 0..96, 48 = 0 dB | H |
+| 28 | AMP P6 Bright/Presence/Cut/Tone/MidFreq · **V5: NAM output** | p[32] / 0x20 | V5 0..96, 48 = 0 dB (r24+: 97–100 clamped to 96; r23: revert-all on out-of-range) | H |
 | 29 | AMP P7 | p[33] / 0x21 | V5: inert since r9 (stock value 50); **NEVER SEND on V5** (corrupts preset round-trip) | H |
 | 30 | AMP P8 | p[34] / 0x22 | V5: inert since r9 (stock value 50); **NEVER SEND on V5** | H |
 | 31–42 | EQ P1–P12 | p[36..47] / 0x24–0x2F (CC n → p[n+5]) | 0..100, 50 = 0 dB | H |
@@ -426,7 +428,7 @@ CC writes are latched by `0xcc78` and applied by `0xf216` → `0xefa2`. The appl
 | 125 | AUX_SAVE (Mightier constant) | not in the FW map | — | L |
 | 127 | Save echo (amp → app after a 0x0B-B save) | — | — | H |
 
-> **V5 CC 24/25/26 (NAM bass/mid/treble) range warning.** The valid range for CC 24, 25 and 26 is 0–24, **not** 0–100. Sending any value > 24 on CC 24, 25 or 26 causes V5 to silently revert **all six NAM controls** (gain, bass, mid, treble, mix, out) to defaults (48/12/12/12/100/48). Use NG SysEx (`'G'` letter, §1.6.6) for bass/mid/treble adjustments — do not use raw CCs 24/25/26 from the custom app.
+> **V5 CC 24/25/26 (NAM bass/mid/treble) range note (r23 vs r24+).** The NG write range for bass/mid/treble is 0–24 and is unchanged in all revisions. **r23:** stored range is 0–24 (12 = 0 dB); any CC value > 24 on CC 24, 25, or 26 makes `valid()` fail and V5 silently reverts **all six NAM controls** to defaults (48/12/12/12/100/48). **r24+:** stored range is the full 0–100 with **50 = flat (0 dB)**; `decode()` applies the linear `remap_eq(v) = v*24/100` to reach the 0–24 internal band index, so there is no revert and no discontinuity. A stored 12 on r24+ decodes to 2 (≈ −10 dB cut), not flat. NV (record-level) writes leave p[27..32] untouched. Use NG SysEx (`'G'` letter, §1.6.6) for bass/mid/treble adjustments from the custom app.
 
 ---
 
@@ -554,8 +556,10 @@ C: H.
 // 2. Edit = read live (0x0C) -> modify specific bytes -> send the matching CC (or NG/NF on V5).
 // 3. Header byte encode:  p[node] = (model & 0x3f) | (bypassed ? 0x40 : 0)
 // 4. Chain: send 0x0D with exactly 9 node ids (p[90..98]); p[89]=0, p[99]=10 untouched.
-// 5. V5 NAM controls: prefer NG write (validated). CC 23..28 also work (unvalidated: any out-of-range
-//    value makes decode() fall back to 48/12/12/12/100/48 for ALL six).
+// 5. V5 NAM controls: prefer NG write (validated; r24+ ranges: gain≤100, bass/mid/treble≤100, mix≤100, out≤100).
+//    CC 23..28 also work. r23 behavior: any out-of-range value makes decode() fall back to 48/12/12/12/100/48
+//    for ALL six. r24+ behavior: gain/out 97–100 are clamped to 96 by clamp96(); bass/mid/treble stored 0–100,
+//    remap_eq(v)=v*24/100; 50=flat; NV write preserves stored bytes (only p[127] + marker updated).
 // 6. Marker (r9+): write p[125]=78,p[126]=1 unless the app deliberately manages p[127] (then 2 via NV).
 //    p[126]=2 with the stock EQ-count value 7 in p[127] => USB record level -20.5 dB.
 // 7. Persist on V5 with NS op2 (crc32(live128) computed over bytes read back via 0x0C, not app cache).
@@ -785,15 +789,15 @@ C: H.
 
 ### 4.2 The 7 seeded captures (r5/r6 bank)
 
-| Slot | Capture | Emulates | Character | p[84] level (gain) | Notes | C |
-|---|---|---|---|---|---|---|
-| 0 | Fender Twin Reverb 1973 | Fender Twin Reverb (blackface/silverface 2×12) | Clean | 97 (+11.3 dB) | Boot slot; quietest capture | H |
-| 1 | Dumble Steel String Singer | Dumble SSS | Clean | 56 (+1.4) | | H |
-| 2 | Dumble ODS #102 | Dumble Overdrive Special | Crunch | 87 (+8.9) | | H |
-| 3 | Marshall JTM 45 | Marshall JTM45 | Crunch | 90 (+9.6) | | H |
-| 4 | Mesa Boogie Mark IIC+ | Mesa Mark IIC+ | Lead | 58 (+1.9) | | H |
-| 5 | Fishman Loudbox Mini | Fishman acoustic amp | Acoustic | 55 (+1.2) | Seed bypassed p[4] (EQ) | H |
-| 6 | Vox AC30 | Vox AC30 | Clean | 80 (+7.2) | | H |
+| Slot | Capture | Emulates | Character | p[84] level | gain | out | Notes | C |
+|---|---|---|---|---|---|---|---|---|
+| 0 | Fender Twin Reverb 1973 | Fender Twin Reverb (blackface/silverface 2×12) | Clean | 95 (+10.8 dB) | 30 | 48 | Boot slot; quietest capture | H |
+| 1 | Dumble Steel String Singer | Dumble SSS | Clean | 70 (+4.8) | 35 | 48 | | H |
+| 2 | Dumble ODS #102 | Dumble Overdrive Special | Crunch | 54 (+1.0) | 50 | 48 | | H |
+| 3 | Marshall JTM 45 | Marshall JTM45 | Crunch | 30 (−4.8) | 60 | 48 | | H |
+| 4 | Mesa Boogie Mark IIC+ | Mesa Mark IIC+ | Lead | 20 (−7.2) | 62 | 48 | | H |
+| 5 | AER Compact XL | AER acoustic amp | Acoustic | 50 (0 dB) | 35 | 75 | amp+cab, cab bypassed | H |
+| 6 | Vox AC30 | Vox AC30 | Clean | 44 (−1.4) | 55 | 48 | | H |
 
 **Seed defects** (`seed_v5_bank.py`; preserved in r6). C: H.
 
@@ -950,7 +954,7 @@ C: H.
 | **Parametric EQ** | New EQ type 5 in node 4: 4 bands × (freq, gain, Q) = 12 bytes = p[36..47] exactly. freq 0..100 → 20 Hz–20 kHz log; gain 0..100 → ±12 dB (50 = 0); Q 0..100 → 0.3–10 log. Biquads with coefficient smoothing; recompute only on change. Raise `valid_effects` EQ max to 5. | None new: CC 4 = 5, CC 31–42 live (stock CC path). Mute mask unchanged. | Preset bytes (saved by NS op2) | Low / low. CPU: 4 biquads × 2 ch × 8 samples ≈ 1–2 ticks | H |
 | **NAM pedal slot** (capture used as a drive in front of the stock amp) | Option A (single NAM): per-preset flag (record extension word) makes node 3 call the **original stock amp body** through a trampoline at the displaced `0x5460` prologue, and run NAM at node 2 (EFX) instead. Only the 22 non-retired amps. Option B (dual NAM): needs SDRAM. | NF-style `'N','M'` (mode) message with CRC/nonce; NP page for mode | Record ext. @7844 'NM01' | A: medium (trampoline correctness, stock amp + NAM CPU unknown). B: high | M |
 | **More NAM slots** | §4.5 | NS v2 | Flash per §4.5 | Medium | M |
-| ~~Version identity~~ | ✅ **Done in r23.** Hook at `0x1502c` re-enabled; version reply bytes [4..11] = `SPCNAM01`; NP page 1 = feature bitmask `0x7FF` (11 bits, see §1.3 step 3b). | App reads NP 1 | — | Done | H |
+| ~~Version identity~~ | ✅ Done in r23, **reverted in r24.** r23 hook at `0x1502c` injected `SPCNAM01` into version reply bytes [4..11]. This caused NUX app degraded mode (the app parses [4..11] as a build date; non-date strings → silent input + broken drums/loop). r24 returns the stock date `20241014`; NP page 1 bit 1 cleared (`0x7FD`). V5 detection uses NP page 0 (`NLK1`), which is unaffected. | App reads NP 1; bit 1 = 0 means stock version reply | — | Done | H |
 
 ---
 
@@ -959,7 +963,7 @@ C: H.
 | # | Never | Why | C |
 |---|---|---|---|
 | 1 | Send CC 29 or CC 30 on V5 | Corrupts p[33]/p[34] (stock preserve bytes since r9); NAM marker is now at p[125]/p[126], safe from these CCs | H |
-| 2 | Send CC 23–28 above 96/24/24/24/100/96 on V5 | `valid()` fails, so all six NAM controls silently revert to defaults | H |
+| 2 | Send CC 23–28 above 96/24/24/24/100/96 on V5 r23 | **r23 only:** `valid()` fails, so all six NAM controls silently revert to defaults. Does not apply to r24+ (bass/mid/treble take 0–100 with 50 = flat; gain/out 97–100 clamped to 96) | H |
 | 3 | Push a full cached preset after connect, reconnect or PC (Mightier `sendFullPresetSettings`) | Overwrites the V5 recall and may break the marker | H |
 | 4 | Use SysEx 0x0B B (preset upload) on V5 | Clears the marker. It is also USB-only. | H |
 | 5 | Treat 0x75 `30 slot` as a save on V5 | Writes EEPROM, which V5 recall ignores, so the edits are lost. Use NS op2. | H |

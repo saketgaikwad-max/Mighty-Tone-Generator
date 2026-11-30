@@ -18,6 +18,13 @@ FIRMWARE CHANGE (r21):
   Reclaimed-code audit: BOUNDED_RECLAIMED_AMP_CODE_AUDIT_PASS
   Candidate-reference audit: CANDIDATE_EXTERNAL_REFERENCE_AUDIT_PASS
 
+r26 BANK (seeded via out/r24-build/seed_r24.py): slots 4/5 replaced by piezo→mic acoustic
+  captures (hotone_omni_ac.nam, harley_benton_clp5.nam; see ../DOWNLOAD_ACOUSTIC_NAMS.md).
+  Those two slots keep the cab active and run the V5 cut EQ (89.8 Hz HP) before NAM.
+r27 BANK: electric slots 0-3/6 enable the stock 10-band EQ (type 3) before NAM, pre-tuned for
+  the EJ-200CE piezo (eq10 field); acoustic slots 4/5 add Room reverb and calibrated level/out.
+  The list below is the r20/r21 history.
+
 CAPTURES: identical to r20 (all 7 slots, all amp+cab, all cab bypassed).
   slot1_Fender_Twin_Reverb_1973.bin   <- Fender Twin '73 609 Clean.nam
   slot2_Dumble_Steel_String_Singer.bin <- Dumble Steel SS Clean Full.nam
@@ -27,7 +34,8 @@ CAPTURES: identical to r20 (all 7 slots, all amp+cab, all cab bypassed).
   slot6_AER_Compact_XL.bin            <- unchanged from r18/r19
   slot7_Vox_AC30.bin                  <- [NST] A clean VOX AC30 + 65Prince 906 1-2.nam
 
-GAIN/LEVEL VALUES: unchanged from r20.
+GAIN/LEVEL VALUES: r25 recalibration — all 7 levels updated via probe_r5_levels.py;
+  AER out 90→75.  Previous r20 levels had 16.03 dB spread; new spread 0.23 dB.
 CAB BYPASS: ALL 7 slots (unchanged from r20).
 
 Usage:
@@ -39,7 +47,7 @@ Usage:
                          out/NGA30W_SPCNAM01_v5_seeded_r21.bin  and copies it
                          to ../NGA30W_SPCNAM01_v5.bin (firmware root)
 """
-import hashlib, shutil, struct, sys, zlib
+import hashlib, json, shutil, struct, sys, zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -79,38 +87,72 @@ V5_PAYLOAD_SHA = '3e1964bf64d3f51bdd9a6bb2c14175f97d2c9ce4f99022b1df8ded14d14e96
 # r16 gains: slot 3 (JTM45) 48→58, slot 4 (Mesa IIC+) 48→38.
 # r17: slot 0 (Twin) level 57→65, slot 4 (Mesa IIC+) gain 38→25.
 # r18: slot 5 Fishman→AER: gain 48→35, out 48→90, cab bypassed.
+# r25: volume recalibration via probe_r5_levels.py measurement.
+#   Pre-master-volume RMS (pre_vol) measured at peak=0.3, master=50:
+#     Slot 0 Twin    −18.25 dBFS  |  Slot 3 JTM45   −8.68  |  Slot 6 AC30 −12.73
+#     Slot 1 SSS     −17.45       |  Slot 4 Mesa    −6.27  |
+#     Slot 2 ODS     −14.34       |  Slot 5 AER     −3.34 (at out=90, overcompensated)
+#   Current spread was 16.03 dB.  Target: all slots at −10.0 dBFS.
+#   AER out 90→75 (−7.5 dB; out=90 overcompensated acoustic NAM's quiet intrinsic output).
+#   New levels: 95, 70, 54, 30, 20, 50, 44 (spread 0.11 dB, beats r8's 0.21 dB).
+#   Calibrated from nam_out (raw NAM output before out/level), not pre_vol.
+# r27: recalibrated with the eq10 10-band EQ active on electric slots (probe_r5_levels.py, r24 symbols,
+#   peak=0.3, master=50). eq10 pass pre_vol: 0 −12.90, 1 −12.70, 2 −13.22, 3 −14.65, 6 −12.57
+#   (mean −13.21); acoustic 4 −27.22, 5 −18.02 at level 50 / out 48. All 7 targeted at −13.21 dBFS:
+#   levels 95→94, 70→68, 54, 30→36, 44→41; slot 4 level 90 + out 57 (+14.1 dB); slot 5 level 70.
 LEVEL_CAP = 90
 # cab = p[9] bits 0-5 = IR model 1..34 (SPACE-PLATFORM-REFERENCE.md §5 cab list).
 # acoustic_aer: cab bypassed (p[9] = model | 0x40) — amp+cab NAM has cab baked in.
+# eq10 = stock 10-band EQ (node 4 type 3) ahead of NAM, ACTIVE, pre-tuned for the EJ-200CE piezo:
+#   (Vol, 31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k) -> p[36..46], 50 = 0 dB, 0 / 100 = max cut / boost.
+#   Emulated stock 0xe847 after bank recall: Vol 60 = +2.9 dB, band 80 = +5.3 dB, band 20 = -6.0 dB,
+#   band 0 = -14.4 dB (non-linear curve); type 3 at all-50 = -0.3 dB.
+EQ10_CLEAN = (60, 42, 56, 60, 56, 50, 47, 43, 43, 45, 50)
+EQ10_DRIVEN = (60, 42, 56, 60, 56, 50, 47, 43, 40, 42, 50)  # deeper 4k/8k cut against piezo fizz
 CAPTURES = [
     dict(slot=0, name='Fender Twin Reverb 1973', label='Twin Reverb 73',
-         file='slot1_Fender_Twin_Reverb_1973.bin', character='amp_cab', level=80, out=48, gain=30,
-         cab=3),   # r20: Fender Twin '73 609 Clean amp+cab; gear_make=Fender Twin Reverb 73 Silverface
-                   #       gain=30, level=80; cab BYPASSED (amp+cab capture)
+         file='slot1_Fender_Twin_Reverb_1973.bin', character='amp_cab', level=94, out=48, gain=30,
+         eq10=EQ10_CLEAN, cab=3),   # r20: Fender Twin '73 609 Clean amp+cab; gear_make=Fender Twin Reverb 73 Silverface
+                   #       gain=30; cab BYPASSED (amp+cab capture)
+                   # r25: level 80→95 (probe nam_out=−25.45 dBFS, target −14.66; cleanest, needs max boost)
     dict(slot=1, name='Dumble Steel String Singer', label='Dumble SSS',
-         file='slot2_Dumble_Steel_String_Singer.bin', character='amp_cab', level=58, out=48, gain=35,
-         cab=15),  # r19: gain 48→35 (lush clean SSS character), level 31→58 (+1.92 dB)
+         file='slot2_Dumble_Steel_String_Singer.bin', character='amp_cab', level=68, out=48, gain=35,
+         eq10=EQ10_CLEAN, cab=15),  # r19: gain 48→35 (lush clean SSS character)
                    # MATCH212 — Matchless DC-30 2×12 open-back; ESR=9.1e-5 excellent; gear_type=amp ✓
+                   # r25: level 58→70 (probe nam_out=−19.37; intrinsically loud capture at low gain)
     dict(slot=2, name='Dumble ODS #102', label='Dumble ODS 102',
-         file='slot3_Dumble_ODS_102.bin', character='amp_cab', level=55, out=48, gain=50,
-         cab=11),  # r19: gain 48→50 (smooth OD channel push), level 51→55
+         file='slot3_Dumble_ODS_102.bin', character='amp_cab', level=54, out=48, gain=50,
+         eq10=EQ10_DRIVEN, cab=11),  # r19: gain 48→50 (smooth OD channel push)
                    # SLO412 — Soldano SLO-100 4×12; ESR=0.0042; gear_type=amp ✓
+                   # r25: level 55→54 (probe nam_out=−15.54; moderate crunch)
     dict(slot=3, name='Marshall JTM 45', label='Marshall JTM45',
-         file='slot4_Marshall_JTM45.bin', character='amp_cab', level=55, out=48, gain=60,
-         cab=7),   # r19: gain 58→60 (more crunch breakup), level 54→55
+         file='slot4_Marshall_JTM45.bin', character='amp_cab', level=36, out=48, gain=60,
+         eq10=EQ10_DRIVEN, cab=7),   # r19: gain 58→60 (more crunch breakup)
                    # GB412 — Marshall Greenback 4×12; ESR=0.0074; gear_type=amp ✓
-    dict(slot=4, name='Mesa Boogie Mark IIC+', label='Mesa Mark IIC+',
-         file='slot5_Mesa_Boogie_IIC_Plus.bin', character='amp_cab', level=55, out=48, gain=62,
-         cab=13),  # r20: authentic Mesa Boogie Mark IIC+ Hi Gain amp+cab capture
-                   #       gear_make="Mesa Boogie Mark IIC - Hi Gain"; gain=62, level=55
-                   #       RECT412 — Mesa Rectifier 4x12 (baked in); cab BYPASSED
-    dict(slot=5, name='AER Compact XL', label='AER Compact XL',
-         file='slot6_AER_Compact_XL.bin', character='acoustic_aer', level=66, out=90, gain=35,
-         cab=1),   # r18/r19 unchanged: amp+cab NAM — cab bypassed (p[9]=0x41); ESR=0.0015
+                   # r25: level 55→30 (probe nam_out=−9.88; loud crunch at gain=60)
+    # r26: slots 4/5 are piezo→mic acoustic captures (trained on raw piezo input) for the
+    #      EJ-200CE undersaddle piezo. Cab ACTIVE (acoustic body IR), cut EQ ahead of NAM.
+    #      eq = NAM bass/mid/treble in the r24 stored domain (50 = flat, engine gets v*24/100).
+    #      level/out: r27 probe_r5_levels.py calibration (see r27 note above); Room reverb level 18.
+    dict(slot=4, name='Hotone OMNI AC', label='Hotone OMNI AC',
+         file='hotone_omni_ac.nam', character='acoustic_piezo', level=90, out=57, gain=48,
+         eq=(63, 46, 46),   # bass=63→+3 dB (compensates RC input roll-off); mid=46→−1 dB; treble=46→−1 dB
+                            # gain=48: 0 dB — near-linear piezo→mic model, NAM gain is only a wet trim
+         cab=34),  # TONE3000 tone 74904; A2-Lite ESR 0.0028. M-D45 (Martin D-45 body) factory IR
+                   # NOTE: analysis recommends cab bypass (OMNI AC already does the full piezo→acoustic
+                   # transform); kept active for user experimentation (try bypassing if sound seems coloured).
+    dict(slot=5, name='Harley Benton CLP5 Parlor', label='HB CLP5 Parlor',
+         file='harley_benton_clp5.nam', character='acoustic_piezo', level=70, out=48, gain=48,
+         eq=(63, 50, 46),   # bass=63→+3 dB (parlor body target lighter, needs more bass); mid=50→flat;
+                            # treble=46→−1 dB. gain=48: 0 dB — near-linear piezo→mic model, wet trim only
+         cab=33),  # TONE3000 tone 59478, model CLP5; A2-Lite ESR 0.0288. G-J15 (Gibson J-15 body) factory IR
+                   # NOTE: analysis recommends cab bypass (CLP5 is already piezo→mic; body IR = double
+                   # correction); kept active for user experimentation (try bypassing if sound seems coloured).
     dict(slot=6, name='Vox AC30', label='Vox AC30',
-         file='slot7_Vox_AC30.bin', character='amp_cab', level=52, out=48, gain=55,
-         cab=18),  # r19: gain 48→55 (class-A overdrive character), level 47→52
+         file='slot7_Vox_AC30.bin', character='amp_cab', level=41, out=48, gain=55,
+         eq10=EQ10_CLEAN, cab=18),  # r19: gain 48→55 (class-A overdrive character)
                    # A212 — Vox AC30 2×12 Alnico; ESR=0.0076; gear_type=amp ✓
+                   # r25: level 52→44 (probe nam_out=−13.21; moderate clean-crunch)
 ]
 
 # Preset byte map: SPACE-PLATFORM-REFERENCE.md §2.1 / rea-global-analysis.md §1.6
@@ -129,7 +171,19 @@ CHAIN = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)  # p[89..99]; node 3 (NAM) at positio
 TAIL = (1, 0, 0, 1, 2, 77, 0, 0, 0, NAM_MARKER, 1, 7)
 EQ_FLAT = (50,) * 12                      # p[36..47]: stock template 0x2000ae48 (6-band, all 0 dB)
 RVB_PARAMS = (50, 50, 50, 0)              # p[70..73]: stock template 0x2000ae48
-RVB_PARAMS_ACOUSTIC_AER = (35, 50, 22, 0) # decay=35 (medium), pre=50, mix=22 (~22%)
+RVB_ROOM = 1                              # p[8] model 1 = Room: Decay P1, Tone P2, Level P3 (no pre-delay)
+EQ10_MODEL = 3                            # node 4 type 3 = 10-band: Vol P1, 31 Hz..16 kHz P2..P11
+# Stock engine 0x16004 (coeffs 0x15e74) also applies P12 = p[47] as a second +-12 dB level stage
+# (table 0x1618c, 50 = 0 dB), so p[47] must stay 50.
+# acoustic_piezo: EQ node 4 = V5 type 4 High/Low Cut (cut_eq.cpp / cut_eq_runtime.cpp), placed
+# before NAM in the chain. p[36] low cut: 0 off, v → low_hz[v-1] (20 Hz..1 kHz log-scale 12 dB/oct SVF;
+# v=33 → ~70 Hz (keep body warmth; 89.8 Hz at v=39 was too aggressive for passive piezo).
+# p[37] high cut: 0 = off. p[38..47] unused by type 4, kept at template 50.
+CUT_EQ_MODEL = 4
+CUT_EQ_ACOUSTIC = (33, 0)  # 70 Hz HP — analysis: preserve body warmth, only kill sub-bass rumble
+CHAIN_EQ_PRE_NAM = (0, 1, 2, 4, 3, 5, 6, 7, 8, 9, 10)  # p[89..99]; FX A/B are seeded disabled
+RVB_PARAMS_ACOUSTIC_AER = (35, 50, 22, 0) # Room: decay=35 (medium), tone=50, level=22 (~22%)
+RVB_PARAMS_ACOUSTIC_PIEZO = (35, 50, 18, 0)  # Room: decay=35 (medium), tone=50, level=18 (~18%)
 
 
 def crc32(data):
@@ -150,15 +204,34 @@ def build_model_slot(weights_data: bytes) -> bytes:
     return header + weights_data + padding
 
 
+def load_capture_weights(path: Path) -> bytes:
+    """Raw 1871-float32 blob from a pre-extracted .bin or an A2-Lite .nam (strict a2_model check)."""
+    if path.suffix == '.nam':
+        sys.path.insert(0, str(HERE / 'src/tools'))
+        from a2_model import extract
+        weights = extract(json.loads(path.read_text()))['weights']
+        return struct.pack(f'<{NAM_WEIGHTS}f', *weights)
+    return path.read_bytes()
+
+
+def build_effects_for(cap: dict) -> bytes:
+    return build_effects(cap['character'], cap['level'], cap['out'], cap['label'],
+                         cab=cap['cab'], gain=cap['gain'], eq=cap.get('eq'), eq10=cap.get('eq10'))
+
+
 def build_effects(character: str, level: int, out: int, label: str,
-                  cab: int = 1, gain: int = 48) -> bytes:
+                  cab: int = 1, gain: int = 48, eq=None, eq10=None) -> bytes:
     """Build the 128-byte live preset (record bytes 128..255) in the Space layout.
 
     Every byte is written exactly once; the coverage assert catches gaps/overlaps.
-    cab  = p[9] bits 0-5: IR model index 1..34, always enabled (no bypass bit)
-           EXCEPT for character='acoustic_aer' where cab is bypassed (amp+cab NAM).
+    cab  = p[9] bits 0-5: IR model index 1..34. Bypassed (bit 6) for amp+cab captures
+           ('amp_cab', 'acoustic_aer'); enabled for 'acoustic_piezo'.
     gain = p[27]: NAM gain 0..96, 48 = 0 dB, 0.5 dB/step.
+    eq   = p[28..30]: NAM bass/mid/treble, or None for NAM_DEFAULTS.
     out  = p[32]: NAM output 0..96, 48 = 0 dB.
+    eq10 = 'amp_cab' only: (Vol, 31 Hz..16 kHz) -> p[36..46]; enables the 10-band EQ (node 4, type 3)
+           ahead of NAM in the chain. None keeps the 6-band EQ bypassed in the stock position.
+    'acoustic_piezo' also enables the cut EQ (node 4, type 4) ahead of NAM and the Room reverb.
     """
     e = bytearray(128)
     written = set()
@@ -173,22 +246,28 @@ def build_effects(character: str, level: int, out: int, label: str,
     # r18: acoustic_aer bypasses the hardware cab IR — the AER capture already
     # has the cab/speaker response baked in (gear_type="amp_cab").
     # Per SPACE-PLATFORM-REFERENCE.md §5: "bypass node 9 (CC 9 | 0x40) for amp+cab".
+    assert character in ('amp_cab', 'acoustic_aer', 'acoustic_piezo'), character
     bypass_cab = character in ('acoustic_aer', 'amp_cab')  # r20: all amp+cab captures bypass hardware IR
+    acoustic_piezo = character == 'acoustic_piezo'
+    assert eq10 is None or (character == 'amp_cab' and len(eq10) == 11), f'eq10 {eq10} for {character}'
+    eq_pre_nam = acoustic_piezo or eq10 is not None
 
-    # acoustic_aer enables reverb; all other characters leave it bypassed.
-    rvb_enabled = (character == 'acoustic_aer')
-    rvb_params = RVB_PARAMS_ACOUSTIC_AER if rvb_enabled else RVB_PARAMS
+    # acoustic_aer / acoustic_piezo enable Room reverb; amp_cab leaves it bypassed.
+    rvb_enabled = character in ('acoustic_aer', 'acoustic_piezo')
+    rvb_params = {'acoustic_aer': RVB_PARAMS_ACOUSTIC_AER,
+                  'acoustic_piezo': RVB_PARAMS_ACOUSTIC_PIEZO}.get(character, RVB_PARAMS)
 
     # Node heads p[0..10]: bits 0-5 model, bit 6 bypass. Node id = header index.
     put(0, [1 | BYPASS])                         # 0  WAH (dummy on Space)
     put(1, [1 | BYPASS])                         # 1  CMP
     put(2, [1 | BYPASS])                         # 2  EFX
     put(3, [1])                                  # 3  AMP = NAM, enabled
-    put(4, [1 | BYPASS])                         # 4  EQ 6-band, bypassed (template)
+    # 4  EQ: cut EQ on (piezo), 10-band on (amp_cab with eq10), else 6-band bypassed
+    put(4, [CUT_EQ_MODEL if acoustic_piezo else EQ10_MODEL if eq10 is not None else 1 | BYPASS])
     put(5, [1 | BYPASS])                         # 5  NG
     put(6, [1 | BYPASS])                         # 6  MOD
     put(7, [1 | BYPASS])                         # 7  DLY
-    put(8, [1 | (0 if rvb_enabled else BYPASS)]) # 8  RVB Room — enabled for acoustic_aer
+    put(8, [RVB_ROOM | (0 if rvb_enabled else BYPASS)])  # 8  RVB Room — enabled for acoustic characters
     # 9 CAB — slot-specific IR model. For amp+cab NAM, bypass bit set (0x40).
     # Validator strips bit 6 and checks model 1..34. p[9]=1|0x40=0x41 passes.
     assert 1 <= cab <= 34, f'cab model {cab} out of range 1..34'
@@ -204,10 +283,20 @@ def build_effects(character: str, level: int, out: int, label: str,
     assert 0 <= gain <= NAM_LIMITS[0], f'gain {gain} out of range 0..{NAM_LIMITS[0]}'
     assert 0 <= out <= NAM_LIMITS[5], f'out {out} out of range 0..{NAM_LIMITS[5]}'
     # p[27..32]: NAM gain, bass, mid, treble, mix%, out
-    put(27, (gain,) + NAM_DEFAULTS[1:5] + (out,))
+    nam = (gain,) + (tuple(eq) if eq is not None else NAM_DEFAULTS[1:4]) + (NAM_DEFAULTS[4], out)
+    assert len(nam) == 6 and nam[4] == 100, f'NAM controls {nam}: mix must be 100'
+    assert all(nam[i] <= NAM_LIMITS[i] for i in range(6)), f'NAM controls {nam} exceed {NAM_LIMITS}'
+    put(27, nam)
     put(33, AMP_P7_P8)                           # AMP P7-P8 (CC 29-30), stock template
     put(35, [7])                                 # EQ count
-    put(36, EQ_FLAT)                             # EQ P1-P12
+    if acoustic_piezo:
+        eq_params = CUT_EQ_ACOUSTIC + EQ_FLAT[2:]
+    elif eq10 is not None:
+        assert all(0 <= v <= 100 for v in eq10), f'eq10 {eq10} out of range 0..100'
+        eq_params = tuple(eq10) + EQ_FLAT[11:]
+    else:
+        eq_params = EQ_FLAT
+    put(36, eq_params)                           # EQ P1-P12
     put(48, [2])                                 # NG count
     put(49, [20, 50, 0, 0])                      # NG P1-P4 (bypassed)
     put(53, [4])                                 # MOD count
@@ -215,7 +304,7 @@ def build_effects(character: str, level: int, out: int, label: str,
     put(60, [4])                                 # DLY count
     put(61, [50, 50, 50, 6, 0, 0, 0, 0])         # DLY P1-P8 (bypassed)
     put(69, [3])                                 # RVB count
-    put(70, rvb_params)                          # RVB P1-P4 (decay, pre-delay, mix, type)
+    put(70, rvb_params)                          # RVB P1-P4 (Room: decay, tone, level, unused)
     put(74, [6])                                 # CAB count
     put(75, CAB_PARAMS)                          # CAB P1-P6 (P4 level, P5 low cut, P6 high cut)
     put(81, [2, 50, 50])                         # SR count, SR P1-P2
@@ -225,7 +314,7 @@ def build_effects(character: str, level: int, out: int, label: str,
 
     put(85, [0, 0, 120])                         # delay-time flag, BPM H/L (SysEx 0x03)
     put(88, [0])                                 # route bits
-    put(89, CHAIN)                               # LINK1-11
+    put(89, CHAIN_EQ_PRE_NAM if eq_pre_nam else CHAIN)  # LINK1-11
 
     name = label.encode('ascii')
     assert 0 < len(name) <= 15 and all(32 <= c < 127 for c in name)
@@ -360,12 +449,11 @@ def main():
         if not weights_path.exists():
             raise FileNotFoundError(f'Missing capture: {weights_path}')
 
-        weights = weights_path.read_bytes()
+        weights = load_capture_weights(weights_path)
         assert len(weights) == NAM_WEIGHT_BYTES, f'{cap["file"]}: expected {NAM_WEIGHT_BYTES} bytes, got {len(weights)}'
 
         model = build_model_slot(weights)
-        effects = build_effects(cap['character'], cap['level'], cap['out'], cap['label'],
-                                cab=cap['cab'], gain=cap['gain'])
+        effects = build_effects_for(cap)
         extra_fx = build_extra_fx()
         record = build_preset_record(cap['slot'], cap['name'], model, effects, extra_fx)
 
@@ -377,11 +465,11 @@ def main():
         payload[slot_offset + SLOT_RECORD:slot_offset + SLOT_PAIR] = record
 
         notes = []
-        if cap['slot'] == 5: notes.append('← amp+cab NAM, cab bypassed')
+        if cap['character'] == 'acoustic_piezo': notes.append('← piezo NAM, cab active, cut EQ before NAM')
         note_str = '  ' + ', '.join(notes) if notes else ''
         # Show cab bypass status
-        cab_byte = cap['cab'] | (BYPASS if cap['character'] == 'acoustic_aer' else 0)
-        cab_str = f'0x{cab_byte:02x}' if cap['character'] == 'acoustic_aer' else f'{cap["cab"]:2d}'
+        cab_byte = effects[9]
+        cab_str = f'0x{cab_byte:02x}'
         print(f'  Slot {cap["slot"]}: ✓ {cap["name"]:30s} [{cap["character"]:12s}]  '
               f'gain={cap["gain"]:2d}  '
               f'level={cap["level"]:3d} ({(cap["level"] - 50) * 0.24:+.2f} dB)  '

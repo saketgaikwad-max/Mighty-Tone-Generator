@@ -31,7 +31,10 @@ extern "C" void mpp_nam_query(const uint8_t* p,unsigned n,unsigned channel){
    const uintptr_t addresses[4]={(uintptr_t)preset,0x200068b4,0x20006934,0x20015d98};
    for(uintptr_t address:addresses){
     auto* q=(volatile uint8_t*)address;
-    if(recording){uint8_t controls[6];mpp::tone::decode((const uint8_t*)address,controls);for(unsigned i=0;i<6;++i)q[27+i]=controls[i];q[0x7F]=p[19];q[0x7D]=78;q[0x7E]=2;}
+    if(recording){
+     if(q[0x7D]!=78){q[27]=48;q[28]=50;q[29]=50;q[30]=50;q[31]=100;q[32]=48;}
+     q[0x7F]=p[19];q[0x7D]=78;q[0x7E]=2;
+    }
     else{const bool keep=q[0x7D]==78&&q[0x7E]==2;for(unsigned i=0;i<6;++i)q[27+i]=p[19+i];q[0x7D]=78;q[0x7E]=keep?2:1;}
    }
    __asm__ volatile("dmb\nmsr primask, %0"::"r"(irq):"memory");

@@ -66,7 +66,7 @@ __attribute__((section(".state_tail"))) volatile uint32_t mpp_meter[4];
 // NP page 1 feature bits. Bit 0 is the legacy schema 1 that r9..r22 report, so
 // older firmware reads as "base protocol only" and is never mistaken for r23+.
 //  bit 0  base N protocol (NP status pages, NL model transfer)   always
-//  bit 1  version query F0 43 58 00 reports SPCNAM01 at [4..11]   r23+, builder hook 0x1502c
+//  bit 1  (removed r24+) version query formerly injected SPCNAM01 at [4..11]; now returns stock date
 //  bit 2  output clip meter, NP 112..115                          r23+
 //  bit 3  Plan A light DSP overlays, NC/NW                        MPP_ACTIVE_CHAIN_PROTOTYPE
 //  bit 4  NAM tone controls, NG/NV                                MPP_USB_NAM_CONTROLS
@@ -77,7 +77,7 @@ __attribute__((section(".state_tail"))) volatile uint32_t mpp_meter[4];
 //  bit 9  persisted global buffer, NB                             MPP_GLOBAL_BUFFER
 //  bit 10 active-chain reorder                                    MPP_ACTIVE_CHAIN_RELEASE
 //  bits 11..31 reserved, zero
-constexpr uint32_t kFeatureBits=1u|1u<<1|1u<<2
+constexpr uint32_t kFeatureBits=1u|1u<<2
 #ifdef MPP_ACTIVE_CHAIN_PROTOTYPE
  |1u<<3
 #endif
@@ -733,7 +733,9 @@ extern "C" void mpp_probe_audio(const int32_t* rx,int32_t* tx){
 // after its F0 43 58 00 prefix match (0x150e6), with no length or channel test.
 // The reply is the stock layout from the info block *(0x2000687c+0xc):
 // [4..27]=info[0x20..0x37], [28]=info[0x68], [36..43]=info[0..7] ("M.SPACE").
-// Only [4..11], the stock build-date field, carries the identity instead.
+// r23 injected mpp_probe_identity at [4..11]; r24+ returns the stock date to
+// avoid NUX app degraded mode (the app parses [4..11] as a build date string).
+// V5 detection uses NP page 0 (NLK1), not the version response.
 extern "C" BANK_TEXT void mpp_probe_version(const uint8_t*,unsigned,unsigned channel){
  uint8_t out[45]={0xf0,0x43,0x58,0x10};
  const uint8_t* info=*(const uint8_t* const*)0x20006888;
@@ -742,7 +744,6 @@ extern "C" BANK_TEXT void mpp_probe_version(const uint8_t*,unsigned,unsigned cha
   out[28]=info[0x68];
   for(unsigned i=0;i<8;++i)out[36+i]=info[i];
  }
- for(unsigned i=0;i<8;++i)out[4+i]=mpp_probe_identity[i];
  out[44]=0xf7;
  ((void(*)(const uint8_t*,unsigned,unsigned))0x15239)(out,45,channel);
 }

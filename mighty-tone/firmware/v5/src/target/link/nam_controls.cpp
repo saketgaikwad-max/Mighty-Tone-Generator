@@ -6,8 +6,15 @@ float gain(unsigned v){return gains[v<=96?v:48];}
 // the NUX app's CCs or BLE, so CC 29/30 (p[33..34]) cannot reset the controls.
 unsigned record(const uint8_t* p){return p[0x7D]==78&&p[0x7E]==2&&p[0x7F]<=96?p[0x7F]:48;}
 void defaults(uint8_t* p){p[0]=48;p[1]=p[2]=p[3]=12;p[4]=100;p[5]=48;}
-bool valid(const uint8_t* p){return p[0]<=96&&p[1]<=24&&p[2]<=24&&p[3]<=24&&p[4]<=100&&p[5]<=96;}
-void decode(const uint8_t* preset,uint8_t* p){if(preset[0x7D]==78&&(preset[0x7E]==1||preset[0x7E]==2)&&valid(preset+27))for(unsigned i=0;i<6;++i)p[i]=preset[27+i];else defaults(p);}
+static inline uint8_t remap_eq(uint8_t v){return (uint8_t)((uint32_t)v*24/100);}
+static inline uint8_t clamp96(uint8_t v){return v>96?(uint8_t)96:v;}
+bool valid(const uint8_t* p){return p[0]<=100&&p[1]<=100&&p[2]<=100&&p[3]<=100&&p[4]<=100&&p[5]<=100;}
+void decode(const uint8_t* preset,uint8_t* p){
+  if(preset[0x7D]==78&&(preset[0x7E]==1||preset[0x7E]==2)&&valid(preset+27)){
+    p[0]=clamp96(preset[27]);p[1]=remap_eq(preset[28]);p[2]=remap_eq(preset[29]);
+    p[3]=remap_eq(preset[30]);p[4]=preset[31];p[5]=clamp96(preset[32]);
+  }else defaults(p);
+}
 void Engine::reset(){low=high=0;ready=false;}
 const float* Engine::prepare(const float* dry,const uint8_t* p){
  float target[6]={gains[p[0]],gains[2*p[1]+24],gains[2*p[2]+24],gains[2*p[3]+24],float(p[4])*.01f,gains[p[5]]};
