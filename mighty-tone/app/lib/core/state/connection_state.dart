@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../protocol/ble_midi_parser.dart';
 import '../protocol/ble_midi_service.dart';
 
 /// BLE connection lifecycle states.
@@ -13,7 +12,12 @@ enum ConnectionStatus {
   scanning,
   connecting,
   connected,
-  error;
+  error,
+
+  /// Scan completed within the timeout window and no Mighty Space was found.
+  /// The connection pill shows "Amp not found — tap to scan" and the user
+  /// can tap to retry.
+  scanTimeout;
 
   bool get isConnected => this == connected;
   bool get isDisconnected => this == disconnected;
@@ -91,29 +95,45 @@ class ConnectionState extends Equatable {
 
 /// Manages BLE connection to the NUX Mighty Space.
 ///
-/// Instantiates [BleMidiService] via [ReactiveBleAdapter] and wires
-/// scan / connect / disconnect / send / receive.
+/// Scans via [ReactiveBleAdapter] and routes connect / disconnect / send /
+/// receive through [BleTransportImpl].
 class ConnectionNotifier extends StateNotifier<ConnectionState> {
-  late final BleMidiService _bleMidiService;
-  late final BleMidiParser _parser;
+  late final ReactiveBleAdapter _adapter;
+  late final BleTransportImpl _transport;
 
   StreamSubscription<BleDeviceInfo>? _scanSub;
-  StreamSubscription<Uint8List>? _rxSub;
+  StreamSubscription<BleConnectionState>? _linkSub;
 
   final Ref _ref;
 
   ConnectionNotifier(this._ref)
       : super(const ConnectionState.disconnected()) {
-    _bleMidiService = BleMidiService(ReactiveBleAdapter());
-    _parser = BleMidiParser();
+    _adapter = ReactiveBleAdapter();
+    _transport = BleTransportImpl(_adapter);
+    _linkSub = _transport.connectionState.listen((link) {
+      if (link == BleConnectionState.disconnected &&
+          mounted &&
+          state.status == ConnectionStatus.connected) {
+        onDisconnected('Device disconnected');
+      }
+    });
+    // Auto-start BLE scan immediately on creation so the app scans on launch
+    // without any user interaction.
+    Future.microtask(() {
+      if (mounted) startScan();
+    });
   }
 
-  // ── BLE MIDI parser (read-only access for listener wiring) ──────────────
-  BleMidiParser get parser => _parser;
+  // ── Incoming MIDI (CC / PC / unsolicited SysEx, already BLE-decoded) ────
+  Stream<List<int>> get incomingMessages => _transport.incomingMessages;
 
   // ── Scan ─────────────────────────────────────────────────────────────────
 
   /// Begin scanning for Mighty Space devices.
+  ///
+  /// Scans for 10 seconds. The first device found is auto-connected — no user
+  /// confirmation needed. If nothing is found within 10 s, status becomes
+  /// [ConnectionStatus.scanTimeout] and the connection pill lets the user retry.
   void startScan() {
     // Reset discovered list.
     _ref.read(discoveredDevicesProvider.notifier).state = [];
@@ -124,37 +144,38 @@ class ConnectionNotifier extends StateNotifier<ConnectionState> {
     );
 
     _scanSub?.cancel();
-    _scanSub = _bleMidiService
-        .startScan(timeout: const Duration(seconds: 15))
+    _scanSub = _adapter
+        .startScan(timeout: const Duration(seconds: 10))
         .listen(
       (device) {
-        // Deduplicate by device ID.
-        final current =
-            List<BleDeviceInfo>.from(_ref.read(discoveredDevicesProvider));
-        if (!current.any((d) => d.id == device.id)) {
-          _ref.read(discoveredDevicesProvider.notifier).state = [
-            ...current,
-            device,
-          ];
+        // Auto-connect to the first device found — stop scanning immediately.
+        if (state.status == ConnectionStatus.scanning) {
+          _scanSub?.cancel();
+          _scanSub = null;
+          unawaited(_adapter.stopScan());
+          unawaited(connect(device.id, device.name));
         }
       },
       onError: (Object e) {
         onBleError(e.toString());
       },
       onDone: () {
-        if (state.status == ConnectionStatus.scanning) {
-          state = state.copyWith(status: ConnectionStatus.disconnected);
+        // Scan stream closed: either timed out OR we cancelled it after finding
+        // a device.  Only treat as "not found" when still scanning.
+        if (mounted && state.status == ConnectionStatus.scanning) {
+          state = state.copyWith(status: ConnectionStatus.scanTimeout);
         }
       },
     );
   }
 
-  /// Stop an active scan.
+  /// Stop an active scan (or clear the scan-timeout state).
   void stopScan() {
-    if (state.status == ConnectionStatus.scanning) {
+    if (state.status == ConnectionStatus.scanning ||
+        state.status == ConnectionStatus.scanTimeout) {
       _scanSub?.cancel();
       _scanSub = null;
-      _bleMidiService.stopScan(); // fire and forget
+      unawaited(_adapter.stopScan());
       state = state.copyWith(status: ConnectionStatus.disconnected);
     }
   }
@@ -171,11 +192,7 @@ class ConnectionNotifier extends StateNotifier<ConnectionState> {
     );
 
     try {
-      await _bleMidiService.connect(deviceId);
-
-      // Subscribe to incoming MIDI data.
-      _rxSub?.cancel();
-      _rxSub = _bleMidiService.onMidiReceived.listen(_parser.process);
+      await _transport.connect(deviceId);
 
       if (!mounted) return;
       state = state.copyWith(
@@ -184,7 +201,6 @@ class ConnectionNotifier extends StateNotifier<ConnectionState> {
         isNamFirmware: true,
       );
     } catch (e) {
-      _rxSub = null;
       if (mounted) onBleError(e.toString());
     }
   }
@@ -210,8 +226,6 @@ class ConnectionNotifier extends StateNotifier<ConnectionState> {
 
   /// Called on BLE disconnect or error.
   void onDisconnected([String? reason]) {
-    _rxSub?.cancel();
-    _rxSub = null;
     state = const ConnectionState.disconnected();
   }
 
@@ -226,25 +240,19 @@ class ConnectionNotifier extends StateNotifier<ConnectionState> {
 
   /// Manual disconnect.
   Future<void> disconnect() async {
-    _rxSub?.cancel();
-    _rxSub = null;
-    await _bleMidiService.disconnect();
+    await _transport.disconnect();
     if (mounted) state = const ConnectionState.disconnected();
   }
 
   // ── MIDI send ─────────────────────────────────────────────────────────────
 
-  /// Send raw MIDI bytes to the connected device.
+  /// Enqueue raw MIDI bytes on the transport write queue.
   ///
-  /// Silently returns if no device is connected.
+  /// Silently returns if no device is connected. Write failures surface as a
+  /// transport disconnect, handled by the connection-state listener.
   Future<void> sendMidi(Uint8List bytes) async {
     if (state.status != ConnectionStatus.connected) return;
-    try {
-      await _bleMidiService.sendMidi(bytes);
-    } catch (e) {
-      // Connection may have dropped — treat as a disconnect event.
-      onBleError(e.toString());
-    }
+    _transport.send(bytes);
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -252,9 +260,9 @@ class ConnectionNotifier extends StateNotifier<ConnectionState> {
   @override
   void dispose() {
     _scanSub?.cancel();
-    _rxSub?.cancel();
-    _parser.dispose();
-    unawaited(_bleMidiService.dispose());
+    _linkSub?.cancel();
+    unawaited(_adapter.stopScan());
+    unawaited(_transport.dispose());
     super.dispose();
   }
 }
