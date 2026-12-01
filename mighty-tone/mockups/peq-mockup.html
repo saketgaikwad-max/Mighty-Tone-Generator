@@ -1,0 +1,984 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Space Tones — PARAM EQ (PEQ) prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+/* ============================================================
+   TOKENS — mirror BossColors (app/lib/core/theme/boss_theme.dart)
+   ============================================================ */
+:root{
+  --page-bg:linear-gradient(130deg,rgb(114,124,133) 0%,rgb(46,50,55) 77.3%,rgb(43,47,52) 100%);
+  --screen-bg:linear-gradient(180deg,#2e3137 0%,#242a2f 100%);
+  --card:#363a40; --bevel-hi:#666a73; --bevel-lo:#1a1c1f;
+  --recess:#1a1c1f; --track:#373b40; --groove:#111622; --tick:#fbffff;
+  --handle-top:#616972; --handle-bot:#565d66; --handle-border:#a2a7b1;
+  --lcd:#292d30; --seg-lit:#eef2f5;
+  --led:#04fdbf; --led-off:#2c2d33; --red:#e74c3c;
+  --text:#ffffff; --text-dim:#9b9fa4; --text-off:#5a5d62;
+  --boss-btn:#454850; --boss-btn-border:#666a73; --subtle:#50535a;
+  --selected:#3498db;
+  --b1:#3498db; --b2:#e67e22; --b3:#2ecc71; --b4:#9b59b6;
+  --font:'Archivo','Helvetica Neue',Arial,sans-serif;
+  --mono:'Share Tech Mono',ui-monospace,monospace;
+}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{min-height:100%}
+body{
+  background:var(--page-bg);font-family:var(--font);font-stretch:125%;color:var(--text);
+  display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:center;gap:36px;
+  min-height:100vh;padding:32px 16px;-webkit-font-smoothing:antialiased;
+}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+
+/* ============================================================
+   PHONE FRAME (iPhone 15 / 16: 393 × 852 pt)
+   ============================================================ */
+.phone{
+  width:393px;height:852px;flex:none;border-radius:55px;position:relative;overflow:hidden;
+  background:var(--screen-bg);display:flex;flex-direction:column;
+  box-shadow:0 0 0 10px #1b1e22,0 0 0 11px #4a5058,0 40px 80px rgba(0,0,0,.55);
+}
+.statusbar{height:47px;flex:none;display:flex;align-items:flex-end;justify-content:space-between;padding:0 32px 6px;font-size:14px;font-weight:600;font-stretch:100%}
+.island{position:absolute;top:11px;left:50%;transform:translateX(-50%);width:122px;height:35px;border-radius:20px;background:#000;z-index:20}
+.appbar{flex:none;display:flex;align-items:center;justify-content:space-between;padding:6px 20px 10px}
+.wordmark{font-size:19px;font-weight:600;letter-spacing:2.4px;white-space:nowrap}
+.ble{display:flex;align-items:center;gap:7px;font-family:var(--mono);font-size:10px;color:var(--text-dim)}
+.ble-dot{width:8px;height:8px;border-radius:50%;background:#7f8c8d;box-shadow:inset 1px 1px 1px rgba(0,0,0,.5)}
+
+.screens{flex:1;overflow-y:auto;overflow-x:hidden;padding:0 12px 16px;display:flex;flex-direction:column;gap:12px;scrollbar-width:none;overscroll-behavior:contain}
+.screens::-webkit-scrollbar{display:none}
+
+/* Module card: #363a40 + bevel */
+.card{background:var(--card);border-radius:16px;border-top:1px solid var(--bevel-hi);border-bottom:1px solid var(--bevel-lo);box-shadow:0 4px 14px rgba(0,0,0,.45);padding:12px 14px}
+.lbl{font-size:9px;font-weight:600;letter-spacing:1.4px;text-transform:uppercase}
+.dim{color:var(--text-dim)}
+.kicker{font-size:8px;letter-spacing:2px;text-transform:uppercase;color:var(--text-dim);line-height:1.3;text-align:right}
+
+/* ---------- Top panel stub (collapsed) ---------- */
+.preset{display:flex;align-items:center;gap:10px;padding:10px 12px}
+.arrow{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;color:var(--text-dim);font-size:18px;background:var(--recess);border:1px solid var(--subtle)}
+.ptile{width:34px;height:34px;border-radius:9px;background:linear-gradient(180deg,#3ee088,#24a85c);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 2px 6px rgba(0,0,0,.5);flex:none}
+.pmeta{flex:1;min-width:0}
+.pname{font-size:15px;font-weight:500;letter-spacing:.6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.psub{font-size:7.5px;letter-spacing:1.4px;text-transform:uppercase;color:var(--text-dim);margin-top:3px}
+.expand{color:var(--text-dim);font-size:12px;width:20px;text-align:center}
+
+/* ---------- Signal chain (2-row snake) ---------- */
+.chain-head{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:10px}
+.chain-title{font-size:15px;font-weight:500;letter-spacing:1px}
+.chain{position:relative;display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:auto auto;row-gap:14px;column-gap:6px}
+.chain svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.blk{position:relative;z-index:1;height:44px;border-radius:10px;background:linear-gradient(180deg,#454850,#2e3035);
+  border:1.5px solid #50535a;border-top-color:#6a6e77;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;cursor:pointer}
+.blk .bl{width:6px;height:6px;border-radius:50%;background:var(--led-off);box-shadow:inset 1px 1px 1px #15191f}
+.blk.on .bl{background:var(--led);box-shadow:0 0 6px rgba(4,253,191,.7)}
+.blk .bn{font-size:8.5px;font-weight:600;letter-spacing:.8px}
+.blk .bar{position:absolute;left:8px;right:8px;bottom:3px;height:2px;border-radius:1px;opacity:.85}
+.blk.off .bn{color:var(--text-off)}
+.blk.sel{border-color:var(--selected);box-shadow:0 0 0 1px var(--selected),0 0 12px rgba(52,152,219,.55)}
+
+/* ---------- PEQ editor: full-bleed panel ---------- */
+.peq{margin:0 -12px;border-radius:0;padding:12px 0 14px;box-shadow:0 4px 14px rgba(0,0,0,.45)}
+.peq .pad{padding:0 14px}
+.peq-head{display:flex;align-items:center;gap:10px}
+.peq-title{font-size:15px;font-weight:600;letter-spacing:1.6px}
+.peq-tag{font-family:var(--mono);font-size:10px;color:var(--text-dim);padding:2px 6px;border-radius:5px;background:var(--recess);border:1px solid var(--subtle)}
+.sp{flex:1}
+.onsw{display:flex;align-items:center;gap:7px;padding:5px 10px 5px 6px;border-radius:99px;background:var(--recess);border:1px solid var(--subtle);font-size:9px;font-weight:600;letter-spacing:1.4px;color:var(--text-off);min-height:30px}
+.onsw .knob{width:30px;height:16px;border-radius:99px;background:#2a2d32;border:1px solid #444;position:relative;transition:background .15s}
+.onsw .knob::after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:#687079;transition:transform .15s,background .15s}
+.onsw.on{color:var(--text)}
+.onsw.on .knob{background:rgba(4,253,191,.18);border-color:rgba(4,253,191,.55)}
+.onsw.on .knob::after{transform:translateX(14px);background:var(--led);box-shadow:0 0 6px rgba(4,253,191,.7)}
+.help{width:30px;height:30px;border-radius:50%;border:1px solid var(--subtle);background:var(--recess);font-size:12px;font-weight:600;color:var(--text-dim)}
+
+/* Node selector tabs */
+.tabs{display:flex;align-items:flex-start;justify-content:space-between;padding:14px 18px 10px}
+.tab{position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:56px;padding:2px 0}
+.tab .dot{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-family:var(--mono);font-size:12px;
+  border:2px solid var(--c);color:var(--c);background:transparent;transition:background .15s,box-shadow .15s}
+.tab.active .dot{background:var(--c);color:#111622;box-shadow:0 0 0 2px #fff,0 0 14px var(--c)}
+.tab.empty .dot{border:2px dashed #5f656e;color:#5f656e}
+.tab .tf{font-family:var(--mono);font-size:9.5px;color:var(--text-dim);white-space:nowrap}
+.tab.active .tf{color:var(--text)}
+.tab .x{position:absolute;top:-6px;right:4px;width:18px;height:18px;border-radius:50%;background:#1a1c1f;border:1px solid #8c8f97;
+  font-size:11px;line-height:15px;color:#fff;display:none}
+.tab .x::before{content:"";position:absolute;inset:-8px}
+.tab.active .x{display:block}
+.plus .dot{border:2px dashed var(--led);color:var(--led);font-family:var(--font);font-size:16px}
+.plus.max .dot{border-color:#4a4e55;color:#4a4e55}
+.plus.max{cursor:not-allowed}
+
+/* Spectrum */
+.spec-wrap{position:relative;width:100%;height:222px;background:#111622;
+  border-top:1px solid #0b0e15;border-bottom:1px solid #4a4e55;touch-action:none;user-select:none;-webkit-user-select:none}
+.spec-wrap canvas{display:block;width:100%;height:100%;cursor:crosshair}
+.spec-wrap.grab canvas{cursor:grabbing}
+.tip{position:absolute;pointer-events:none;transform:translate(-50%,-100%);font-family:var(--mono);font-size:11px;color:var(--seg-lit);
+  background:rgba(41,45,48,.94);border:1px solid #4a4e55;border-radius:6px;padding:3px 7px;white-space:nowrap;opacity:0;transition:opacity .1s;
+  box-shadow:0 2px 8px rgba(0,0,0,.6)}
+.tip.show{opacity:1}
+.tip b{font-weight:400;color:var(--c,#fff)}
+.spec-hint{position:absolute;right:8px;top:6px;font-size:7.5px;letter-spacing:1.2px;text-transform:uppercase;color:rgba(155,159,164,.55);pointer-events:none}
+
+/* Selected-band controls */
+.ctl-head{display:flex;align-items:center;gap:8px;padding:14px 14px 4px}
+.ctl-swatch{width:10px;height:10px;border-radius:50%;background:var(--c,#555);box-shadow:0 0 8px var(--c,transparent)}
+.ctl-name{font-size:11px;font-weight:600;letter-spacing:1.4px;text-transform:uppercase}
+.ctl-hint{font-size:8px;letter-spacing:1px;color:var(--text-dim);text-transform:uppercase}
+.controls{transition:opacity .15s}
+.controls.none{opacity:.38;pointer-events:none}
+
+.fader{display:grid;grid-template-columns:46px 1fr 70px;align-items:center;gap:10px;padding:0 14px}
+.fader.disabled{opacity:.35;pointer-events:none}
+.track{position:relative;height:40px;touch-action:pan-y;cursor:pointer}
+.track .ticks{position:absolute;left:14px;right:14px;top:7px;bottom:7px;opacity:.7;
+  background:linear-gradient(90deg,var(--tick) 1.5px,transparent 1.5px) 0 0/calc((100% - 1.5px)/10) 4px repeat-x,
+             linear-gradient(90deg,var(--tick) 1.5px,transparent 1.5px) 0 100%/calc((100% - 1.5px)/10) 4px repeat-x}
+.track .center{position:absolute;left:50%;top:3px;bottom:3px;width:2px;margin-left:-1px;background:var(--tick);opacity:.9;border-radius:1px}
+.track .rail{position:absolute;left:0;right:0;top:50%;height:14px;transform:translateY(-50%);border-radius:7px;background:var(--track);
+  border:1px solid #414a5e;box-shadow:inset 0 2px 4px rgba(0,0,0,.7),inset 0 -1px 2px rgba(0,0,0,.4)}
+.track .rail::before{content:"";position:absolute;left:10px;right:10px;top:50%;height:2px;margin-top:-1px;background:var(--groove)}
+.track .handle{position:absolute;top:50%;width:30px;height:22px;transform:translate(-50%,-50%);border-radius:6px;pointer-events:none;
+  background:linear-gradient(180deg,var(--handle-top),var(--handle-bot));border:1.5px solid var(--handle-border);
+  box-shadow:0 0 0 1.5px #2a2d32,0 3px 6px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.25)}
+.track .handle::after{content:"";position:absolute;left:50%;top:4px;bottom:4px;width:2px;margin-left:-1px;background:#fff;border-radius:1px;box-shadow:0 0 3px rgba(255,255,255,.4)}
+.readout{font-family:var(--mono);font-size:12px;color:var(--seg-lit);background:var(--lcd);border-radius:6px;padding:4px 0;text-align:center;
+  box-shadow:inset 0 2px 8px rgba(0,0,0,.8),0 2px 6px rgba(0,0,0,.5)}
+
+/* Filter type segmented pills */
+.types{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin:10px 14px 0;padding:5px;background:var(--recess);border:1px solid var(--subtle);border-radius:14px;box-shadow:inset 0 2px 6px rgba(0,0,0,.5)}
+.ty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 0 5px;border-radius:9px;border:1px solid transparent;min-height:50px;justify-content:center}
+.ty svg{width:24px;height:12px;stroke:#5a5d62;fill:none;stroke-width:1.6}
+.ty span{font-size:7.5px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--text-off);white-space:nowrap}
+.ty .tl{width:6px;height:6px;border-radius:50%;background:var(--led-off)}
+.ty.on{background:var(--boss-btn);border-color:var(--boss-btn-border)}
+.ty.on span{color:#fff}
+.ty.on svg{stroke:var(--c,#fff)}
+.ty.on .tl{background:var(--led);box-shadow:0 0 6px rgba(4,253,191,.75)}
+
+/* Global controls */
+.globals{display:flex;gap:10px;padding:14px 14px 0}
+.gbtn{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:46px;border-radius:12px;
+  background:var(--boss-btn);border:1px solid var(--boss-btn-border);box-shadow:0 2px 4px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.1)}
+.gbtn b{font-size:10px;font-weight:600;letter-spacing:1.8px}
+.gbtn small{font-size:7px;letter-spacing:1px;color:var(--text-dim);text-transform:uppercase}
+.gbtn:active{transform:translateY(1px)}
+.gbtn.disabled{background:#2c2f34;border-color:#3e4247;color:var(--text-off);cursor:not-allowed;box-shadow:none}
+.gbtn.disabled small{color:#4e5257}
+
+/* Bottom nav */
+.appmenu{flex:none;margin:6px 12px 22px;padding:7px 4px 8px;border-radius:20px;background:#1a1c1f;border:1px solid var(--subtle);
+  box-shadow:inset 0 2px 6px rgba(0,0,0,.5);display:flex;justify-content:space-between}
+.nav{flex:1;display:flex;flex-direction:column;align-items:center;gap:5px;padding:5px 0;border-radius:12px;border:1px solid transparent}
+.nav i{width:6px;height:6px;border-radius:50%;background:var(--led-off)}
+.nav span{font-size:7.5px;letter-spacing:.8px;color:var(--text-off);font-weight:600}
+.nav.on{background:#454850;border-color:var(--boss-btn-border)}
+.nav.on i{background:var(--led);box-shadow:0 0 6px rgba(4,253,191,.75)}
+.nav.on span{color:#fff}
+.home-ind{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:134px;height:5px;border-radius:3px;background:rgba(255,255,255,.35)}
+
+/* Toast + help sheet */
+.toast{position:absolute;left:16px;right:16px;bottom:100px;z-index:30;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;
+  background:rgba(26,28,31,.96);border:1px solid #50535a;box-shadow:0 8px 24px rgba(0,0,0,.6);font-size:11px;letter-spacing:.3px;
+  transform:translateY(20px);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s}
+.toast.show{opacity:1;transform:none;pointer-events:auto}
+.toast .tm{flex:1}
+.toast button{font-size:10px;font-weight:700;letter-spacing:1.6px;color:var(--led);padding:6px 8px}
+.sheet{position:absolute;inset:0;z-index:40;background:rgba(0,0,0,.55);display:none;align-items:flex-end}
+.sheet.show{display:flex}
+.sheet-body{width:100%;background:var(--card);border-top:1px solid var(--bevel-hi);border-radius:22px 22px 0 0;padding:18px 18px 34px}
+.sheet-body h3{font-size:13px;font-weight:600;letter-spacing:1.6px;margin-bottom:12px}
+.g-row{display:grid;grid-template-columns:118px 1fr;gap:10px;padding:7px 0;border-bottom:1px solid rgba(114,122,128,.3);font-size:10.5px;line-height:1.35}
+.g-row:last-of-type{border-bottom:0}
+.g-row b{font-weight:600;color:var(--led);font-size:9.5px;letter-spacing:.8px;text-transform:uppercase}
+.sheet-close{margin-top:14px;width:100%;min-height:44px;border-radius:12px;background:var(--boss-btn);border:1px solid var(--boss-btn-border);font-size:10px;font-weight:600;letter-spacing:1.8px}
+
+/* ---------- Prototype side panel (outside the phone) ---------- */
+.proto{width:330px;flex:none;background:rgba(26,28,31,.82);border:1px solid #50535a;border-radius:16px;padding:16px;font-size:11px;line-height:1.5;color:#cfd3d8}
+.proto h2{font-size:11px;letter-spacing:2px;text-transform:uppercase;margin-bottom:10px;color:#fff}
+.proto h4{font-size:9px;letter-spacing:1.6px;text-transform:uppercase;color:var(--text-dim);margin:14px 0 6px}
+.proto label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}
+.proto input{margin-top:3px;accent-color:#04fdbf}
+.proto code,.bytes{font-family:var(--mono);font-size:11px}
+.bytes{background:#111622;border-radius:8px;padding:8px 10px;color:var(--seg-lit);white-space:pre;overflow-x:auto}
+.warn{color:#f39c12}
+.proto ul{padding-left:16px}
+</style>
+</head>
+<body>
+
+<!-- ================================================================== -->
+<div class="phone" id="phone">
+  <div class="island"></div>
+  <div class="statusbar"><span>9:41</span><span style="letter-spacing:2px">●●● ▮</span></div>
+  <div class="appbar">
+    <div class="wordmark">SPACE TONES</div>
+    <div class="ble" title="Bluetooth: disconnected">
+      <svg width="12" height="18" viewBox="0 0 12 18" fill="none" stroke="#9b9fa4" stroke-width="1.6" stroke-linejoin="round"><path d="M1 5l10 8-5 4V1l5 4-10 8"/></svg>
+      <span class="ble-dot"></span>
+    </div>
+  </div>
+
+  <div class="screens" id="scroller">
+    <!-- 1. Top panel stub (collapsed) -->
+    <div class="card preset">
+      <button class="arrow" aria-label="Previous preset">‹</button>
+      <div class="ptile"></div>
+      <div class="pmeta">
+        <div class="pname">Twin Reverb 73</div>
+        <div class="psub">Bank A · Slot 1</div>
+      </div>
+      <button class="arrow" aria-label="Next preset">›</button>
+      <span class="expand">▾</span>
+    </div>
+
+    <!-- 2. Signal chain -->
+    <div class="card">
+      <div class="chain-head">
+        <div class="chain-title">Signal Chain</div>
+        <div class="kicker">Tap a unit<br>to edit</div>
+      </div>
+      <div class="chain" id="chain"><svg class="wires" id="wires"></svg></div>
+    </div>
+
+    <!-- 3. PEQ editor -->
+    <div class="card peq" id="peq">
+      <div class="pad peq-head">
+        <span class="peq-title">PARAM EQ</span>
+        <span class="peq-tag">EQ4</span>
+        <span class="sp"></span>
+        <button class="onsw on" id="onsw" aria-pressed="true"><span class="knob"></span>ON</button>
+        <button class="help" id="helpBtn" aria-label="Gesture help">?</button>
+      </div>
+
+      <div class="tabs" id="tabs"></div>
+
+      <div class="spec-wrap" id="spec">
+        <canvas id="cv"></canvas>
+        <div class="tip" id="tip"></div>
+        <div class="spec-hint" id="specHint">Rta preview · static</div>
+      </div>
+
+      <div class="ctl-head">
+        <span class="ctl-swatch" id="ctlSwatch"></span>
+        <span class="ctl-name" id="ctlName">Band 2</span>
+        <span class="sp"></span>
+        <span class="ctl-hint" id="ctlHint"></span>
+      </div>
+      <div class="controls" id="controls">
+        <div class="fader" id="fFreq"><span class="lbl">Freq</span><div class="track"><div class="ticks"></div><div class="rail"></div><div class="handle"></div></div><span class="readout"></span></div>
+        <div class="fader" id="fGain"><span class="lbl">Gain</span><div class="track"><div class="ticks"></div><div class="center"></div><div class="rail"></div><div class="handle"></div></div><span class="readout"></span></div>
+        <div class="fader" id="fQ"><span class="lbl">Q</span><div class="track"><div class="ticks"></div><div class="rail"></div><div class="handle"></div></div><span class="readout"></span></div>
+        <div class="types" id="types"></div>
+      </div>
+
+      <div class="globals">
+        <button class="gbtn disabled" id="analyzeBtn" aria-disabled="true"><b>ANALYZE</b><small>Live RTA coming soon</small></button>
+        <button class="gbtn" id="resetBtn"><b>RESET</b><small>All bands flat</small></button>
+      </div>
+    </div>
+    <div style="height:4px;flex:none"></div>
+  </div>
+
+  <div class="appmenu">
+    <div class="nav on"><i></i><span>AMP</span></div>
+    <div class="nav"><i></i><span>PATCHES</span></div>
+    <div class="nav"><i></i><span>NAM</span></div>
+    <div class="nav"><i></i><span>TUNER</span></div>
+    <div class="nav"><i></i><span>SETUP</span></div>
+  </div>
+  <div class="home-ind"></div>
+
+  <div class="toast" id="toast"><span class="tm" id="toastMsg"></span><button id="toastBtn">UNDO</button></div>
+
+  <div class="sheet" id="sheet">
+    <div class="sheet-body">
+      <h3>PARAM EQ — GESTURES</h3>
+      <div class="g-row"><b>Tap empty</b><span>Adds a band at that point (if one is free). With a band selected, the first tap deselects.</span></div>
+      <div class="g-row"><b>Tap node / tab</b><span>Selects the band; its controls appear below.</span></div>
+      <div class="g-row"><b>Drag node</b><span>Left/right = frequency, up/down = gain. Lift to commit.</span></div>
+      <div class="g-row"><b>Pinch (2 fingers)</b><span>Adjusts Q of the selected band. Spread = wider (lower Q).</span></div>
+      <div class="g-row"><b>Double-tap node</b><span>Resets that band's gain to 0 dB.</span></div>
+      <div class="g-row"><b>Long-press node</b><span>Removes the band (ring fills, then removes). Undo in the toast.</span></div>
+      <div class="g-row"><b>Tab ×</b><span>Removes the selected band.</span></div>
+      <button class="sheet-close" id="sheetClose">GOT IT</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================================================================== -->
+<aside class="proto">
+  <h2>Prototype options</h2>
+  <label><input type="checkbox" id="fwQuant"> <span><b>Snap to firmware steps</b><br>Quantise to the planned EQ type 5 layout: 12 bytes at <code>p[36..47]</code>, each 0..100 (freq log 20 Hz–20 kHz, gain ±12 dB at 0.24 dB/step, Q log 0.3–10).</span></label>
+  <h4>Encoded bytes (planned p[36..47])</h4>
+  <div class="bytes" id="bytes"></div>
+  <div id="fwWarn" class="warn" style="margin-top:6px"></div>
+  <h4>Desktop stand-ins for touch</h4>
+  <ul>
+    <li>Click-drag a node: frequency and gain.</li>
+    <li><b>Mouse wheel</b> over the spectrum: Q of the selected band (pinch stand-in).</li>
+    <li>Hold 0.5 s on a node: remove it (then UNDO).</li>
+    <li>Double-click a node: gain 0 dB.</li>
+    <li>Real pinch works on iOS Safari / trackpad-less touch screens.</li>
+  </ul>
+  <h4>Maths</h4>
+  RBJ Audio EQ Cookbook biquads at fs = 48 kHz. Each band's |H(e<sup>jω</sup>)| is evaluated exactly at 200 log-spaced points (plus each band's centre frequency); the curve is the sum in dB.
+</aside>
+
+<script>
+(() => {
+'use strict';
+/* ==================================================================
+   MODEL
+   ================================================================== */
+const FS = 48000;
+const F_MIN = 20, F_MAX = 20000, G_MIN = -12, G_MAX = 12, Q_MIN = 0.1, Q_MAX = 10;
+const TYPES = [
+  {k:'bell',      l:'Bell',     glyph:'M1 10 C7 10 8 2 12 2 S17 10 23 10'},
+  {k:'lowshelf',  l:'Lo Shelf', glyph:'M1 3 H7 C11 3 12 9 16 9 H23'},
+  {k:'highshelf', l:'Hi Shelf', glyph:'M1 9 H8 C12 9 13 3 17 3 H23'},
+  {k:'lowpass',   l:'LP',       glyph:'M1 5 H12 C16 5 17 4 18 6 L22 11'},
+  {k:'highpass',  l:'HP',       glyph:'M2 11 L6 6 C7 4 8 5 12 5 H23'},
+  {k:'notch',     l:'Notch',    glyph:'M1 3 H9 C11 3 11 11 12 11 S13 3 15 3 H23'},
+];
+const usesGain = t => t === 'bell' || t === 'lowshelf' || t === 'highshelf';
+
+const DEFAULTS = [
+  {f:80,    g:3,  q:0.71, type:'lowshelf'},
+  {f:500,   g:-2, q:2.0,  type:'bell'},
+  {f:3500,  g:4,  q:1.5,  type:'bell'},
+  {f:10000, g:2,  q:0.71, type:'highshelf'},
+];
+const COLORS = ['#3498DB', '#E67E22', '#2ECC71', '#9B59B6'];
+let bands = DEFAULTS.map((d, i) => ({id:i, color:COLORS[i], on:true, s:1, ...d}));
+let sel = 1;
+let eqOn = true;
+let fwQuant = false;
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const qMin = () => fwQuant ? 0.3 : Q_MIN;
+
+/* Planned firmware layout (SPACE-PLATFORM-REFERENCE §PEQ): 0..100 per field */
+const fToByte = f => Math.round(100 * Math.log10(f / 20) / 3);
+const byteToF = v => 20 * Math.pow(1000, v / 100);
+const gToByte = g => clamp(Math.round(g / 0.24 + 50), 0, 100);
+const byteToG = v => (v - 50) * 0.24;
+const qToByte = q => clamp(Math.round(100 * Math.log(q / 0.3) / Math.log(10 / 0.3)), 0, 100);
+const byteToQ = v => 0.3 * Math.pow(10 / 0.3, v / 100);
+
+function commit(b) {
+  b.f = clamp(b.f, F_MIN, F_MAX);
+  b.g = clamp(b.g, G_MIN, G_MAX);
+  b.q = clamp(b.q, qMin(), Q_MAX);
+  if (fwQuant) {
+    b.f = byteToF(fToByte(b.f));
+    b.g = byteToG(gToByte(b.g));
+    b.q = byteToQ(qToByte(b.q));
+  }
+}
+
+/* ==================================================================
+   BIQUAD MATHS — RBJ Audio EQ Cookbook
+   ================================================================== */
+function coeffs(b) {
+  const w0 = 2 * Math.PI * b.f / FS;
+  const c = Math.cos(w0), s = Math.sin(w0);
+  const A = Math.pow(10, b.g / 40);
+  const al = s / (2 * b.q);
+  let b0, b1, b2, a0, a1, a2;
+  switch (b.type) {
+    case 'bell':
+      b0 = 1 + al * A; b1 = -2 * c; b2 = 1 - al * A;
+      a0 = 1 + al / A; a1 = -2 * c; a2 = 1 - al / A; break;
+    case 'lowshelf': {
+      const k = 2 * Math.sqrt(A) * al;
+      b0 =      A * ((A + 1) - (A - 1) * c + k);
+      b1 =  2 * A * ((A - 1) - (A + 1) * c);
+      b2 =      A * ((A + 1) - (A - 1) * c - k);
+      a0 =           (A + 1) + (A - 1) * c + k;
+      a1 =     -2 * ((A - 1) + (A + 1) * c);
+      a2 =           (A + 1) + (A - 1) * c - k; break; }
+    case 'highshelf': {
+      const k = 2 * Math.sqrt(A) * al;
+      b0 =      A * ((A + 1) + (A - 1) * c + k);
+      b1 = -2 * A * ((A - 1) + (A + 1) * c);
+      b2 =      A * ((A + 1) + (A - 1) * c - k);
+      a0 =           (A + 1) - (A - 1) * c + k;
+      a1 =      2 * ((A - 1) - (A + 1) * c);
+      a2 =           (A + 1) - (A - 1) * c - k; break; }
+    case 'lowpass':
+      b0 = (1 - c) / 2; b1 = 1 - c; b2 = (1 - c) / 2;
+      a0 = 1 + al; a1 = -2 * c; a2 = 1 - al; break;
+    case 'highpass':
+      b0 = (1 + c) / 2; b1 = -(1 + c); b2 = (1 + c) / 2;
+      a0 = 1 + al; a1 = -2 * c; a2 = 1 - al; break;
+    case 'notch':
+      b0 = 1; b1 = -2 * c; b2 = 1;
+      a0 = 1 + al; a1 = -2 * c; a2 = 1 - al; break;
+  }
+  return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
+}
+
+/* |H(e^jw)|^2 = |b0 + b1 e^-jw + b2 e^-2jw|^2 / |1 + a1 e^-jw + a2 e^-2jw|^2 */
+function magDb(co, f) {
+  const [b0, b1, b2, a1, a2] = co;
+  const w = 2 * Math.PI * f / FS;
+  const c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+  const nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
+  const dr = 1 + a1 * c1 + a2 * c2,  di = -(a1 * s1 + a2 * s2);
+  const m2 = (nr * nr + ni * ni) / (dr * dr + di * di);
+  return 10 * Math.log10(Math.max(m2, 1e-12));
+}
+
+const N_SAMPLES = 200;
+const BASE_FREQS = Array.from({length:N_SAMPLES}, (_, i) => F_MIN * Math.pow(F_MAX / F_MIN, i / (N_SAMPLES - 1)));
+
+function sampleFreqs() {
+  const extra = bands.filter(b => b.on).map(b => b.f);
+  return BASE_FREQS.concat(extra).sort((a, b) => a - b);
+}
+
+/* ==================================================================
+   CANVAS GEOMETRY
+   ================================================================== */
+const spec = document.getElementById('spec');
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const tip = document.getElementById('tip');
+const PAD = {l:30, r:12, t:12, b:20};
+const DB_RANGE = 15;               // display ±15 dB so ±12 dB nodes are never clipped
+let W = 393, H = 220, dpr = 1, plotW = 1, plotH = 1;
+
+const fx = f => PAD.l + Math.log10(f / F_MIN) / Math.log10(F_MAX / F_MIN) * plotW;
+const xf = x => F_MIN * Math.pow(F_MAX / F_MIN, (x - PAD.l) / plotW);
+const dy = db => PAD.t + (DB_RANGE - db) / (2 * DB_RANGE) * plotH;
+const yd = y => DB_RANGE - (y - PAD.t) / plotH * 2 * DB_RANGE;
+const nodeY = b => dy(usesGain(b.type) ? b.g : 0);
+
+function resize() {
+  const r = spec.getBoundingClientRect();
+  W = r.width; H = r.height; dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  plotW = W - PAD.l - PAD.r; plotH = H - PAD.t - PAD.b;
+  invalidate();
+}
+
+/* ---------- Static RTA (deterministic pseudo guitar spectrum) ---------- */
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const RTA = (() => {
+  const rnd = mulberry32(7331), n = 84, out = [];
+  const harmonics = [82, 110, 147, 196, 247, 330, 440, 660, 880, 1320];
+  for (let i = 0; i < n; i++) {
+    const f = F_MIN * Math.pow(F_MAX / F_MIN, (i + 0.5) / n);
+    const x = Math.log2(f / 260);
+    let db = x > 0 ? -1.5 * x * x : -2.6 * x * x;               // energy hump 100–600 Hz
+    for (const h of harmonics) db += 3.2 * Math.exp(-Math.pow(Math.log2(f / h) * 7, 2));
+    db += (rnd() - 0.5) * 6;                                     // jagged
+    out.push({f, db: Math.max(db, -48)});
+  }
+  return out;
+})();
+
+/* ==================================================================
+   RENDER
+   ================================================================== */
+let raf = 0;
+function invalidate() { if (!raf) raf = requestAnimationFrame(render); }
+
+function smoothPath(pts) {
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const mx = (pts[i].x + pts[i + 1].x) / 2, my = (pts[i].y + pts[i + 1].y) / 2;
+    ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+  }
+  const l = pts[pts.length - 1];
+  ctx.lineTo(l.x, l.y);
+}
+
+function toPts(freqs, dbs) {
+  const lim = DB_RANGE + 4;
+  return freqs.map((f, i) => ({x: fx(f), y: dy(clamp(dbs[i], -lim, lim))}));
+}
+
+function render() {
+  raf = 0;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#111622';
+  ctx.fillRect(0, 0, W, H);
+
+  const x0 = PAD.l, x1 = PAD.l + plotW, y0 = PAD.t, y1 = PAD.t + plotH, zeroY = dy(0);
+
+  // RTA bars
+  const barW = plotW / RTA.length;
+  const grad = ctx.createLinearGradient(0, y0, 0, y1);
+  grad.addColorStop(0, 'rgba(46,204,113,0.15)');
+  grad.addColorStop(1, 'rgba(46,204,113,0.02)');
+  ctx.fillStyle = grad;
+  for (let i = 0; i < RTA.length; i++) {
+    const h = (1 + RTA[i].db / 48) * plotH * 0.82;
+    ctx.fillRect(x0 + i * barW + 0.6, y1 - h, Math.max(barW - 1.4, 1), h);
+  }
+  ctx.beginPath();
+  RTA.forEach((r, i) => { const x = x0 + (i + 0.5) * barW, y = y1 - (1 + r.db / 48) * plotH * 0.82; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.strokeStyle = 'rgba(46,204,113,0.2)'; ctx.lineWidth = 1; ctx.stroke();
+
+  // Grid (8% white)
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const db of [-12, -6, 0, 6, 12]) { const y = Math.round(dy(db)) + 0.5; ctx.moveTo(x0, y); ctx.lineTo(x1, y); }
+  const gridF = [50, 100, 500, 1000, 5000, 10000, 20000];
+  for (const f of gridF) { const x = Math.round(fx(f)) + 0.5; ctx.moveTo(x, y0); ctx.lineTo(x, y1); }
+  ctx.stroke();
+
+  // Axis labels
+  ctx.font = '9px "Share Tech Mono", ui-monospace, monospace';
+  ctx.fillStyle = 'rgba(155,159,164,0.85)';
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'right';
+  for (const db of [12, 6, 0, -6, -12]) ctx.fillText((db > 0 ? '+' : '') + db, x0 - 6, dy(db));
+  ctx.textBaseline = 'alphabetic';
+  const fLbl = {50:'50', 100:'100', 500:'500', 1000:'1k', 5000:'5k', 10000:'10k', 20000:'20k'};
+  for (const f of gridF) { ctx.textAlign = f === 20000 ? 'right' : 'center'; ctx.fillText(fLbl[f], fx(f), H - 6); }
+  ctx.textAlign = 'left'; ctx.fillText('Hz', 6, H - 6);
+
+  // Response curves
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x0, y0 - 2, plotW, plotH + 4); ctx.clip();
+
+  const freqs = sampleFreqs();
+  const active = bands.filter(b => b.on);
+  const perBand = active.map(b => { const co = coeffs(b); return {b, db: freqs.map(f => magDb(co, f))}; });
+  const total = freqs.map((_, i) => eqOn ? perBand.reduce((s, p) => s + p.db[i], 0) : 0);
+
+  // Individual band curves (type cue: bell / shelf / slope / notch shape)
+  for (const p of perBand) {
+    const isSel = p.b.id === sel;
+    const pts = toPts(freqs, p.db);
+    ctx.beginPath(); smoothPath(pts);
+    ctx.globalAlpha = eqOn ? 1 : 0.4;
+    if (isSel) {
+      ctx.lineTo(pts[pts.length - 1].x, zeroY); ctx.lineTo(pts[0].x, zeroY); ctx.closePath();
+      ctx.fillStyle = hexA(p.b.color, 0.14); ctx.fill();
+    }
+    // Stroke only where the band actually deviates from 0 dB, so curves don't stack on the zero line
+    ctx.strokeStyle = hexA(p.b.color, isSel ? 0.9 : 0.4);
+    ctx.lineWidth = isSel ? 1.4 : 1;
+    ctx.setLineDash(isSel ? [] : [3, 3]);
+    let run = [];
+    const flush = () => { if (run.length > 1) { ctx.beginPath(); smoothPath(run); ctx.stroke(); } run = []; };
+    p.db.forEach((v, i) => { if (Math.abs(v) > 0.1) run.push(pts[i]); else flush(); });
+    flush();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+
+  // Combined fill (teal above 0 dB, red below)
+  const tp = toPts(freqs, total);
+  const fillPath = () => { ctx.beginPath(); smoothPath(tp); ctx.lineTo(tp[tp.length - 1].x, zeroY); ctx.lineTo(tp[0].x, zeroY); ctx.closePath(); };
+  ctx.save(); ctx.beginPath(); ctx.rect(x0, y0 - 2, plotW, zeroY - y0 + 2); ctx.clip();
+  fillPath(); ctx.fillStyle = 'rgba(4,253,191,0.10)'; ctx.fill(); ctx.restore();
+  ctx.save(); ctx.beginPath(); ctx.rect(x0, zeroY, plotW, y1 - zeroY + 2); ctx.clip();
+  fillPath(); ctx.fillStyle = 'rgba(231,76,60,0.08)'; ctx.fill(); ctx.restore();
+
+  // Combined curve with glow
+  ctx.beginPath(); smoothPath(tp);
+  ctx.strokeStyle = eqOn ? '#04FDBF' : 'rgba(155,159,164,0.6)';
+  ctx.lineWidth = 2; ctx.lineJoin = 'round';
+  ctx.shadowColor = eqOn ? 'rgba(4,253,191,0.65)' : 'transparent'; ctx.shadowBlur = 8;
+  ctx.stroke(); ctx.shadowBlur = 0;
+  ctx.restore();
+
+  // Nodes (selected drawn last)
+  let animating = false;
+  const order = [...active].sort((a, b) => (a.id === sel) - (b.id === sel));
+  for (const b of order) {
+    const target = (activeBand === b.id) ? 1.3 : 1;
+    b.s += (target - b.s) * 0.35;
+    if (Math.abs(target - b.s) > 0.005) animating = true; else b.s = target;
+    const x = fx(b.f), y = nodeY(b), r = 12 * b.s;
+    ctx.globalAlpha = eqOn ? 1 : 0.5;
+    if (activeBand === b.id) { ctx.beginPath(); ctx.arc(x, y, r + 9, 0, Math.PI * 2); ctx.fillStyle = hexA(b.color, 0.18); ctx.fill(); }
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = b.color; ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2; ctx.fill();
+    ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    if (b.id === sel) { ctx.beginPath(); ctx.arc(x, y, r + 1, 0, Math.PI * 2); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); }
+    ctx.fillStyle = '#111622'; ctx.font = '600 11px Archivo, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(b.id + 1), x, y + 0.5);
+    ctx.globalAlpha = 1;
+  }
+
+  // Long-press progress ring
+  if (drag && !drag.moved && !drag.done) {
+    const t = performance.now() - drag.t0;
+    if (t > LP_SHOW) {
+      const b = bands[drag.band], frac = clamp((t - LP_SHOW) / (LP_MS - LP_SHOW), 0, 1);
+      ctx.beginPath(); ctx.arc(fx(b.f), nodeY(b), 12 * b.s + 6, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
+      ctx.strokeStyle = '#E74C3C'; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.stroke(); ctx.lineCap = 'butt';
+    }
+    animating = true;
+  }
+  if (animating) invalidate();
+}
+
+function hexA(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`;
+}
+
+/* ==================================================================
+   FORMATTERS
+   ================================================================== */
+const fmtF = (f, short) => f < 1000 ? `${Math.round(f)} Hz`
+  : f < 10000 ? `${(f / 1000).toFixed(short ? 1 : 2)} kHz` : `${(f / 1000).toFixed(short ? 0 : 1)} kHz`;
+const fmtG = g => `${g > 0.049 ? '+' : g < -0.049 ? '-' : ''}${Math.abs(g).toFixed(1)} dB`;
+const fmtQ = q => q < 1 ? q.toFixed(2) : q.toFixed(1);
+
+/* ==================================================================
+   SPECTRUM GESTURES
+   ================================================================== */
+const LP_MS = 520, LP_SHOW = 160, MOVE_SLOP = 6, TAP_SLOP = 10, DTAP_MS = 320;
+const ptrs = new Map();
+let drag = null, pinch = null, tapEmpty = null, lpTimer = 0, activeBand = -1;
+let lastTap = {band:-1, t:0};
+
+const pos = e => { const r = cv.getBoundingClientRect(); return {x: e.clientX - r.left, y: e.clientY - r.top}; };
+const capture = (el, e) => { try { el.setPointerCapture(e.pointerId); } catch (_) {} };
+const haptic = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch (_) {} };
+
+function hitTest(x, y) {
+  let best = -1, bd = 24;                      // 24 pt radius ≈ 48 pt touch target
+  for (const b of bands) {
+    if (!b.on) continue;
+    let d = Math.hypot(x - fx(b.f), y - nodeY(b));
+    if (b.id === sel) d -= 4;                  // prefer the selected node when overlapping
+    if (d < bd) { bd = d; best = b.id; }
+  }
+  return best;
+}
+
+function showTip(b, text) {
+  tip.innerHTML = text; tip.style.setProperty('--c', b.color);
+  let x = clamp(fx(b.f), 50, W - 50), y = nodeY(b) - 26;
+  if (y < 34) y = nodeY(b) + 50;               // flip below when near the top edge
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  tip.classList.add('show');
+}
+const hideTip = () => tip.classList.remove('show');
+const dragTip = b => usesGain(b.type) ? `<b>${fmtF(b.f)}</b> · ${fmtG(b.g)}` : `<b>${fmtF(b.f)}</b> · ${TYPES.find(t => t.k === b.type).l}`;
+
+cv.addEventListener('pointerdown', e => {
+  capture(cv, e);
+  const p = pos(e); ptrs.set(e.pointerId, p);
+  if (ptrs.size === 2) { startPinch(); return; }
+  if (ptrs.size > 2) return;
+  const hit = hitTest(p.x, p.y);
+  if (hit >= 0) {
+    select(hit);
+    const b = bands[hit];
+    drag = {band:hit, id:e.pointerId, ox:p.x - fx(b.f), oy:p.y - nodeY(b), sx:p.x, sy:p.y, moved:false, done:false, t0:performance.now()};
+    activeBand = hit; spec.classList.add('grab');
+    clearTimeout(lpTimer);
+    lpTimer = setTimeout(() => longPress(hit), LP_MS);
+    haptic(5);
+    invalidate();
+  } else {
+    tapEmpty = {x:p.x, y:p.y, id:e.pointerId};
+  }
+});
+
+cv.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) return;
+  const p = pos(e); ptrs.set(e.pointerId, p);
+  if (pinch) {
+    if (ptrs.size < 2) return;
+    const [a, c] = [...ptrs.values()];
+    const d = Math.max(Math.hypot(a.x - c.x, a.y - c.y), 1);
+    const b = bands[pinch.band];
+    b.q = pinch.q0 * pinch.d0 / d;             // spread → lower Q (wider)
+    commit(b); showTip(b, `<b>Q</b> ${fmtQ(b.q)}`); update();
+    return;
+  }
+  if (drag && e.pointerId === drag.id && !drag.done) {
+    if (!drag.moved && Math.hypot(p.x - drag.sx, p.y - drag.sy) > MOVE_SLOP) {
+      drag.moved = true; clearTimeout(lpTimer);
+    }
+    if (drag.moved) {
+      const b = bands[drag.band];
+      b.f = xf(p.x - drag.ox);
+      if (usesGain(b.type)) b.g = yd(p.y - drag.oy);
+      commit(b); showTip(b, dragTip(b)); update();
+    }
+    return;
+  }
+  if (tapEmpty && e.pointerId === tapEmpty.id && Math.hypot(p.x - tapEmpty.x, p.y - tapEmpty.y) > TAP_SLOP) tapEmpty = null;
+});
+
+function endPointer(e, cancelled) {
+  const p = ptrs.get(e.pointerId) || pos(e);
+  ptrs.delete(e.pointerId);
+  if (pinch) { if (ptrs.size < 2) { pinch = null; activeBand = -1; hideTip(); invalidate(); } return; }
+  if (drag && e.pointerId === drag.id) {
+    clearTimeout(lpTimer);
+    if (!cancelled && !drag.moved && !drag.done) {
+      const now = performance.now();
+      if (lastTap.band === drag.band && now - lastTap.t < DTAP_MS) {
+        const b = bands[drag.band];
+        if (usesGain(b.type)) { b.g = 0; commit(b); update(); haptic(10); }
+        lastTap = {band:-1, t:0};
+      } else lastTap = {band:drag.band, t:now};
+    }
+    drag = null; activeBand = -1; spec.classList.remove('grab'); hideTip(); invalidate();
+    return;
+  }
+  if (tapEmpty && e.pointerId === tapEmpty.id) {
+    if (!cancelled) emptyTap(p);
+    tapEmpty = null;
+  }
+}
+cv.addEventListener('pointerup', e => endPointer(e, false));
+cv.addEventListener('pointercancel', e => endPointer(e, true));
+
+function startPinch() {
+  clearTimeout(lpTimer); drag = null; tapEmpty = null; spec.classList.remove('grab');
+  if (sel < 0 || !bands[sel].on) return;
+  const [a, c] = [...ptrs.values()];
+  pinch = {band:sel, d0:Math.max(Math.hypot(a.x - c.x, a.y - c.y), 1), q0:bands[sel].q};
+  activeBand = sel;
+  showTip(bands[sel], `<b>Q</b> ${fmtQ(bands[sel].q)}`);
+  invalidate();
+}
+
+cv.addEventListener('wheel', e => {
+  if (sel < 0 || !bands[sel].on) return;
+  e.preventDefault();
+  const b = bands[sel];
+  b.q *= Math.exp(-e.deltaY * 0.0025);
+  commit(b); showTip(b, `<b>Q</b> ${fmtQ(b.q)}`); update();
+  clearTimeout(wheelTimer); wheelTimer = setTimeout(hideTip, 700);
+}, {passive:false});
+let wheelTimer = 0;
+
+function longPress(i) {
+  if (!drag || drag.band !== i || drag.moved) return;
+  drag.done = true;
+  haptic([15, 40, 15]);
+  removeBand(i);
+  activeBand = -1; spec.classList.remove('grab'); hideTip();
+}
+
+function emptyTap(p) {
+  if (sel >= 0) { select(-1); return; }
+  const free = bands.find(b => !b.on);
+  if (!free) { toast('All 4 bands in use — long-press a node to remove one'); haptic(20); return; }
+  Object.assign(free, {on:true, f:xf(p.x), g:yd(p.y), q:1.0, type:'bell'});
+  commit(free); select(free.id); haptic(10);
+}
+
+/* ==================================================================
+   BAND OPERATIONS
+   ================================================================== */
+const snapshot = () => ({bands: bands.map(b => ({...b})), sel});
+const restore = s => { bands = s.bands.map(b => ({...b, s:1})); sel = s.sel; update(); };
+
+function removeBand(i) {
+  const snap = snapshot();
+  bands[i].on = false;
+  if (sel === i) sel = -1;
+  update();
+  toast(`Band ${i + 1} removed`, () => restore(snap));
+}
+
+function addBand(i) {
+  const b = i == null ? bands.find(x => !x.on) : bands[i];
+  if (!b || b.on) return;
+  b.on = true; commit(b); select(b.id);
+}
+
+function select(i) { sel = i; update(); }
+
+/* ==================================================================
+   FADERS
+   ================================================================== */
+function makeFader(id, opt) {
+  const el = document.getElementById(id), tr = el.querySelector('.track'), hd = el.querySelector('.handle'), ro = el.querySelector('.readout');
+  const toFrac = v => opt.log ? Math.log(v / opt.min()) / Math.log(opt.max / opt.min()) : (v - opt.min()) / (opt.max - opt.min());
+  const fromFrac = t => { t = clamp(t, 0, 1); return opt.log ? opt.min() * Math.pow(opt.max / opt.min(), t) : opt.min() + t * (opt.max - opt.min()); };
+  let st = null;
+  const geom = () => { const r = tr.getBoundingClientRect(); return {left:r.left + 14, w:r.width - 28}; };
+  tr.addEventListener('pointerdown', e => {
+    const g = geom(), hx = g.left + clamp(toFrac(opt.get()), 0, 1) * g.w;
+    capture(tr, e);
+    st = {id:e.pointerId, off: Math.abs(e.clientX - hx) < 22 ? e.clientX - hx : 0};   // grab handle = relative; tap track = jump
+    opt.set(fromFrac((e.clientX - st.off - g.left) / g.w));
+  });
+  tr.addEventListener('pointermove', e => { if (!st || e.pointerId !== st.id) return; const g = geom(); opt.set(fromFrac((e.clientX - st.off - g.left) / g.w)); });
+  const end = () => { st = null; };
+  tr.addEventListener('pointerup', end); tr.addEventListener('pointercancel', end);
+  return {
+    sync() {
+      const v = opt.get();
+      hd.style.left = `calc(14px + (100% - 28px) * ${clamp(toFrac(v), 0, 1)})`;
+      ro.textContent = opt.fmt(v);
+    },
+    el,
+  };
+}
+
+const cur = () => sel >= 0 ? bands[sel] : bands[1];
+const fFreq = makeFader('fFreq', {min:() => F_MIN, max:F_MAX, log:true, get:() => cur().f, set:v => { if (sel < 0) return; cur().f = v; commit(cur()); update(); }, fmt:v => fmtF(v)});
+const fGain = makeFader('fGain', {min:() => G_MIN, max:G_MAX, log:false, get:() => cur().g, set:v => { if (sel < 0) return; cur().g = Math.abs(v) < 0.15 ? 0 : v; commit(cur()); update(); }, fmt:v => usesGain(cur().type) ? fmtG(v) : '—'});
+const fQ    = makeFader('fQ',    {min:qMin, max:Q_MAX, log:true, get:() => cur().q, set:v => { if (sel < 0) return; cur().q = v; commit(cur()); update(); }, fmt:fmtQ});
+
+/* ==================================================================
+   DOM: tabs, types, chain
+   ================================================================== */
+const tabsEl = document.getElementById('tabs');
+function renderTabs() {
+  tabsEl.innerHTML = '';
+  for (const b of bands) {
+    const t = document.createElement('button');
+    t.className = 'tab' + (b.id === sel && b.on ? ' active' : '') + (b.on ? '' : ' empty');
+    t.style.setProperty('--c', b.color);
+    t.setAttribute('aria-label', `Band ${b.id + 1}`);
+    t.innerHTML = `<span class="dot">${b.on ? b.id + 1 : '+'}</span><span class="tf">${b.on ? fmtF(b.f, true) : 'OFF'}</span><span class="x" aria-label="Remove band"><svg viewBox="0 0 16 16" width="16" height="16" style="pointer-events:none;display:block"><path d="M5 5l6 6M11 5l-6 6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg></span>`;
+    t.addEventListener('click', ev => {
+      if (ev.target.closest('.x')) { removeBand(b.id); return; }
+      b.on ? select(b.id) : addBand(b.id);
+    });
+    tabsEl.appendChild(t);
+  }
+  const full = bands.every(b => b.on);
+  const plus = document.createElement('button');
+  plus.className = 'tab plus' + (full ? ' max' : '');
+  plus.innerHTML = `<span class="dot">+</span><span class="tf">${full ? 'MAX 4' : 'ADD'}</span>`;
+  plus.addEventListener('click', () => { if (full) { toast('PEQ has 4 bands — remove one to add another'); return; } addBand(); });
+  tabsEl.appendChild(plus);
+}
+
+const typesEl = document.getElementById('types');
+TYPES.forEach(t => {
+  const btn = document.createElement('button');
+  btn.className = 'ty'; btn.dataset.k = t.k;
+  btn.innerHTML = `<i class="tl"></i><svg viewBox="0 0 24 12"><path d="${t.glyph}"/></svg><span>${t.l}</span>`;
+  btn.addEventListener('click', () => { if (sel < 0) return; cur().type = t.k; commit(cur()); update(); haptic(5); });
+  typesEl.appendChild(btn);
+});
+
+const CHAIN = [
+  {n:'WAH', k:'wah', on:false}, {n:'CMP', k:'comp', on:true}, {n:'EFX', k:'efx', on:false}, {n:'AMP', k:'nam', on:true},
+  {n:'EQ', k:'eq', on:true}, {n:'NG', k:'gate', on:true}, {n:'MOD', k:'mod', on:false}, {n:'DLY', k:'delay', on:true},
+  {n:'RVB', k:'reverb', on:true}, {n:'CAB', k:'cab', on:true}, {n:'S/R', k:'sr', on:false},
+];
+const BLOCK_COLORS = {wah:'#F4AC75', comp:'#E5C779', efx:'#F4AC75', nam:'#7BDDF3', eq:'#A6D88A', gate:'#9AADC2', mod:'#C3A0EF', delay:'#7CE4BD', reverb:'#EEA5C9', cab:'#8AA6EE', sr:'#9AADC2'};
+const chainEl = document.getElementById('chain'), wires = document.getElementById('wires');
+const blkEls = CHAIN.map((c, i) => {
+  const d = document.createElement('div');
+  d.className = 'blk' + (c.on ? ' on' : ' off') + (i === 4 ? ' sel' : '');
+  const row = i < 6 ? 1 : 2, col = i < 6 ? i + 1 : 6 - (i - 6);   // snake: row 2 runs right → left
+  d.style.gridRow = row; d.style.gridColumn = col;
+  d.innerHTML = `<i class="bl"></i><span class="bn">${c.n}</span><span class="bar" style="background:${BLOCK_COLORS[c.k]}"></span>`;
+  d.addEventListener('click', () => { if (i !== 4) toast(`${c.n} editor not part of this prototype`); });
+  chainEl.appendChild(d);
+  return d;
+});
+function drawWires() {
+  const base = chainEl.getBoundingClientRect();
+  const c = blkEls.map(el => { const r = el.getBoundingClientRect(); return {x:r.left - base.left + r.width / 2, y:r.top - base.top + r.height / 2, r}; });
+  let d = `M${c[0].x} ${c[0].y}`;
+  for (let i = 1; i < c.length; i++) {
+    if (i === 6) { const rx = c[5].r.right - base.left + 3; d += ` H${rx} V${c[6].y} H${c[6].x}`; }
+    else d += ` L${c[i].x} ${c[i].y}`;
+  }
+  wires.innerHTML = `<path d="${d}" fill="none" stroke="#7a8088" stroke-width="1.5"/>`;
+}
+
+/* ==================================================================
+   SYNC UI
+   ================================================================== */
+const ctlName = document.getElementById('ctlName'), ctlHint = document.getElementById('ctlHint'), ctlSwatch = document.getElementById('ctlSwatch');
+const controls = document.getElementById('controls');
+function update() {
+  renderTabs();
+  const b = cur(), has = sel >= 0;
+  controls.classList.toggle('none', !has);
+  ctlSwatch.style.setProperty('--c', has ? b.color : '#555');
+  ctlName.textContent = has ? `Band ${b.id + 1} · ${TYPES.find(t => t.k === b.type).l}` : 'No band selected';
+  ctlHint.textContent = has ? (usesGain(b.type) ? 'drag node · pinch for Q' : 'gain n/a for this type') : 'tap a node or tab';
+  fFreq.sync(); fGain.sync(); fQ.sync();
+  fGain.el.classList.toggle('disabled', has && !usesGain(b.type));
+  for (const btn of typesEl.children) {
+    btn.classList.toggle('on', has && btn.dataset.k === b.type);
+    btn.style.setProperty('--c', b.color);
+  }
+  blkEls[4].classList.toggle('on', eqOn); blkEls[4].classList.toggle('off', !eqOn);
+  renderBytes();
+  invalidate();
+}
+
+/* ---------- Bytes panel ---------- */
+const bytesEl = document.getElementById('bytes'), fwWarn = document.getElementById('fwWarn');
+function renderBytes() {
+  const lines = bands.map(b => {
+    const f = fToByte(clamp(b.f, F_MIN, F_MAX)), g = b.on && usesGain(b.type) ? gToByte(b.g) : 50, q = qToByte(clamp(b.q, 0.3, 10));
+    const off = 36 + b.id * 3;
+    return `p[${off}..${off + 2}]  ${String(f).padStart(3)} ${String(g).padStart(3)} ${String(q).padStart(3)}  B${b.id + 1}${b.on ? '' : ' (off→0 dB)'}`;
+  });
+  bytesEl.textContent = '         freq gain   Q\n' + lines.join('\n');
+  const issues = [];
+  if (bands.some(b => b.on && b.type !== 'bell')) issues.push('Filter type (shelf / LP / HP / notch) has no byte in the planned 12-byte layout.');
+  if (bands.some(b => b.on && b.q < 0.3)) issues.push('Q below 0.3 is not representable (planned range 0.3–10).');
+  issues.push('Byte order within each band (freq, gain, Q) is an assumption — the firmware is not built yet.');
+  fwWarn.innerHTML = issues.map(s => '⚠ ' + s).join('<br>');
+}
+
+/* ==================================================================
+   CHROME: ON toggle, help, reset, toast, prototype options
+   ================================================================== */
+const onsw = document.getElementById('onsw');
+onsw.addEventListener('click', () => { eqOn = !eqOn; onsw.classList.toggle('on', eqOn); onsw.setAttribute('aria-pressed', eqOn); update(); });
+
+const sheet = document.getElementById('sheet');
+document.getElementById('helpBtn').addEventListener('click', () => sheet.classList.add('show'));
+document.getElementById('sheetClose').addEventListener('click', () => sheet.classList.remove('show'));
+sheet.addEventListener('click', e => { if (e.target === sheet) sheet.classList.remove('show'); });
+
+document.getElementById('resetBtn').addEventListener('click', () => {
+  const snap = snapshot();
+  bands.forEach(b => { b.on = true; b.g = 0; b.type = 'bell'; commit(b); });
+  update(); toast('All bands reset to flat', () => restore(snap));
+});
+document.getElementById('analyzeBtn').addEventListener('click', () => toast('Live RTA coming soon'));
+
+const toastEl = document.getElementById('toast'), toastMsg = document.getElementById('toastMsg'), toastBtn = document.getElementById('toastBtn');
+let toastTimer = 0, toastUndo = null;
+function toast(msg, undo) {
+  toastMsg.textContent = msg; toastUndo = undo || null;
+  toastBtn.style.display = undo ? '' : 'none';
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), undo ? 4000 : 2200);
+}
+toastBtn.addEventListener('click', () => { if (toastUndo) toastUndo(); toastUndo = null; toastEl.classList.remove('show'); });
+
+document.getElementById('fwQuant').addEventListener('change', e => { fwQuant = e.target.checked; bands.forEach(commit); update(); });
+
+/* ==================================================================
+   BOOT
+   ================================================================== */
+new ResizeObserver(() => { resize(); drawWires(); }).observe(spec);
+window.addEventListener('resize', drawWires);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { invalidate(); drawWires(); });
+resize(); update(); drawWires();
+if (location.hash === '#controls') document.getElementById('scroller').scrollTop = 1e4;
+
+/* Exposed for console verification of the biquad maths */
+window.__peq = {coeffs, magDb, bands: () => bands};
+})();
+</script>
+</body>
+</html>

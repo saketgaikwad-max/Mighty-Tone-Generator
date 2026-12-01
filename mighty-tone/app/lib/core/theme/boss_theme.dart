@@ -30,6 +30,29 @@ class BossColors {
   static const ledOff = Color(0xFF2C2D33);
   static const ledRed = Color(0xFFE74C3C);
 
+  // LED-column meters
+  static const meterYellow = Color(0xFFF39C12);
+  static const meterRed = Color(0xFFE74C3C);
+  static const meterOff = Color(0xFF374151);
+
+  // Status (patch state pill, block borders)
+  static const statusGreen = Color(0xFF2ECC71);
+  static const blockSelected = Color(0xFF3498DB);
+  static const blockInactive = Color(0xFF363A3F);
+
+  // Chain block source tags
+  static const sourceNam = Color(0xFF3498DB);
+  static const sourceDsp = Color(0xFF9B59B6);
+  static const sourceStock = Color(0xFF7F8C8D);
+
+  // Decorative fader caps + translucent button fill
+  static const faderCapTop = Color(0xFF8A9099);
+  static const faderCapBottom = Color(0xFF5A6069);
+  static const translucentButton = Color(0x33FFFFFF);
+
+  // Signal chain connector strokes
+  static const line = Color(0xFF7A8088);
+
   // Chrome / Metal
   static const chromeLight = Color(0xFFD8D8D8);
   static const chromeMid = Color(0xFFA0A0A0);

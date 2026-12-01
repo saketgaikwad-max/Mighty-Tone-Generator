@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/theme/boss_theme.dart';
+import 'bevel_border.dart';
 
 /// Pedal enclosure card — the primary container widget.
 ///
@@ -31,33 +32,32 @@ class BossModule extends StatelessWidget {
   final EdgeInsets padding;
   final double borderRadius;
 
+  static const double _bevelWidth = 2.0;
+
   @override
   Widget build(BuildContext context) {
+    return CustomPaint(
+      foregroundPainter: BevelBorderPainter(
+        radius: borderRadius,
+        width: _bevelWidth,
+        top: Colors.white.withOpacity(0.22),
+        left: Colors.white.withOpacity(0.14),
+        bottom: Colors.black.withOpacity(0.5),
+        right: Colors.black.withOpacity(0.3),
+      ),
+      child: _buildBody(),
+    );
+  }
+
+  Widget _buildBody() {
     return Container(
+      padding: const EdgeInsets.all(_bevelWidth),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(borderRadius),
         gradient: const LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [BossColors.enclosureTop, BossColors.enclosureBottom],
-        ),
-        border: Border(
-          top: BorderSide(
-            color: Colors.white.withOpacity(0.22),
-            width: 2,
-          ),
-          left: BorderSide(
-            color: Colors.white.withOpacity(0.14),
-            width: 2,
-          ),
-          bottom: BorderSide(
-            color: Colors.black.withOpacity(0.5),
-            width: 2,
-          ),
-          right: BorderSide(
-            color: Colors.black.withOpacity(0.3),
-            width: 2,
-          ),
         ),
         boxShadow: const [
           // Outer drop shadow for depth
@@ -76,7 +76,9 @@ class BossModule extends StatelessWidget {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius - 2),
         child: CustomPaint(
-          foregroundPainter: _ModuleOverlayPainter(),
+          // Background painter, like a CSS inset shadow: it must sit under
+          // the content or it darkens every label in the module.
+          painter: _ModuleOverlayPainter(),
           child: Padding(
             padding: padding,
             child: Column(

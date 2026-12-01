@@ -124,15 +124,16 @@ abstract final class CC {
   static const efxPara5 = 21;
   static const efxPara6 = 22;
 
-  // -- Amp parameters ------------------------------------------------------
-  static const ampPara1 = 23; // gain
-  static const ampPara2 = 24; // level
-  static const ampPara3 = 25; // bass
-  static const ampPara4 = 26; // mid
-  static const ampPara5 = 27; // treble
-  static const ampPara6 = 28; // presence
-  static const ampPara7 = 29; // master
-  static const ampPara8 = 30; // bright
+  // -- Amp parameters (stock amp names → V5 NAM names) ---------------------
+  // SPACE-PLATFORM-REFERENCE §1.7 is authoritative for both stock and NAM.
+  static const ampPara1 = 23; // stock: gain       · V5 NAM: input gain (0–96)
+  static const ampPara2 = 24; // stock: level/mstr · V5 NAM: bass (0–100, 50=flat on r24+)
+  static const ampPara3 = 25; // stock: bass       · V5 NAM: mid  (0–100)
+  static const ampPara4 = 26; // stock: mid        · V5 NAM: treble (0–100)
+  static const ampPara5 = 27; // stock: treble     · V5 NAM: mix % (keep 100; NEVER send from faders)
+  static const ampPara6 = 28; // stock: presence   · V5 NAM: output (0–96)
+  static const ampPara7 = 29; // stock: master     · V5 NAM: NEVER SEND (corrupts preset round-trip)
+  static const ampPara8 = 30; // stock: bright     · V5 NAM: NEVER SEND
 
   // -- EQ parameters -------------------------------------------------------
   static const eqPara1 = 31;

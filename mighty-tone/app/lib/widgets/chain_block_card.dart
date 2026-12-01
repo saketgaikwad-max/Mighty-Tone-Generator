@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/models/chain.dart';
 import '../core/models/effect.dart';
@@ -13,15 +14,27 @@ import 'boss_led.dart';
 // ChainBlockCard
 // ---------------------------------------------------------------------------
 
-/// Signal chain block card — the core visual unit of the chain strip.
+/// Signal chain block card (56 × 64) — the core visual unit of the chain.
 ///
 /// Three modes, each via a named constructor:
 ///
-/// * [ChainBlockCard.fromSlot] — standard NAM capture slot
+/// * [ChainBlockCard.fromSlot] — firmware node, optionally with a capture
 /// * [ChainBlockCard.peqSlot]  — firmware PEQ (no capture)
 /// * [ChainBlockCard.empty]    — dashed "add capture" placeholder
-class ChainBlockCard extends StatelessWidget {
-  // Internal discriminator
+///
+/// Slot and PEQ cards show a type badge (top-left), a NAM/DSP/STK source tag
+/// (top-right), a 24 × 24 icon with an LED, and the block name.
+///
+/// ## Swipe-to-toggle gesture (slot and PEQ cards only)
+/// Long-press the card to arm it (subtle white pulse + medium haptic), then
+/// drag up (≥ 20 dp) to bypass or down (≥ 20 dp) to enable the effect.
+/// The card disarms automatically after the toggle fires or on release.
+/// A release without any drag is treated as a plain long press and forwards
+/// the event to the [onLongPress] callback (e.g. DSP library sheet).
+class ChainBlockCard extends StatefulWidget {
+  static const double width = 56;
+  static const double height = 64;
+
   final _CardMode _mode;
 
   final ChainSlot? _slot;
@@ -32,42 +45,45 @@ class ChainBlockCard extends StatelessWidget {
   final VoidCallback? onLongPress;
   final bool showDragHandle;
 
+  /// Called with the requested enabled state after a long-press + drag.
+  final ValueChanged<bool>? onSwipeEnable;
+
+  /// Marks this block as the biggest CPU consumer while CPU is high.
+  final bool isCpuHot;
+
   /// When true **and** the slot is bypassed, renders an 'IN NAM' badge
-  /// instead of the plain grayscale bypass tint, signalling that the cab IR
-  /// is already included in the loaded amp+cab NAM capture.
-  ///
-  /// Only meaningful for the cab slot; defaults to false everywhere else.
+  /// instead of the icon, signalling that the cab IR is already included in
+  /// the loaded amp+cab NAM capture. Only meaningful for the cab slot.
   final bool isAmpCabActive;
 
-  /// When non-null, the slot has a custom DaisySP algorithm assigned.
-  ///
-  /// A small teal 'DSP' badge is shown in the top-right corner of the block,
-  /// and [dspAlgoName] replaces the stock slot-type name in the label area
-  /// (e.g. 'TREMOLO' instead of 'MODULATION').
+  /// When non-null, the slot has a custom DaisySP algorithm assigned: the
+  /// source tag reads 'DSP' and this name replaces the slot name.
   final String? dspAlgoName;
 
   // ---- Named constructors ------------------------------------------------
 
-  /// Standard capture slot driven by [slot].
   const ChainBlockCard.fromSlot({
     super.key,
     required ChainSlot slot,
     required this.isSelected,
     this.onTap,
     this.onLongPress,
+    this.onSwipeEnable,
     this.showDragHandle = false,
     this.isAmpCabActive = false,
+    this.isCpuHot = false,
     this.dspAlgoName,
   })  : _mode = _CardMode.slot,
         _slot = slot,
         _peq = null;
 
-  /// Firmware PEQ slot — always present, no NAM capture.
   const ChainBlockCard.peqSlot({
     super.key,
     required ParametricEQ peq,
     this.isSelected = false,
     this.onTap,
+    this.onSwipeEnable,
+    this.isCpuHot = false,
   })  : _mode = _CardMode.peq,
         _slot = null,
         _peq = peq,
@@ -76,7 +92,6 @@ class ChainBlockCard extends StatelessWidget {
         dspAlgoName = null,
         showDragHandle = false;
 
-  /// Empty / add-capture placeholder.
   const ChainBlockCard.empty({
     super.key,
     this.onTap,
@@ -86,72 +101,340 @@ class ChainBlockCard extends StatelessWidget {
         _peq = null,
         isSelected = false,
         isAmpCabActive = false,
+        isCpuHot = false,
+        onSwipeEnable = null,
         dspAlgoName = null,
         showDragHandle = false;
+
+  // ---- Derived display data ---------------------------------------------
+
+  bool get isActive => switch (_mode) {
+        _CardMode.slot  => _slot!.enabled,
+        _CardMode.peq   => _peq!.enabled,
+        _CardMode.empty => false,
+      };
+
+  /// Gear-type badge text (top-left).
+  String get typeBadge {
+    if (_mode == _CardMode.peq) return 'EQ';
+    final capture = _slot?.loadedCapture;
+    if (capture != null) return _badgeForGear(capture.gearType);
+    return switch (_slot!.slotType) {
+      EffectSlotType.wah    => 'WAH',
+      EffectSlotType.comp   => 'COMP',
+      EffectSlotType.efx    => 'DRV',
+      EffectSlotType.nam    => 'AMP',
+      EffectSlotType.eq     => 'EQ',
+      EffectSlotType.gate   => 'GATE',
+      EffectSlotType.mod    => 'MOD',
+      EffectSlotType.delay  => 'DLY',
+      EffectSlotType.reverb => 'RVB',
+      EffectSlotType.cab    => 'CAB',
+      EffectSlotType.sr     => 'S/R',
+    };
+  }
+
+  static String _badgeForGear(NamGearType gear) => switch (gear) {
+        NamGearType.amp    => 'AMP',
+        NamGearType.ampCab => 'AMP',
+        NamGearType.cab    => 'CAB',
+        NamGearType.drive  => 'DRV',
+        NamGearType.comp   => 'COMP',
+        NamGearType.gate   => 'GATE',
+        NamGearType.mod    => 'MOD',
+        NamGearType.delay  => 'DLY',
+        NamGearType.reverb => 'RVB',
+        NamGearType.eq     => 'EQ',
+        NamGearType.multi  => 'MLT',
+        NamGearType.pedal  => 'PDL',
+      };
+
+  /// Source tag text (top-right): NAM, DSP or STK.
+  String get sourceTag {
+    if (_mode == _CardMode.slot) {
+      if (dspAlgoName != null) return 'DSP';
+      if (_slot!.loadedCapture != null ||
+          _slot.slotType == EffectSlotType.nam) {
+        return 'NAM';
+      }
+    }
+    return 'STK';
+  }
+
+  String get blockName {
+    if (_mode == _CardMode.peq) return 'PARAM EQ';
+    final capture = _slot!.loadedCapture;
+    if (capture != null) return capture.name;
+    if (dspAlgoName != null) return dspAlgoName!.toUpperCase();
+    return _slot.slotType.shortName;
+  }
+
+  _IconKind get _iconKind {
+    if (_mode == _CardMode.peq) return _IconKind.eq;
+    final capture = _slot!.loadedCapture;
+    if (capture != null) {
+      return switch (capture.gearType) {
+        NamGearType.amp || NamGearType.ampCab => _IconKind.amp,
+        NamGearType.cab    => _IconKind.cab,
+        NamGearType.drive  => _IconKind.drive,
+        NamGearType.comp   => _IconKind.comp,
+        NamGearType.gate   => _IconKind.gate,
+        NamGearType.mod    => _IconKind.mod,
+        NamGearType.delay  => _IconKind.delay,
+        NamGearType.reverb => _IconKind.reverb,
+        NamGearType.eq     => _IconKind.eq,
+        NamGearType.multi || NamGearType.pedal => _IconKind.drive,
+      };
+    }
+    return switch (_slot.slotType) {
+      EffectSlotType.wah    => _IconKind.wah,
+      EffectSlotType.comp   => _IconKind.comp,
+      EffectSlotType.efx    => _IconKind.drive,
+      EffectSlotType.nam    => _IconKind.amp,
+      EffectSlotType.eq     => _IconKind.eq,
+      EffectSlotType.gate   => _IconKind.gate,
+      EffectSlotType.mod    => _IconKind.mod,
+      EffectSlotType.delay  => _IconKind.delay,
+      EffectSlotType.reverb => _IconKind.reverb,
+      EffectSlotType.cab    => _IconKind.cab,
+      EffectSlotType.sr     => _IconKind.sendReturn,
+    };
+  }
+
+  /// Border colour + width, in priority order: selected, CPU hot, active,
+  /// inactive.
+  (Color, double) get _border {
+    if (isSelected) return (BossColors.blockSelected, 2);
+    if (isCpuHot) return (BossColors.ledRed, 2);
+    if (isActive) return (BossColors.statusGreen, 2);
+    return (BossColors.blockInactive, 1);
+  }
+
+  @override
+  State<ChainBlockCard> createState() => _ChainBlockCardState();
+}
+
+// ---------------------------------------------------------------------------
+// State: long-press-to-arm then drag gesture + pulse animation
+// ---------------------------------------------------------------------------
+
+class _ChainBlockCardState extends State<ChainBlockCard>
+    with SingleTickerProviderStateMixin {
+  /// True once the long press fires and before the gesture completes.
+  bool _isArmed = false;
+
+  /// True once the drag threshold is crossed; prevents [onLongPress] from
+  /// opening the DSP sheet when the user intended to toggle.
+  bool _toggleFired = false;
+
+  late final AnimationController _pulseCtrl;
+  late final Animation<double> _pulseOpacity;
+
+  /// Minimum vertical displacement (dp) from the long-press origin to trigger
+  /// the toggle.
+  static const double _dragThreshold = 20.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+    );
+    // Single pulse: 0.0 → 0.8 → 0.0 over the full duration.
+    _pulseOpacity = TweenSequence<double>([
+      TweenSequenceItem(tween: Tween(begin: 0.0, end: 0.8), weight: 1),
+      TweenSequenceItem(tween: Tween(begin: 0.8, end: 0.0), weight: 1),
+    ]).animate(_pulseCtrl);
+  }
+
+  @override
+  void dispose() {
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  // ---- Gesture handlers --------------------------------------------------
+
+  void _onLongPressStart(LongPressStartDetails _) {
+    setState(() {
+      _isArmed = true;
+      _toggleFired = false;
+    });
+    _pulseCtrl.forward(from: 0);
+    HapticFeedback.mediumImpact();
+  }
+
+  void _onLongPressMoveUpdate(LongPressMoveUpdateDetails details) {
+    if (!_isArmed || _toggleFired) return;
+    final dy = details.localOffsetFromOrigin.dy;
+    if (dy.abs() < _dragThreshold) return;
+    // Drag UP (dy < 0) → bypass (enabled = false).
+    // Drag DOWN (dy > 0) → enable (enabled = true).
+    final enabled = dy > 0;
+    _toggleFired = true;
+    widget.onSwipeEnable?.call(enabled);
+    HapticFeedback.lightImpact();
+    _pulseCtrl.stop();
+    _pulseCtrl.reset();
+    setState(() => _isArmed = false);
+  }
+
+  void _onLongPressEnd(LongPressEndDetails _) {
+    // No drag occurred → treat the release as a plain long press.
+    if (!_toggleFired) widget.onLongPress?.call();
+    _pulseCtrl.stop();
+    _pulseCtrl.reset();
+    setState(() {
+      _isArmed = false;
+      _toggleFired = false;
+    });
+  }
+
+  void _onLongPressCancel() {
+    _pulseCtrl.stop();
+    _pulseCtrl.reset();
+    setState(() {
+      _isArmed = false;
+      _toggleFired = false;
+    });
+  }
 
   // ---- Build -------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
-    final pad = _PadRecess(
-      isSelected: isSelected,
-      child: switch (_mode) {
-        _CardMode.empty => const _EmptyPad(),
-        _CardMode.peq   => _PeqPad(peq: _peq!, isSelected: isSelected),
-        _CardMode.slot  => _SlotPad(
-          slot: _slot!,
-          isSelected: isSelected,
-          isAmpCabActive: isAmpCabActive,
-          dspAlgoName: dspAlgoName,
-        ),
-      },
-    );
+    final Widget face =
+        widget._mode == _CardMode.empty ? const _EmptyPad() : _buildFace();
 
-    // When a custom DaisySP algo is assigned, overlay a small teal 'DSP' badge
-    // in the top-right corner of the pad (Clip.none allows slight overflow).
-    final paddedPad = dspAlgoName != null
-        ? Stack(
-            clipBehavior: Clip.none,
-            children: [
-              pad,
-              Positioned(
-                top: -3,
-                right: -3,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+    // For swipeable cards, overlay the arm-pulse ring on top of the face.
+    Widget cardBody = face;
+    if (widget.onSwipeEnable != null) {
+      cardBody = Stack(
+        children: [
+          face,
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedBuilder(
+                animation: _pulseCtrl,
+                builder: (_, __) => Container(
                   decoration: BoxDecoration(
-                    color: BossColors.led,
-                    borderRadius: BorderRadius.circular(3),
-                    boxShadow: [
-                      BoxShadow(
-                        color: BossColors.led.withOpacity(0.55),
-                        blurRadius: 5,
-                      ),
-                    ],
-                  ),
-                  child: const Text(
-                    'DSP',
-                    style: TextStyle(
-                      fontSize: 5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.3,
-                      color: BossColors.recess,
+                    borderRadius:
+                        const BorderRadius.all(Radius.circular(10)),
+                    border: Border.all(
+                      color: Colors.white
+                          .withValues(alpha: _pulseOpacity.value),
+                      width: 2,
                     ),
                   ),
                 ),
               ),
-            ],
-          )
-        : pad;
+            ),
+          ),
+        ],
+      );
+    }
+
+    final Widget column = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: ChainBlockCard.width,
+          height: ChainBlockCard.height,
+          child: cardBody,
+        ),
+        if (widget.showDragHandle) const _DragHandle(),
+      ],
+    );
+
+    // Swipeable cards get the long-press-to-arm gesture; the [onLongPress]
+    // callback is forwarded from [_onLongPressEnd] when no drag occurred.
+    if (widget.onSwipeEnable != null) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        onLongPressStart: _onLongPressStart,
+        onLongPressMoveUpdate: _onLongPressMoveUpdate,
+        onLongPressEnd: _onLongPressEnd,
+        onLongPressCancel: _onLongPressCancel,
+        child: column,
+      );
+    }
 
     return GestureDetector(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
+      child: column,
+    );
+  }
+
+  Widget _buildFace() {
+    final (borderColor, borderWidth) = widget._border;
+    final showInNamBadge = widget.isAmpCabActive && !widget.isActive;
+    const radius = BorderRadius.all(Radius.circular(10));
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 150),
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF5A6269), Color(0xFF3F444A)],
+        ),
+        boxShadow: [
+          const BoxShadow(
+            color: Color(0x99000000),
+            offset: Offset(0, 2),
+            blurRadius: 4,
+          ),
+          if (widget.isSelected)
+            BoxShadow(
+              color: BossColors.blockSelected.withValues(alpha: 0.5),
+              blurRadius: 10,
+            ),
+        ],
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: radius,
+        border: Border.all(color: borderColor, width: borderWidth),
+      ),
+      child: Stack(
         children: [
-          paddedPad,
-          if (showDragHandle) _DragHandle(),
+          Positioned(
+              left: 4, top: 4, child: _TypeBadge(text: widget.typeBadge)),
+          Positioned(
+              right: 4, top: 4, child: _SourceTag(text: widget.sourceTag)),
+          // Icon area: 24 × 24 centred, LED at its top-right corner.
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 20,
+            height: 24,
+            child: Center(
+              child: showInNamBadge
+                  ? const _InNamBadge()
+                  : Opacity(
+                      opacity: widget.isActive ? 1.0 : 0.45,
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: _BlockIcon(kind: widget._iconKind),
+                      ),
+                    ),
+            ),
+          ),
+          Positioned(
+            left: ChainBlockCard.width / 2 + 12 + 1,
+            top: 19,
+            child: BossLed(isOn: widget.isActive, size: 6),
+          ),
+          Positioned(
+            left: 3,
+            right: 3,
+            bottom: 4,
+            child: _NameLabel(text: widget.blockName),
+          ),
         ],
       ),
     );
@@ -161,103 +444,34 @@ class ChainBlockCard extends StatelessWidget {
 enum _CardMode { slot, peq, empty }
 
 // ---------------------------------------------------------------------------
-// Outer recess container (shared by all modes)
+// Face sub-widgets
 // ---------------------------------------------------------------------------
 
-class _PadRecess extends StatelessWidget {
-  const _PadRecess({required this.isSelected, required this.child});
-
-  final bool isSelected;
-  final Widget child;
+class _TypeBadge extends StatelessWidget {
+  const _TypeBadge({required this.text});
+  final String text;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 64,
-      height: 72,
-      padding: const EdgeInsets.all(3),
+      width: 20,
+      height: 14,
+      padding: const EdgeInsets.symmetric(horizontal: 1.5),
       decoration: BoxDecoration(
-        color: BossColors.recess,
-        border: Border.all(
-          color: const Color(0xFF363A3F),
-          width: 2,
-        ),
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0xFF191C22),
-            offset: Offset(-2, 2),
-            blurRadius: 2,
-            blurStyle: BlurStyle.inner,
-          ),
-          BoxShadow(
-            color: Color(0xFF191C22),
-            offset: Offset(2, -2),
-            blurRadius: 2,
-            blurStyle: BlurStyle.inner,
-          ),
-          BoxShadow(
-            color: Color(0xFF191C22),
-            offset: Offset(-2, -2),
-            blurRadius: 2,
-            blurStyle: BlurStyle.inner,
-          ),
-          BoxShadow(
-            color: Color(0xFF191C22),
-            offset: Offset(2, 2),
-            blurRadius: 2,
-            blurStyle: BlurStyle.inner,
-          ),
-        ],
+        color: Colors.black.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(3),
       ),
-      child: child,
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Empty / add-capture pad
-// ---------------------------------------------------------------------------
-
-class _EmptyPad extends StatelessWidget {
-  const _EmptyPad();
-
-  @override
-  Widget build(BuildContext context) {
-    // Dark recess background + dashed border (opacity 0.4)
-    return Container(
-      decoration: BoxDecoration(
-        color: BossColors.surfaceDarker,
-        borderRadius: BorderRadius.circular(11),
-      ),
-      child: CustomPaint(
-        painter: _DashedBorderPainter(
-          color: BossColors.outline.withOpacity(0.4),
-          borderRadius: 11,
-          dashWidth: 5,
-          dashSpace: 4,
-        ),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.add,
-                size: 20,
-                color: BossColors.textPrimary.withOpacity(0.5),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'TAP TO\nADD',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 7,
-                  letterSpacing: 0.8,
-                  height: 1.3,
-                  color: BossColors.textPrimary.withOpacity(0.5),
-                ),
-              ),
-            ],
+      alignment: Alignment.center,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          text,
+          maxLines: 1,
+          style: const TextStyle(
+            fontSize: 6.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.2,
+            color: BossColors.textPrimary,
           ),
         ),
       ),
@@ -265,417 +479,98 @@ class _EmptyPad extends StatelessWidget {
   }
 }
 
-// ---------------------------------------------------------------------------
-// PEQ slot pad
-// ---------------------------------------------------------------------------
+class _SourceTag extends StatelessWidget {
+  const _SourceTag({required this.text});
+  final String text;
 
-class _PeqPad extends StatelessWidget {
-  const _PeqPad({required this.peq, required this.isSelected});
-
-  final ParametricEQ peq;
-  final bool isSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final isActive = peq.enabled;
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(11),
-        gradient: const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFF5A6269), Color(0xFF4C5158)],
-        ),
-        border: Border.all(
-          color: isSelected ? BossColors.glowBlue : const Color(0xFF8C8F97),
-          width: 2,
-        ),
-        boxShadow: isSelected
-            ? [
-                BoxShadow(
-                  color: BossColors.glowBlue.withOpacity(0.55),
-                  blurRadius: 12,
-                ),
-              ]
-            : const [],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(3, 4, 3, 4),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            // Top row: LED
-            Align(
-              alignment: Alignment.topRight,
-              child: Padding(
-                padding: const EdgeInsets.only(right: 1),
-                child: BossLed(isOn: isActive, size: 6),
-              ),
-            ),
-            // Mini 4-band EQ curve preview
-            SizedBox(
-              width: 40,
-              height: 22,
-              child: CustomPaint(
-                painter: _PeqCurvePainter(peq: peq),
-              ),
-            ),
-            // Label
-            Text(
-              'PARAM EQ',
-              style: TextStyle(
-                fontSize: 6.5,
-                letterSpacing: 0.8,
-                color: isActive
-                    ? BossColors.bankTeal
-                    : BossColors.textDim,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Standard capture slot pad
-// ---------------------------------------------------------------------------
-
-class _SlotPad extends StatelessWidget {
-  const _SlotPad({
-    required this.slot,
-    required this.isSelected,
-    this.isAmpCabActive = false,
-    this.dspAlgoName,
-  });
-
-  final ChainSlot slot;
-  final bool isSelected;
-
-  /// When true and the slot is bypassed, an 'IN NAM' overlay badge is shown
-  /// to communicate that the cabinet is already included in the loaded amp+cab
-  /// NAM capture rather than being manually bypassed.
-  final bool isAmpCabActive;
-
-  /// When non-null, displayed in place of the stock slot-type name in the
-  /// label area (e.g. 'TREMOLO' instead of 'GATE').
-  final String? dspAlgoName;
-
-  @override
-  Widget build(BuildContext context) {
-    final capture = slot.loadedCapture;
-    final isActive = slot.enabled && capture != null;
-    final showInNamBadge = isAmpCabActive && !slot.enabled;
-
-    final card = AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(11),
-        gradient: const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFF5A6269), Color(0xFF4C5158)],
-        ),
-        border: Border.all(
-          color: isSelected ? BossColors.glowBlue : const Color(0xFF8C8F97),
-          width: 2,
-        ),
-        boxShadow: isSelected
-            ? [
-                BoxShadow(
-                  color: BossColors.glowBlue.withOpacity(0.55),
-                  blurRadius: 12,
-                ),
-              ]
-            : const [],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(3, 4, 3, 4),
-        child: ColorFiltered(
-          colorFilter: (slot.isNotEmpty && !slot.enabled)
-              ? const ColorFilter.matrix(<double>[
-                  0.2126, 0.7152, 0.0722, 0, 0,
-                  0.2126, 0.7152, 0.0722, 0, 0,
-                  0.2126, 0.7152, 0.0722, 0, 0,
-                  0,      0,      0,      0.4, 0,
-                ])
-              : const ColorFilter.mode(
-                  Colors.transparent,
-                  BlendMode.dst,
-                ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              // Top row: gear-type badge (left) + LED (right)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (capture != null)
-                    _GearTypeBadge(gearType: capture.gearType)
-                  else
-                    _SlotTypeBadge(slotType: slot.slotType),
-                  Padding(
-                    padding: const EdgeInsets.only(right: 1),
-                    child: BossLed(isOn: isActive, size: 6),
-                  ),
-                ],
-              ),
-              // Thumbnail or icon face
-              _ThumbnailFace(
-                slot: slot,
-                capture: capture,
-              ),
-              // Capture name + creator (or DSP algo name override)
-              _CaptureLabel(capture: capture, slot: slot, dspAlgoName: dspAlgoName),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    // For a standard bypass just return the (already greyed-out) card.
-    if (!showInNamBadge) return card;
-
-    // Amp+cab auto-bypass: overlay an 'IN NAM' teal badge so the user knows
-    // the cabinet is already included in the NAM capture, not manually off.
-    return Stack(
-      children: [
-        card,
-        Positioned.fill(
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(11),
-              color: BossColors.bankTeal.withOpacity(0.12),
-              border: Border.all(
-                color: BossColors.bankTeal.withOpacity(0.5),
-                width: 1,
-              ),
-            ),
-            child: const Center(
-              child: Text(
-                'IN NAM',
-                style: TextStyle(
-                  fontSize: 7,
-                  letterSpacing: 0.9,
-                  fontWeight: FontWeight.w700,
-                  color: BossColors.bankTeal,
-                ),
-                textAlign: TextAlign.center,
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Sub-widgets for slot pad
-// ---------------------------------------------------------------------------
-
-/// Colored pill badge showing the NAM gear type (e.g. 'AMP', 'DRIVE').
-class _GearTypeBadge extends StatelessWidget {
-  const _GearTypeBadge({required this.gearType});
-  final NamGearType gearType;
-
-  Color get _badgeColor => switch (gearType) {
-        NamGearType.amp    => BossColors.bankOrange,
-        NamGearType.ampCab => BossColors.bankOrange,
-        NamGearType.cab    => BossColors.bankYellow,
-        NamGearType.drive  => BossColors.bankRed,
-        NamGearType.comp   => BossColors.bankBlue,
-        NamGearType.gate   => BossColors.bankGreen,
-        NamGearType.mod    => BossColors.bankPurple,
-        NamGearType.delay  => BossColors.bankPurple,
-        NamGearType.reverb => BossColors.bankPurple,
-        NamGearType.eq     => BossColors.bankTeal,
-        _                  => BossColors.textSecondary,
+  Color get _color => switch (text) {
+        'NAM' => BossColors.sourceNam,
+        'DSP' => BossColors.sourceDsp,
+        _     => BossColors.sourceStock,
       };
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+      width: 14,
+      height: 10,
       decoration: BoxDecoration(
-        color: _badgeColor.withOpacity(0.22),
-        border: Border.all(color: _badgeColor.withOpacity(0.7), width: 0.8),
-        borderRadius: BorderRadius.circular(3),
+        color: _color,
+        borderRadius: BorderRadius.circular(2.5),
       ),
-      child: Text(
-        gearType.shortLabel,
-        style: TextStyle(
-          fontSize: 5,
-          letterSpacing: 0.5,
-          fontWeight: FontWeight.w700,
-          color: _badgeColor,
-        ),
-      ),
-    );
-  }
-}
-
-/// Slot type badge for empty slots (shows the slot name, not gear type).
-class _SlotTypeBadge extends StatelessWidget {
-  const _SlotTypeBadge({required this.slotType});
-  final EffectSlotType slotType;
-
-  Color get _color =>
-      BossColors.blockColors[slotType.name] ?? BossColors.textDim;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-      decoration: BoxDecoration(
-        color: _color.withOpacity(0.12),
-        border: Border.all(color: _color.withOpacity(0.4), width: 0.8),
-        borderRadius: BorderRadius.circular(3),
-      ),
-      child: Text(
-        slotType.shortName,
-        style: TextStyle(
-          fontSize: 5,
-          letterSpacing: 0.5,
-          fontWeight: FontWeight.w700,
-          color: _color.withOpacity(0.7),
-        ),
-      ),
-    );
-  }
-}
-
-class _ThumbnailFace extends StatelessWidget {
-  const _ThumbnailFace({required this.slot, required this.capture});
-
-  final ChainSlot slot;
-  final NamCapture? capture;
-
-  Color get _slotColor =>
-      BossColors.blockColors[slot.slotType.name] ?? BossColors.textSecondary;
-
-  @override
-  Widget build(BuildContext context) {
-    final imageUrl = capture?.metadata.imageUrl;
-    return Container(
-      width: 40,
-      height: 22,
-      decoration: BoxDecoration(
-        color: const Color(0xFF1A1E22),
-        borderRadius: BorderRadius.circular(4),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x99000000),
-            offset: Offset(0, 1),
-            blurRadius: 3,
-            blurStyle: BlurStyle.inner,
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: imageUrl != null
-          ? Image.network(
-              imageUrl,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) =>
-                  _IconFace(color: _slotColor, slotType: slot.slotType),
-            )
-          : _IconFace(color: _slotColor, slotType: slot.slotType),
-    );
-  }
-}
-
-class _IconFace extends StatelessWidget {
-  const _IconFace({required this.color, required this.slotType});
-  final Color color;
-  final EffectSlotType slotType;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _painterFor(slotType, color.withOpacity(0.65)),
-    );
-  }
-
-  static CustomPainter _painterFor(EffectSlotType type, Color color) {
-    return switch (type) {
-      EffectSlotType.nam    => _NamIconPainter(color: color),
-      EffectSlotType.cab    => _CabIconPainter(color: color),
-      EffectSlotType.eq     => _EqIconPainter(color: color),
-      EffectSlotType.reverb => _ReverbIconPainter(color: color),
-      EffectSlotType.delay  => _DelayIconPainter(color: color),
-      EffectSlotType.comp   => _CompIconPainter(color: color),
-      EffectSlotType.gate   => _GateIconPainter(color: color),
-      EffectSlotType.mod    => _ModIconPainter(color: color),
-      _                     => _DefaultBlockIconPainter(color: color),
-    };
-  }
-}
-
-class _CaptureLabel extends StatelessWidget {
-  const _CaptureLabel({
-    required this.capture,
-    required this.slot,
-    this.dspAlgoName,
-  });
-
-  final NamCapture? capture;
-  final ChainSlot slot;
-
-  /// When non-null and there is no capture loaded, displays this string
-  /// (the DaisySP algo name) instead of the firmware slot-type label.
-  final String? dspAlgoName;
-
-  @override
-  Widget build(BuildContext context) {
-    if (capture == null) {
-      // Show DSP algo name when assigned, otherwise the slot-type name.
-      final label = dspAlgoName ?? slot.slotType.displayName;
-      return Text(
-        label.toUpperCase(),
-        style: TextStyle(
-          fontSize: 6.5,
-          letterSpacing: 0.6,
-          color: dspAlgoName != null ? BossColors.led : BossColors.textDim,
-        ),
-        textAlign: TextAlign.center,
-        overflow: TextOverflow.ellipsis,
-      );
-    }
-    return Column(
-      children: [
-        Text(
-          capture!.name,
+      alignment: Alignment.center,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          text,
+          maxLines: 1,
           style: const TextStyle(
-            fontSize: 6.5,
-            letterSpacing: 0.5,
+            fontSize: 5,
+            fontWeight: FontWeight.w700,
             color: BossColors.textPrimary,
           ),
-          textAlign: TextAlign.center,
-          overflow: TextOverflow.ellipsis,
-          maxLines: 1,
         ),
-        if (capture!.metadata.creatorName != null)
-          Text(
-            capture!.metadata.creatorName!,
-            style: const TextStyle(
-              fontSize: 5.5,
-              color: BossColors.textDim,
-            ),
-            textAlign: TextAlign.center,
-            overflow: TextOverflow.ellipsis,
-            maxLines: 1,
-          ),
-      ],
+      ),
+    );
+  }
+}
+
+class _NameLabel extends StatelessWidget {
+  const _NameLabel({required this.text});
+  final String text;
+
+  static const _style = TextStyle(
+    fontSize: 10,
+    fontWeight: FontWeight.w700,
+    letterSpacing: 0.3,
+    color: BossColors.textPrimary,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    // Short labels shrink to fit; long capture names ellipsize instead of
+    // becoming unreadably small.
+    final label = Text(
+      text,
+      maxLines: 1,
+      softWrap: false,
+      overflow: text.length <= 9 ? TextOverflow.visible : TextOverflow.ellipsis,
+      textAlign: TextAlign.center,
+      style: _style,
+    );
+    if (text.length > 9) return label;
+    return FittedBox(fit: BoxFit.scaleDown, child: label);
+  }
+}
+
+class _InNamBadge extends StatelessWidget {
+  const _InNamBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      decoration: BoxDecoration(
+        color: BossColors.bankTeal.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: BossColors.bankTeal.withValues(alpha: 0.5)),
+      ),
+      child: const Text(
+        'IN NAM',
+        style: TextStyle(
+          fontSize: 7,
+          letterSpacing: 0.9,
+          fontWeight: FontWeight.w700,
+          color: BossColors.bankTeal,
+        ),
+      ),
     );
   }
 }
 
 class _DragHandle extends StatelessWidget {
+  const _DragHandle();
+
   @override
   Widget build(BuildContext context) {
     return Padding(
@@ -690,7 +585,7 @@ class _DragHandle extends StatelessWidget {
             margin: const EdgeInsets.symmetric(horizontal: 1),
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: BossColors.textDim.withOpacity(0.5),
+              color: BossColors.textDim.withValues(alpha: 0.5),
             ),
           ),
         ),
@@ -700,63 +595,52 @@ class _DragHandle extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Custom painters
+// Empty / add-capture pad
 // ---------------------------------------------------------------------------
 
-/// Mini 4-band EQ curve for the PEQ slot card.
-class _PeqCurvePainter extends CustomPainter {
-  const _PeqCurvePainter({required this.peq});
-  final ParametricEQ peq;
+class _EmptyPad extends StatelessWidget {
+  const _EmptyPad();
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = BossColors.bankTeal.withOpacity(0.85)
-      ..strokeWidth = 1.3
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    final baseLine = size.height / 2;
-
-    // Draw a simple polyline through band gain positions.
-    // X-axis: log-scale across 20–20000 Hz, clamped to widget width.
-    final points = <Offset>[];
-    points.add(Offset(0, baseLine)); // start flat
-
-    for (final band in peq.bands) {
-      if (!band.enabled) continue;
-      final xFrac = (math.log(band.centerFreqHz / 20) /
-              math.log(20000 / 20))
-          .clamp(0.0, 1.0);
-      final x = xFrac * size.width;
-      final gainFrac = band.gainDb / 18.0; // -1..+1
-      final y = baseLine - gainFrac * (size.height / 2 - 2);
-      points.add(Offset(x, y));
-    }
-
-    points.add(Offset(size.width, baseLine)); // end flat
-
-    if (points.length >= 2) {
-      final path = Path()..moveTo(points.first.dx, points.first.dy);
-      for (var i = 1; i < points.length; i++) {
-        path.lineTo(points[i].dx, points[i].dy);
-      }
-      canvas.drawPath(path, paint);
-    }
-
-    // Centre reference line (dim)
-    final refPaint = Paint()
-      ..color = BossColors.textDim.withOpacity(0.3)
-      ..strokeWidth = 0.7;
-    canvas.drawLine(
-      Offset(0, baseLine),
-      Offset(size.width, baseLine),
-      refPaint,
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: BossColors.surfaceDarker,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: CustomPaint(
+        painter: _DashedBorderPainter(
+          color: BossColors.outline.withValues(alpha: 0.6),
+          borderRadius: 10,
+          dashWidth: 5,
+          dashSpace: 4,
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.add,
+                size: 20,
+                color: BossColors.textPrimary.withValues(alpha: 0.6),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'TAP TO\nADD',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 7,
+                  letterSpacing: 0.8,
+                  height: 1.3,
+                  color: BossColors.textPrimary.withValues(alpha: 0.6),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
-
-  @override
-  bool shouldRepaint(covariant _PeqCurvePainter old) => old.peq != peq;
 }
 
 /// Dashed rounded-rectangle border painter.
@@ -799,343 +683,286 @@ class _DashedBorderPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/// Default block icon — simple parallel bars in the slot color.
-class _DefaultBlockIconPainter extends CustomPainter {
-  const _DefaultBlockIconPainter({required this.color});
-  final Color color;
+// ---------------------------------------------------------------------------
+// Block icons — 24 × 24, 1.5 dp white strokes
+// ---------------------------------------------------------------------------
+
+enum _IconKind {
+  gate,
+  comp,
+  drive,
+  amp,
+  eq,
+  mod,
+  delay,
+  reverb,
+  cab,
+  wah,
+  sendReturn,
+}
+
+class _BlockIcon extends StatelessWidget {
+  const _BlockIcon({required this.kind});
+  final _IconKind kind;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1.3
-      ..strokeCap = StrokeCap.round;
-
-    final cx = size.width / 2;
-    final cy = size.height / 2;
-    for (final dx in [-7.0, 0.0, 7.0]) {
-      final h = dx == 0 ? 12.0 : 8.0;
-      canvas.drawLine(
-        Offset(cx + dx, cy - h / 2),
-        Offset(cx + dx, cy + h / 2),
-        paint,
+  Widget build(BuildContext context) {
+    // TODO(icons): custom send/return painter (two opposed arrows into a jack).
+    if (kind == _IconKind.sendReturn) {
+      return const Icon(
+        Icons.swap_horiz,
+        size: 22,
+        color: BossColors.textPrimary,
       );
     }
+    return CustomPaint(painter: _BlockIconPainter(kind));
   }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-// ---------------------------------------------------------------------------
-// Per-category block icons (Sprint 2)
-// All canvases: 40 × 22 px (from _ThumbnailFace dimensions)
-// ---------------------------------------------------------------------------
+class _BlockIconPainter extends CustomPainter {
+  const _BlockIconPainter(this.kind);
+  final _IconKind kind;
 
-/// NAM / AMP — sine-wave waveform shape.
-class _NamIconPainter extends CustomPainter {
-  const _NamIconPainter({required this.color});
-  final Color color;
+  static const _color = BossColors.textPrimary;
+
+  Paint get _stroke => Paint()
+    ..color = _color
+    ..strokeWidth = 1.5
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+
+  Paint _faded(double alpha) => _stroke..color = _color.withValues(alpha: alpha);
 
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1.5
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
+    // Painters are authored on a 24 × 24 grid.
+    canvas.scale(size.width / 24, size.height / 24);
+    switch (kind) {
+      case _IconKind.gate:
+        _gate(canvas);
+      case _IconKind.comp:
+        _comp(canvas);
+      case _IconKind.drive:
+        _drive(canvas);
+      case _IconKind.amp:
+        _amp(canvas);
+      case _IconKind.eq:
+        _eq(canvas);
+      case _IconKind.mod:
+        _mod(canvas);
+      case _IconKind.delay:
+        _delay(canvas);
+      case _IconKind.reverb:
+        _reverb(canvas);
+      case _IconKind.cab:
+        _cab(canvas);
+      case _IconKind.wah:
+        _wah(canvas);
+      case _IconKind.sendReturn:
+        break;
+    }
+  }
 
-    const steps = 60;
+  /// Step function: open level, sharp drop at the threshold, closed level.
+  void _gate(Canvas c) {
+    c.drawPath(
+      Path()
+        ..moveTo(2, 7)
+        ..lineTo(12, 7)
+        ..lineTo(12, 18)
+        ..lineTo(22, 18),
+      _stroke,
+    );
+    _dashedLine(c, const Offset(12, 3), const Offset(12, 21), _faded(0.4));
+  }
+
+  /// Transfer curve: 1:1 below the knee, flattened above it.
+  void _comp(Canvas c) {
+    final axis = _faded(0.35);
+    c.drawLine(const Offset(3, 3), const Offset(3, 21), axis);
+    c.drawLine(const Offset(3, 21), const Offset(21, 21), axis);
+    c.drawPath(
+      Path()
+        ..moveTo(3, 21)
+        ..lineTo(11, 13)
+        ..quadraticBezierTo(13, 11, 16, 10)
+        ..lineTo(21, 8.5),
+      _stroke,
+    );
+    _dashedLine(c, const Offset(3, 21), const Offset(21, 3), _faded(0.3));
+  }
+
+  /// Sine wave with its peaks clipped flat.
+  void _drive(Canvas c) {
     final path = Path();
+    const steps = 48;
     for (var i = 0; i <= steps; i++) {
       final t = i / steps;
-      final x = t * size.width;
-      final y = size.height / 2 -
-          math.sin(t * 2 * math.pi) * (size.height / 2 - 3);
-      if (i == 0) {
-        path.moveTo(x, y);
-      } else {
-        path.lineTo(x, y);
-      }
+      final x = 2 + t * 20;
+      final s = (math.sin(t * 2 * math.pi) * 1.6).clamp(-1.0, 1.0);
+      final y = 12 - s * 6;
+      i == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
     }
-    canvas.drawPath(path, paint);
+    c.drawPath(path, _stroke);
+    final guide = _faded(0.3);
+    c.drawLine(const Offset(2, 6), const Offset(22, 6), guide);
+    c.drawLine(const Offset(2, 18), const Offset(22, 18), guide);
   }
 
-  @override
-  bool shouldRepaint(covariant _NamIconPainter old) => old.color != color;
-}
+  /// Combo amp: cabinet outline, control strip with knobs, speaker circle.
+  void _amp(Canvas c) {
+    c.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(3, 3, 18, 18),
+        const Radius.circular(2.5),
+      ),
+      _stroke,
+    );
+    c.drawLine(const Offset(3, 8), const Offset(21, 8), _stroke);
+    final knob = Paint()..color = _color;
+    for (final x in [7.0, 10.5, 14.0]) {
+      c.drawCircle(Offset(x, 5.5), 0.9, knob);
+    }
+    c.drawCircle(const Offset(12, 14.5), 4.2, _stroke);
+    c.drawCircle(const Offset(12, 14.5), 1.2, knob);
+  }
 
-/// CAB — speaker cone (outer ring + inner cone + dust cap dot).
-class _CabIconPainter extends CustomPainter {
-  const _CabIconPainter({required this.color});
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1.3
-      ..style = PaintingStyle.stroke;
-
-    final cx = size.width / 2;
-    final cy = size.height / 2;
-    final r1 = size.height / 2 - 1.5;
-    final r2 = r1 * 0.6;
-    final r3 = r1 * 0.3;
-
-    canvas.drawCircle(Offset(cx, cy), r1, paint);
-    canvas.drawCircle(Offset(cx, cy), r2, paint);
-    // Dust cap (filled)
-    canvas.drawCircle(
-      Offset(cx, cy),
-      r3,
-      Paint()..color = color,
+  /// Frequency response with a low boost, mid scoop and high boost.
+  void _eq(Canvas c) {
+    c.drawLine(const Offset(2, 12), const Offset(22, 12), _faded(0.3));
+    c.drawPath(
+      Path()
+        ..moveTo(2, 12)
+        ..cubicTo(4, 12, 5, 6, 7.5, 6)
+        ..cubicTo(10, 6, 10.5, 17, 13, 17)
+        ..cubicTo(15.5, 17, 16, 8, 18.5, 8)
+        ..cubicTo(20, 8, 21, 12, 22, 12),
+      _stroke,
     );
   }
 
-  @override
-  bool shouldRepaint(covariant _CabIconPainter old) => old.color != color;
-}
-
-/// EQ — stylised frequency-response curve (3 peaks).
-class _EqIconPainter extends CustomPainter {
-  const _EqIconPainter({required this.color});
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1.4
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    final cy = size.height / 2;
-    final w = size.width;
-    final h = size.height;
-
-    // Baseline
-    final refPaint = Paint()
-      ..color = color.withOpacity(0.3)
-      ..strokeWidth = 0.7;
-    canvas.drawLine(Offset(0, cy), Offset(w, cy), refPaint);
-
-    // Three dy offsets: low-boost, mid-scoop, high-boost
-    final dy0 = -(h * 0.35);  // low shelf boost  (x=0.15)
-    final dy1 =  (h * 0.28);  // mid scoop        (x=0.50)
-    final dy2 = -(h * 0.32);  // high boost       (x=0.82)
-
-    final path = Path()..moveTo(0, cy);
-    path.cubicTo(w * 0.05, cy, w * 0.08, cy + dy0, w * 0.15, cy + dy0);
-    path.cubicTo(w * 0.22, cy + dy0, w * 0.30, cy, w * 0.38, cy);
-    path.cubicTo(w * 0.44, cy, w * 0.47, cy + dy1, w * 0.50, cy + dy1);
-    path.cubicTo(w * 0.53, cy + dy1, w * 0.56, cy, w * 0.65, cy);
-    path.cubicTo(w * 0.73, cy, w * 0.77, cy + dy2, w * 0.82, cy + dy2);
-    path.cubicTo(w * 0.87, cy + dy2, w * 0.93, cy, w, cy);
-    canvas.drawPath(path, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _EqIconPainter old) => old.color != color;
-}
-
-/// REVERB — concentric arcs spreading outward (decay fan).
-class _ReverbIconPainter extends CustomPainter {
-  const _ReverbIconPainter({required this.color});
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const arcCount = 4;
-    final cx = size.width * 0.3;
-    final cy = size.height / 2;
-
-    for (var i = 1; i <= arcCount; i++) {
-      final r = (size.height * 0.18) + i * (size.height * 0.14);
-      final alpha = (1.0 - i / (arcCount + 1));
-      final paint = Paint()
-        ..color = color.withOpacity(alpha)
-        ..strokeWidth = 1.0
-        ..style = PaintingStyle.stroke;
-      canvas.drawArc(
-        Rect.fromCircle(center: Offset(cx, cy), radius: r),
-        -math.pi * 0.55,
-        math.pi * 1.1,
-        false,
-        paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _ReverbIconPainter old) => old.color != color;
-}
-
-/// DELAY — echo dots with decreasing size, on a timing line.
-class _DelayIconPainter extends CustomPainter {
-  const _DelayIconPainter({required this.color});
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final linePaint = Paint()
-      ..color = color.withOpacity(0.35)
-      ..strokeWidth = 0.8;
-
-    final cy = size.height / 2;
-    canvas.drawLine(Offset(4, cy), Offset(size.width - 4, cy), linePaint);
-
-    const dots = 4;
-    final spacing = (size.width - 10) / (dots - 1);
-    for (var i = 0; i < dots; i++) {
-      final x = 5.0 + i * spacing;
-      final r = 3.5 - i * 0.6; // shrinking
-      final alpha = 1.0 - i * 0.22;
-      canvas.drawCircle(
-        Offset(x, cy),
-        r,
-        Paint()..color = color.withOpacity(alpha),
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DelayIconPainter old) => old.color != color;
-}
-
-/// COMP — dynamic range compression bar graph + knee line.
-class _CompIconPainter extends CustomPainter {
-  const _CompIconPainter({required this.color});
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final bottom = size.height - 2.0;
-    const bars = 5;
-    final spacing = size.width / (bars + 1);
-
-    // Input bars (full height)
-    final inputHeights = [0.4, 0.55, 0.7, 0.85, 1.0];
-    // Output bars (compressed — same as input below knee, reduced above)
-    final outputHeights = [0.4, 0.52, 0.60, 0.68, 0.74];
-
-    for (var i = 0; i < bars; i++) {
-      final x = spacing * (i + 1);
-      // Ghost (input height)
-      canvas.drawLine(
-        Offset(x, bottom),
-        Offset(x, bottom - inputHeights[i] * (size.height - 4)),
-        Paint()
-          ..color = color.withOpacity(0.22)
-          ..strokeWidth = 4.0
-          ..strokeCap = StrokeCap.round,
-      );
-      // Actual (compressed output)
-      canvas.drawLine(
-        Offset(x, bottom),
-        Offset(x, bottom - outputHeights[i] * (size.height - 4)),
-        Paint()
-          ..color = color.withOpacity(0.85)
-          ..strokeWidth = 3.5
-          ..strokeCap = StrokeCap.round,
-      );
-    }
-
-    // Knee line
-    final kneePaint = Paint()
-      ..color = color.withOpacity(0.55)
-      ..strokeWidth = 0.8
-      ..style = PaintingStyle.stroke;
-    final kneePath = Path()
-      ..moveTo(2, bottom - 0.4 * (size.height - 4))
-      ..lineTo(size.width * 0.5, bottom - 0.65 * (size.height - 4))
-      ..lineTo(size.width - 2, bottom - 0.74 * (size.height - 4));
-    canvas.drawPath(kneePath, kneePaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _CompIconPainter old) => old.color != color;
-}
-
-/// GATE — two opposing chevrons (< >) representing open/closed gate.
-class _GateIconPainter extends CustomPainter {
-  const _GateIconPainter({required this.color});
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1.5
-      ..style = PaintingStyle.stroke
-      ..strokeJoin = StrokeJoin.round
-      ..strokeCap = StrokeCap.round;
-
-    final cx = size.width / 2;
-    final cy = size.height / 2;
-    const spread = 7.0;
-    const chevH = 5.5;
-
-    // Left chevron <
-    final leftPath = Path()
-      ..moveTo(cx - spread + chevH, cy - chevH)
-      ..lineTo(cx - spread, cy)
-      ..lineTo(cx - spread + chevH, cy + chevH);
-    canvas.drawPath(leftPath, paint);
-
-    // Right chevron >
-    final rightPath = Path()
-      ..moveTo(cx + spread - chevH, cy - chevH)
-      ..lineTo(cx + spread, cy)
-      ..lineTo(cx + spread - chevH, cy + chevH);
-    canvas.drawPath(rightPath, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _GateIconPainter old) => old.color != color;
-}
-
-/// MOD — two interlocking sine waves (modulation / chorus/phaser).
-class _ModIconPainter extends CustomPainter {
-  const _ModIconPainter({required this.color});
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint1 = Paint()
-      ..color = color
-      ..strokeWidth = 1.3
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    final paint2 = Paint()
-      ..color = color.withOpacity(0.45)
-      ..strokeWidth = 1.3
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    const steps = 50;
-    final path1 = Path();
-    final path2 = Path();
+  /// Sine wave over a double-headed LFO arrow.
+  void _mod(Canvas c) {
+    final path = Path();
+    const steps = 48;
     for (var i = 0; i <= steps; i++) {
       final t = i / steps;
-      final x = t * size.width;
-      final y1 = size.height / 2 -
-          math.sin(t * 2 * math.pi) * (size.height / 2 - 3);
-      final y2 = size.height / 2 -
-          math.sin(t * 2 * math.pi + math.pi * 0.5) * (size.height / 2 - 3);
-      if (i == 0) {
-        path1.moveTo(x, y1);
-        path2.moveTo(x, y2);
-      } else {
-        path1.lineTo(x, y1);
-        path2.lineTo(x, y2);
-      }
+      final x = 2 + t * 20;
+      final y = 9 - math.sin(t * 4 * math.pi) * 4.5;
+      i == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
     }
-    canvas.drawPath(path1, paint1);
-    canvas.drawPath(path2, paint2);
+    c.drawPath(path, _stroke);
+    final arrow = _faded(0.75);
+    c.drawLine(const Offset(5, 19), const Offset(19, 19), arrow);
+    c.drawPath(
+      Path()
+        ..moveTo(7.5, 16.5)
+        ..lineTo(5, 19)
+        ..lineTo(7.5, 21.5),
+      arrow,
+    );
+    c.drawPath(
+      Path()
+        ..moveTo(16.5, 16.5)
+        ..lineTo(19, 19)
+        ..lineTo(16.5, 21.5),
+      arrow,
+    );
+  }
+
+  /// A note followed by two smaller, fading echoes.
+  void _delay(Canvas c) {
+    void note(double x, double baseline, double scale, double alpha) {
+      final paint = Paint()..color = _color.withValues(alpha: alpha);
+      final stem = _faded(alpha)..strokeWidth = 1.5 * scale.clamp(0.7, 1.0);
+      final headW = 5.0 * scale;
+      final headH = 3.6 * scale;
+      final head = Rect.fromCenter(
+        center: Offset(x, baseline),
+        width: headW,
+        height: headH,
+      );
+      c.drawOval(head, paint);
+      c.drawLine(
+        Offset(x + headW / 2 - 0.5, baseline),
+        Offset(x + headW / 2 - 0.5, baseline - 13 * scale),
+        stem,
+      );
+    }
+
+    note(5.5, 18, 1.0, 1.0);
+    note(12.5, 17, 0.78, 0.6);
+    note(18.5, 16, 0.6, 0.35);
+  }
+
+  /// Source point with arcs radiating outward.
+  void _reverb(Canvas c) {
+    c.drawCircle(const Offset(5, 12), 1.6, Paint()..color = _color);
+    for (var i = 0; i < 3; i++) {
+      final r = 5.0 + i * 5.0;
+      c.drawArc(
+        Rect.fromCircle(center: const Offset(5, 12), radius: r),
+        -math.pi / 3.2,
+        2 * math.pi / 3.2,
+        false,
+        _faded(1.0 - i * 0.28),
+      );
+    }
+  }
+
+  /// Cabinet box with a speaker cone and dust cap.
+  void _cab(Canvas c) {
+    c.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(3, 3, 18, 18),
+        const Radius.circular(2.5),
+      ),
+      _stroke,
+    );
+    c.drawCircle(const Offset(12, 12), 6, _stroke);
+    c.drawCircle(const Offset(12, 12), 3, _faded(0.6));
+    c.drawCircle(const Offset(12, 12), 1.2, Paint()..color = _color);
+  }
+
+  /// Narrow band-pass peak with a sweep arrow under it.
+  void _wah(Canvas c) {
+    c.drawPath(
+      Path()
+        ..moveTo(2, 15)
+        ..cubicTo(9, 15, 10, 4, 13, 4)
+        ..cubicTo(16, 4, 17, 15, 22, 15),
+      _stroke,
+    );
+    c.drawPath(
+      Path()
+        ..moveTo(3, 13)
+        ..cubicTo(6, 13, 6.5, 8, 8, 8)
+        ..cubicTo(9.5, 8, 10, 13, 13, 13),
+      _faded(0.35),
+    );
+    final arrow = _faded(0.75);
+    c.drawLine(const Offset(7, 20), const Offset(18, 20), arrow);
+    c.drawPath(
+      Path()
+        ..moveTo(15.5, 17.5)
+        ..lineTo(18, 20)
+        ..lineTo(15.5, 22.5),
+      arrow,
+    );
+  }
+
+  void _dashedLine(Canvas c, Offset a, Offset b, Paint paint) {
+    const dash = 1.6;
+    const gap = 1.6;
+    final total = (b - a).distance;
+    final dir = (b - a) / total;
+    for (double d = 0; d < total; d += dash + gap) {
+      final end = math.min(d + dash, total);
+      c.drawLine(a + dir * d, a + dir * end, paint..strokeCap = StrokeCap.butt);
+    }
   }
 
   @override
-  bool shouldRepaint(covariant _ModIconPainter old) => old.color != color;
+  bool shouldRepaint(_BlockIconPainter old) => old.kind != kind;
 }

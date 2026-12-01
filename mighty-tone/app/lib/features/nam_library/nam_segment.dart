@@ -15,6 +15,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/nam_capture.dart';
 import '../../core/state/nam_library_state.dart';
 import '../../core/theme/boss_theme.dart';
+import '../../widgets/bevel_border.dart';
 import '../../widgets/boss_lcd_panel.dart';
 import '../../widgets/boss_module.dart';
 import 'nam_capture_row.dart';
@@ -308,26 +309,32 @@ class _FullWidthButtonState extends State<_FullWidthButton> {
         widget.onTap();
       },
       onTapCancel: () => setState(() => _pressed = false),
-      child: AnimatedContainer(
+      child: Transform.translate(
+        offset: Offset(0, _pressed ? 1.0 : 0.0),
+        child: CustomPaint(
+          foregroundPainter: BevelBorderPainter(
+            radius: 14,
+            width: 1.5,
+            top: Colors.white.withOpacity(0.22),
+            left: Colors.white.withOpacity(0.14),
+            bottom: Colors.black.withOpacity(0.5),
+            right: Colors.black.withOpacity(0.3),
+          ),
+          child: _buildBody(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody() {
+    return AnimatedContainer(
         duration: const Duration(milliseconds: 80),
-        transform:
-            Matrix4.translationValues(0, _pressed ? 1.0 : 0.0, 0),
         width: double.infinity,
         padding:
-            const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+            const EdgeInsets.symmetric(horizontal: 11.5, vertical: 12.5),
         constraints: const BoxConstraints(minHeight: 44),
         decoration: BoxDecoration(
           color: BossColors.bossBtn,
-          border: Border(
-            top: BorderSide(
-                color: Colors.white.withOpacity(0.22), width: 1.5),
-            left: BorderSide(
-                color: Colors.white.withOpacity(0.14), width: 1.5),
-            bottom: BorderSide(
-                color: Colors.black.withOpacity(0.5), width: 1.5),
-            right: BorderSide(
-                color: Colors.black.withOpacity(0.3), width: 1.5),
-          ),
           borderRadius: BorderRadius.circular(14),
           boxShadow: [
             BoxShadow(
@@ -360,7 +367,6 @@ class _FullWidthButtonState extends State<_FullWidthButton> {
             ),
           ],
         ),
-      ),
     );
   }
 }

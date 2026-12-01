@@ -236,17 +236,14 @@ class SignalChain extends Equatable {
     }
 
     // Write chain link order at p[89..99] (§2.1 LINK1–LINK11).
-    for (var i = 0; i < slots.length && i < 11; i++) {
-      data[89 + i] = slots[i].slotType.index;
-    }
+    data.setRange(89, 100, linkOrderBytes(slots));
 
-    // Write NAM tone controls (p[27..32]) with correct range clamping per §1.6.6.
-    // Out-of-range values cause all 6 controls to silently revert to defaults.
+    // Write NAM tone controls (p[27..32]) in the r24+ stored scale (§1.7).
     if (namTone.length >= 6) {
       data[27] = namTone[0].round().clamp(0, 96);  // gain   ≤96
-      data[28] = namTone[1].round().clamp(0, 24);  // bass   ≤24
-      data[29] = namTone[2].round().clamp(0, 24);  // mid    ≤24
-      data[30] = namTone[3].round().clamp(0, 24);  // treble ≤24
+      data[28] = namTone[1].round().clamp(0, 100); // bass   ≤100 (50 = flat)
+      data[29] = namTone[2].round().clamp(0, 100); // mid    ≤100 (50 = flat)
+      data[30] = namTone[3].round().clamp(0, 100); // treble ≤100 (50 = flat)
       data[31] = namTone[4].round().clamp(0, 100); // mix    ≤100 (100 = full wet)
       data[32] = namTone[5].round().clamp(0, 96);  // out    ≤96
     }
@@ -257,13 +254,32 @@ class SignalChain extends Equatable {
     return data;
   }
 
+  /// Chain link order for p[89..99], always valid for the firmware:
+  /// p[89] = 0 (WAH), p[99] = 10 (SR), p[90..98] = a permutation of 1..9.
+  ///
+  /// Node ids 1..9 keep their relative order from [slots]; duplicates and
+  /// endpoints found mid-chain are dropped, and missing ids are appended in
+  /// ascending order.
+  static List<int> linkOrderBytes(List<ChainSlot> slots) {
+    final middle = <int>[];
+    for (final slot in slots) {
+      final id = slot.slotType.nodeId;
+      if (id >= 1 && id <= 9 && !middle.contains(id)) middle.add(id);
+    }
+    for (var id = 1; id <= 9; id++) {
+      if (!middle.contains(id)) middle.add(id);
+    }
+    return [0, ...middle, 10];
+  }
+
   /// 128-byte stock preset template — identical to [Preset._stockTemplate].
   ///
   /// Defined here (not imported from [Preset]) to avoid a circular dependency.
   /// Keep this in sync with the copy in `preset.dart`.  Mirrors
   /// `firmware/v5/seed_v5_bank_r21.py` `build_effects()`: stock V3.0.4
   /// template (RAM 0x2000ae48) with node 3 = NAM enabled, every other block
-  /// bypassed, NAM defaults 48/12/12/12/100/48, level 50 (0 dB), and the
+  /// bypassed, NAM defaults 48/50/50/50/100/48 (r24 stored scale, as in
+  /// `out/r24-build/seed_r24.py`), level 50 (0 dB), and the
   /// factory tail with the r9 marker p[125..127] = [78, 1, 7].  Must satisfy
   /// `valid_effects` (§2.3) or V5 rejects the save.
   static Uint8List _chainStockTemplate() {
@@ -273,7 +289,7 @@ class SignalChain extends Equatable {
       2, 50, 0, //                       p[11..13]  WAH count, P1-P2
       2, 81, 20, 0, 0, //                p[14..18]  CMP count, P1-P4
       2, 90, 50, 50, 0, 0, 0, //         p[19..25]  EFX count, P1-P6
-      7, 48, 12, 12, 12, 100, 48, //     p[26..32]  AMP count, NAM controls
+      7, 48, 50, 50, 50, 100, 48, //     p[26..32]  AMP count, NAM controls
       50, 50, //                         p[33..34]  AMP P7-P8 (inert since r9)
       7, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, // p[35..47] EQ
       2, 20, 50, 0, 0, //                p[48..52]  NG count, P1-P4
@@ -325,9 +341,9 @@ class SignalChain extends Equatable {
     });
 
     // Read NAM tone if r9+ marker is present at p[125..126].
-    // Defaults: 48/12/12/12/100/48 (gain/bass/mid/treble/mix/out).
+    // Defaults: 48/50/50/50/100/48 (gain/bass/mid/treble/mix/out, r24 scale).
     // Note: p[33..34] are plain AMP P7/P8 since r9 and must NOT be used as a marker.
-    List<double> namTone = [48, 12, 12, 12, 100, 48];
+    List<double> namTone = [48, 50, 50, 50, 100, 48];
     if (data.length >= 128 &&
         data[125] == 78 /* 'N' */ &&
         (data[126] == 1 || data[126] == 2)) {

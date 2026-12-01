@@ -21,6 +21,9 @@ enum BankColor {
 
 /// A complete amp preset — signal chain, metadata, and NAM extension.
 class Preset extends Equatable {
+  /// Name given to presets that have never been named.
+  static const String defaultName = 'Untitled';
+
   /// Preset display name (max 16 characters on device).
   final String name;
 
@@ -75,12 +78,23 @@ class Preset extends Equatable {
   });
 
   /// Create a default empty preset, seeded from [_stockTemplate].
+  ///
+  /// Uses display-friendly initial NAM tone defaults: Gain=50, Out=70
+  /// (slightly higher than the firmware stock 48/48 for a better first impression).
+  /// Mix is always 100 (never changed). Bass/Mid/Treble stay at 50 (flat).
   factory Preset.empty({int slotIndex = 0}) {
     final bytes = _stockTemplate();
     bytes[_masterVolumeOffset] = 70;
+    // Display-friendly NAM tone defaults at p[27..32]:
+    // Gain=50/96, Bass=50/100, Mid=50/100, Treble=50/100, Mix=100 (always), Out=70/96
+    bytes[27] = 50;  // Gain (clamped ≤96 on send)
+    bytes[32] = 70;  // Out  (clamped ≤96 on send)
+    // Chain bypass states and NAM tone come from the same bytes, so the UI
+    // shows NAM and CAB on exactly as the template (and the amp) has them.
+    final chain = SignalChain.fromBytes(bytes);
     return Preset(
-      name: 'Untitled',
-      chain: SignalChain.empty(),
+      name: defaultName,
+      chain: chain,
       masterVolume: 70,
       slotIndex: slotIndex,
       rawBytes: bytes,
@@ -149,7 +163,8 @@ class Preset extends Equatable {
   ///
   /// Mirrors `firmware/v5/seed_v5_bank_r21.py` `build_effects()`: stock V3.0.4
   /// template (RAM 0x2000ae48) with node 3 = NAM enabled, every other block
-  /// bypassed, NAM defaults 48/12/12/12/100/48, level 50 (0 dB), and the
+  /// bypassed, NAM defaults 48/50/50/50/100/48 (r24 stored scale, as in
+  /// `out/r24-build/seed_r24.py`), level 50 (0 dB), and the
   /// factory tail with the r9 marker p[125..127] = [78, 1, 7]. Must satisfy
   /// `valid_effects` (§2.3) or V5 rejects the save.
   static Uint8List _stockTemplate() {
@@ -159,7 +174,7 @@ class Preset extends Equatable {
       2, 50, 0, //                       p[11..13]  WAH count, P1-P2
       2, 81, 20, 0, 0, //                p[14..18]  CMP count, P1-P4
       2, 90, 50, 50, 0, 0, 0, //         p[19..25]  EFX count, P1-P6
-      7, 48, 12, 12, 12, 100, 48, //     p[26..32]  AMP count, NAM controls
+      7, 48, 50, 50, 50, 100, 48, //     p[26..32]  AMP count, NAM controls
       50, 50, //                         p[33..34]  AMP P7-P8 (inert since r9)
       7, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, // p[35..47] EQ
       2, 20, 50, 0, 0, //                p[48..52]  NG count, P1-P4
@@ -261,13 +276,12 @@ class Preset extends Equatable {
     // Patch master volume (p[84], CC 73).
     data[_masterVolumeOffset] = masterVolume.clamp(0, 100);
 
-    // Patch NAM tone controls (p[27..32]) with range clamping per §1.6.6.
-    // Out-of-range values cause the firmware to silently revert all 6 to defaults.
+    // Patch NAM tone controls (p[27..32]) in the r24+ stored scale (§1.7).
     if (chain.namTone.length >= 6) {
       data[27] = chain.namTone[0].round().clamp(0, 96);  // gain   ≤96
-      data[28] = chain.namTone[1].round().clamp(0, 24);  // bass   ≤24
-      data[29] = chain.namTone[2].round().clamp(0, 24);  // mid    ≤24
-      data[30] = chain.namTone[3].round().clamp(0, 24);  // treble ≤24
+      data[28] = chain.namTone[1].round().clamp(0, 100); // bass   ≤100 (50 = flat)
+      data[29] = chain.namTone[2].round().clamp(0, 100); // mid    ≤100 (50 = flat)
+      data[30] = chain.namTone[3].round().clamp(0, 100); // treble ≤100 (50 = flat)
       data[31] = chain.namTone[4].round().clamp(0, 100); // mix    ≤100 (100 = full wet)
       data[32] = chain.namTone[5].round().clamp(0, 96);  // out    ≤96
     }

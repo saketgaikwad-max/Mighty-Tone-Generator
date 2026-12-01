@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/theme/boss_theme.dart';
+import 'bevel_border.dart';
 
 /// Action pill button — matches `.action-btn` CSS.
 ///
@@ -12,6 +13,7 @@ class BossActionButton extends StatefulWidget {
     required this.label,
     this.icon,
     this.onTap,
+    this.activeColor,
   });
 
   final String label;
@@ -19,6 +21,9 @@ class BossActionButton extends StatefulWidget {
   /// Optional icon widget displayed before the label.
   final Widget? icon;
   final VoidCallback? onTap;
+
+  /// Latched-on background colour; null renders the normal grey enclosure.
+  final Color? activeColor;
 
   @override
   State<BossActionButton> createState() => _BossActionButtonState();
@@ -36,20 +41,36 @@ class _BossActionButtonState extends State<BossActionButton> {
         widget.onTap?.call();
       },
       onTapCancel: () => setState(() => _pressed = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 80),
-        transform: Matrix4.translationValues(
-          0,
-          _pressed ? 1.0 : 0.0,
-          0,
+      child: Transform.translate(
+        offset: Offset(0, _pressed ? 1.0 : 0.0),
+        child: CustomPaint(
+          foregroundPainter: BevelBorderPainter(
+            radius: 20,
+            width: 1.5,
+            top: Colors.white.withOpacity(0.3),
+            left: Colors.white.withOpacity(0.2),
+            bottom: Colors.black.withOpacity(0.5),
+            right: Colors.black.withOpacity(0.4),
+          ),
+          child: _buildBody(),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 7),
+      ),
+    );
+  }
+
+  Widget _buildBody() {
+    final active = widget.activeColor;
+    return AnimatedContainer(
+        duration: const Duration(milliseconds: 80),
+        padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 8.5),
         constraints: const BoxConstraints(minHeight: 28),
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: _pressed
+            colors: active != null
+                ? [active, Color.lerp(active, Colors.black, _pressed ? 0.35 : 0.2)!]
+                : _pressed
                 ? [
                     const Color(0xFF565D66),
                     const Color(0xFF4B5158),
@@ -58,24 +79,6 @@ class _BossActionButtonState extends State<BossActionButton> {
                     const Color(0xFF616972),
                     const Color(0xFF565D66),
                   ],
-          ),
-          border: Border(
-            top: BorderSide(
-              color: Colors.white.withOpacity(0.3),
-              width: 1.5,
-            ),
-            left: BorderSide(
-              color: Colors.white.withOpacity(0.2),
-              width: 1.5,
-            ),
-            bottom: BorderSide(
-              color: Colors.black.withOpacity(0.5),
-              width: 1.5,
-            ),
-            right: BorderSide(
-              color: Colors.black.withOpacity(0.4),
-              width: 1.5,
-            ),
           ),
           borderRadius: BorderRadius.circular(20),
           boxShadow: [
@@ -113,7 +116,6 @@ class _BossActionButtonState extends State<BossActionButton> {
             ),
           ],
         ),
-      ),
     );
   }
 }

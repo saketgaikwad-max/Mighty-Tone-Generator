@@ -8,7 +8,6 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/nam_capture.dart';
 import '../protocol/tone3000_client.dart';
-import '../protocol/tone3000_catalog.dart';
 import 'tone3000_session.dart';
 
 export 'tone3000_session.dart';
@@ -193,7 +192,7 @@ class NamLibraryNotifier extends StateNotifier<NamLibraryState> {
       final staleKeys = <dynamic>[];
       for (final entry in box.toMap().entries) {
         try {
-          final m = Map<String, dynamic>.from(entry.value as Map);
+          final m = Map<String, dynamic>.from(entry.value);
           final filePath = m['filePath'] as String?;
           if (filePath != null && !File(filePath).existsSync()) {
             staleKeys.add(entry.key);

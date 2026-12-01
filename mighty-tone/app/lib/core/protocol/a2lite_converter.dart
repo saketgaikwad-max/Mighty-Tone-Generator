@@ -231,7 +231,7 @@ abstract final class A2LiteConverter {
     }
     final config    = Map<String, dynamic>.from(rawConfig);
     final headScale = config.remove('head_scale');
-    if (headScale is! num || !(headScale as num).isFinite) {
+    if (headScale is! num || !headScale.isFinite) {
       throw const _ValidationError(
           'Not A2-Lite: missing or non-finite head_scale in config');
     }
@@ -246,7 +246,7 @@ abstract final class A2LiteConverter {
     if (weights is! List) {
       throw const _ValidationError('Not A2-Lite: missing weights array');
     }
-    final count = (weights as List).length;
+    final count = weights.length;
     if (count != kA2LiteWeightCount) {
       throw _ValidationError(
           'Not A2-Lite: weight count is $count, '
@@ -260,7 +260,7 @@ abstract final class A2LiteConverter {
         throw _ValidationError(
             'Not A2-Lite: weight[$i] is ${w.runtimeType}, expected num');
       }
-      final d = (w as num).toDouble();
+      final d = w.toDouble();
       if (!d.isFinite || d.abs() > _maxF32) {
         throw _ValidationError(
             'Not A2-Lite: weight[$i] = $w is not a finite float32 value');

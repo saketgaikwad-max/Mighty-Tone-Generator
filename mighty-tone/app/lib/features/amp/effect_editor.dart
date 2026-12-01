@@ -10,10 +10,9 @@ import '../../core/state/amp_state.dart';
 import '../../core/theme/boss_theme.dart';
 import '../../widgets/boss_action_button.dart';
 import '../../widgets/boss_fader.dart';
-import '../../widgets/boss_footswitch.dart';
 import '../../widgets/boss_lcd_panel.dart';
+import '../../widgets/boss_led.dart';
 import '../../widgets/boss_module.dart';
-import '../../widgets/boss_switcher.dart';
 
 // ---------------------------------------------------------------------------
 // EffectEditor — inline module in AmpScreen.
@@ -80,7 +79,7 @@ class EffectEditor extends ConsumerWidget {
                     const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                 decoration: BoxDecoration(
                   border: Border.all(
-                    color: slotColor.withOpacity(0.6),
+                    color: slotColor.withValues(alpha: 0.6),
                     width: 1.5,
                   ),
                   borderRadius: BorderRadius.circular(6),
@@ -121,20 +120,20 @@ class EffectEditor extends ConsumerWidget {
             ],
           ),
         ),
-        // ON/OFF footswitch
+        // ON/BYP footswitch — always shown, even with no capture loaded.
         if (isPeq)
-          BossFootswitch(
+          EditorFootswitch(
             isOn: peq.enabled,
             onToggle: () => notifier.togglePeq(),
-            label: 'ON/OFF',
-            isSmall: true,
           )
-        else if (slot.isNotEmpty)
-          BossFootswitch(
+        else
+          EditorFootswitch(
             isOn: slot.enabled,
-            onToggle: () => notifier.bypassSlot(slotIndex),
-            label: 'ON/OFF',
-            isSmall: true,
+            // Slots with a capture keep the existing bypass path; empty slots
+            // toggle local state only.
+            onToggle: slot.isNotEmpty
+                ? () => notifier.bypassSlot(slotIndex)
+                : () => notifier.toggleSlotEnabled(slotIndex),
           ),
       ],
     );
@@ -152,9 +151,8 @@ class EffectEditor extends ConsumerWidget {
     if (slot.slotType == EffectSlotType.eq) {
       return _PeqEditor(peq: peq, notifier: notifier);
     }
-    if (slot.isEmpty) {
-      return _buildEmptyPlaceholder();
-    }
+    // NAM slot: always show tone faders, even when no capture is loaded yet.
+    // This lets the user interact with Gain/Bass/Mid/Treble/Out on first launch.
     if (slot.slotType == EffectSlotType.nam) {
       return _NamToneEditor(
         slot: slot,
@@ -162,6 +160,9 @@ class EffectEditor extends ConsumerWidget {
         notifier: notifier,
         isAmpCabLoaded: isAmpCabLoaded,
       );
+    }
+    if (slot.isEmpty) {
+      return _buildEmptyPlaceholder();
     }
     if (slot.slotType == EffectSlotType.cab) {
       return _CabEditor(
@@ -183,7 +184,7 @@ class EffectEditor extends ConsumerWidget {
           Icon(
             Icons.add_circle_outline,
             size: 32,
-            color: BossColors.textDim.withOpacity(0.5),
+            color: BossColors.textDim.withValues(alpha: 0.5),
           ),
           const SizedBox(height: 10),
           const Text(
@@ -223,7 +224,7 @@ class _PeqEditor extends StatelessWidget {
             const SizedBox(height: 8),
             Container(
               height: 1,
-              color: BossColors.outline.withOpacity(0.25),
+              color: BossColors.outline.withValues(alpha: 0.25),
             ),
             const SizedBox(height: 8),
           ],
@@ -271,14 +272,12 @@ class _PeqBandEditor extends StatelessWidget {
                 fontWeight: FontWeight.w600,
               ),
             ),
-            BossFootswitch(
-              isOn: band.enabled,
-              onToggle: () => notifier.updatePeqBand(
+            BossSwitch(
+              value: band.enabled,
+              onChanged: (on) => notifier.updatePeqBand(
                 bandIndex,
-                band.copyWith(enabled: !band.enabled),
+                band.copyWith(enabled: on),
               ),
-              label: 'ON',
-              isSmall: true,
             ),
           ],
         ),
@@ -289,6 +288,7 @@ class _PeqBandEditor extends StatelessWidget {
           value: band.centerFreqHz,
           min: 20,
           max: 20000,
+          allowValueEntry: true,
           onChanged: (v) => notifier.updatePeqBand(
             bandIndex,
             band.copyWith(centerFreqHz: v),
@@ -301,6 +301,7 @@ class _PeqBandEditor extends StatelessWidget {
           value: band.gainDb,
           min: -18,
           max: 18,
+          allowValueEntry: true,
           onChanged: (v) => notifier.updatePeqBand(
             bandIndex,
             band.copyWith(gainDb: v),
@@ -313,6 +314,7 @@ class _PeqBandEditor extends StatelessWidget {
           value: band.q,
           min: 0.3,
           max: 10.0,
+          allowValueEntry: true,
           onChanged: (v) => notifier.updatePeqBand(
             bandIndex,
             band.copyWith(q: v),
@@ -351,15 +353,54 @@ class _NamToneEditor extends StatelessWidget {
       children: [
         // ── AMP + CAB banner ───────────────────────────────────────────────
         if (isAmpCabLoaded)
-          _AmpCabBanner(),
+          const _AmpCabBanner(),
 
         // ── Capture header row (name + CHANGE button) ──────────────────────
         _NamCaptureHeader(
           capture: capture,
           onChangeTap: () => context.go('/library'),
         ),
+
+        // ── No capture notice (shown when slot is empty) ───────────────────
+        if (capture == null) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: BossColors.bankOrange.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: BossColors.bankOrange.withValues(alpha: 0.4),
+                width: 1,
+              ),
+            ),
+            child: const Row(
+              children: [
+                Icon(
+                  Icons.info_outline,
+                  size: 13,
+                  color: BossColors.bankOrange,
+                ),
+                SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    'NO CAPTURE LOADED — tap CHANGE or go to Library to load a NAM capture.',
+                    style: TextStyle(
+                      fontSize: 8,
+                      letterSpacing: 0.9,
+                      fontWeight: FontWeight.w500,
+                      color: BossColors.bankOrange,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+
         const SizedBox(height: 10),
-        Container(height: 1, color: BossColors.outline.withOpacity(0.3)),
+        Container(height: 1, color: BossColors.outline.withValues(alpha: 0.3)),
         const SizedBox(height: 10),
 
         // ── NAM TONE label ─────────────────────────────────────────────────
@@ -390,7 +431,9 @@ class _NamToneEditor extends StatelessWidget {
                         value: namTone[i],
                         min: namToneParameters[i].minValue,
                         max: namToneParameters[i].maxValue,
-                        onChanged: (v) => notifier.setNamTone(i, v),
+                        helpText: namToneHelp[namToneParameters[i].name],
+                        allowValueEntry: true,
+                        onChanged: (v) => notifier.setNamToneParam(i, v),
                       ),
                     ),
               ],
@@ -412,10 +455,10 @@ class _AmpCabBanner extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: BossColors.bankTeal.withOpacity(0.10),
+        color: BossColors.bankTeal.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: BossColors.bankTeal.withOpacity(0.45),
+          color: BossColors.bankTeal.withValues(alpha: 0.45),
           width: 1,
         ),
       ),
@@ -424,7 +467,7 @@ class _AmpCabBanner extends StatelessWidget {
           Icon(
             Icons.info_outline,
             size: 13,
-            color: BossColors.bankTeal.withOpacity(0.85),
+            color: BossColors.bankTeal.withValues(alpha: 0.85),
           ),
           const SizedBox(width: 7),
           const Expanded(
@@ -539,7 +582,7 @@ class _CabEditor extends StatelessWidget {
                 Icon(
                   Icons.lock_outline,
                   size: 24,
-                  color: BossColors.textDim.withOpacity(0.5),
+                  color: BossColors.textDim.withValues(alpha: 0.5),
                 ),
                 const SizedBox(height: 8),
                 const Text(
@@ -559,7 +602,7 @@ class _CabEditor extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 9,
                     letterSpacing: 0.4,
-                    color: BossColors.textDim.withOpacity(0.7),
+                    color: BossColors.textDim.withValues(alpha: 0.7),
                     height: 1.5,
                   ),
                   textAlign: TextAlign.center,
@@ -640,13 +683,14 @@ class _CaptureParamEditor extends StatelessWidget {
               value: slot.parameters[param.name] ?? param.defaultValue,
               min: param.minValue,
               max: param.maxValue,
+              allowValueEntry: true,
               onChanged: (v) =>
                   notifier.setParameter(slotIndex, param.name, v),
             ),
           ),
         if (otherParams.isNotEmpty) ...[
           const SizedBox(height: 14),
-          Container(height: 1, color: BossColors.outline.withOpacity(0.3)),
+          Container(height: 1, color: BossColors.outline.withValues(alpha: 0.3)),
           const SizedBox(height: 12),
           const Text(
             'EXTRA PARAMETERS',
@@ -657,17 +701,13 @@ class _CaptureParamEditor extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 16,
-            runSpacing: 12,
-            children: [
-              for (final param in otherParams)
-                if (param.paramType == ParamType.toggle)
-                  _buildToggle(param)
-                else if (param.paramType == ParamType.selector)
-                  _buildSelector(param),
-            ],
-          ),
+          for (final param in otherParams)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: param.paramType == ParamType.toggle
+                  ? _buildToggle(param)
+                  : _buildSelector(param),
+            ),
         ],
       ],
     );
@@ -675,33 +715,207 @@ class _CaptureParamEditor extends StatelessWidget {
 
   Widget _buildToggle(EffectParameter param) {
     final val = slot.parameters[param.name] ?? param.defaultValue;
-    final isOn = val > 0.5;
-    return BossFootswitch(
-      isOn: isOn,
-      onToggle: () =>
-          notifier.setParameter(slotIndex, param.name, isOn ? 0 : 1),
-      label: param.name.toUpperCase(),
-      isSmall: true,
+    return Row(
+      children: [
+        Expanded(child: _ParamLabel(param.name)),
+        BossSwitch(
+          value: val > 0.5,
+          onChanged: (on) =>
+              notifier.setParameter(slotIndex, param.name, on ? 1 : 0),
+        ),
+      ],
     );
   }
 
   Widget _buildSelector(EffectParameter param) {
     final val = (slot.parameters[param.name] ?? param.defaultValue).round();
-    return SizedBox(
-      width: double.infinity,
-      child: BossSwitcher(
-        label: param.name.toUpperCase(),
-        options: param.options.isNotEmpty
-            ? param.options
-            : List.generate(
-                (param.maxValue - param.minValue + 1).round(),
-                (i) => '${(param.minValue + i).round()}',
-              ),
-        selectedIndex:
-            (val - param.minValue.round()).clamp(0, (param.maxValue - param.minValue).round()),
-        onChanged: (i) =>
-            notifier.setParameter(slotIndex, param.name, param.minValue + i),
+    final options = param.options.isNotEmpty
+        ? param.options
+        : List.generate(
+            (param.maxValue - param.minValue + 1).round(),
+            (i) => '${(param.minValue + i).round()}',
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _ParamLabel(param.name),
+        const SizedBox(height: 6),
+        PillSelector(
+          options: options,
+          selectedIndex:
+              (val - param.minValue.round()).clamp(0, options.length - 1),
+          onChanged: (i) =>
+              notifier.setParameter(slotIndex, param.name, param.minValue + i),
+        ),
+      ],
+    );
+  }
+}
+
+class _ParamLabel extends StatelessWidget {
+  const _ParamLabel(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      text.toUpperCase(),
+      style: const TextStyle(
+        fontSize: 9,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 1.4,
+        color: BossColors.textPrimary,
       ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shared editor controls
+// ---------------------------------------------------------------------------
+
+/// Help texts for the NAM tone faders, keyed by parameter name.
+const namToneHelp = {
+  'Gain': 'Input drive into the NAM model. Higher = more saturation.',
+  'Bass': 'Low-frequency EQ cut/boost at the amp output.',
+  'Mid': 'Mid-frequency EQ cut/boost.',
+  'Treble': 'High-frequency EQ cut/boost.',
+  'Output': 'Output volume after the NAM model. Does not affect tone.',
+};
+
+/// Header footswitch: rounded rect with an LED dot, labelled ON / BYP.
+class EditorFootswitch extends StatelessWidget {
+  const EditorFootswitch({
+    super.key,
+    required this.isOn,
+    required this.onToggle,
+  });
+
+  final bool isOn;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onToggle,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFF616972), Color(0xFF4B5158)],
+          ),
+          border: Border.all(
+            color: isOn ? BossColors.led.withValues(alpha: 0.7) : BossColors.outline,
+          ),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x80000000),
+              offset: Offset(0, 2),
+              blurRadius: 4,
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            BossLed(isOn: isOn, size: 7),
+            const SizedBox(width: 6),
+            Text(
+              isOn ? 'ON' : 'BYP',
+              style: const TextStyle(
+                fontSize: 9,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+                color: BossColors.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Binary parameter switch in Boss colours (white thumb, teal track).
+class BossSwitch extends StatelessWidget {
+  const BossSwitch({super.key, required this.value, required this.onChanged});
+
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Switch(
+      value: value,
+      onChanged: onChanged,
+      thumbColor: const WidgetStatePropertyAll(Colors.white),
+      trackColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.selected)
+            ? BossColors.led
+            : BossColors.track,
+      ),
+      trackOutlineColor: const WidgetStatePropertyAll(BossColors.outline),
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+  }
+}
+
+/// Segmented row of pill buttons for enum-like parameters.
+class PillSelector extends StatelessWidget {
+  const PillSelector({
+    super.key,
+    required this.options,
+    required this.selectedIndex,
+    required this.onChanged,
+  });
+
+  final List<String> options;
+  final int selectedIndex;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (var i = 0; i < options.length; i++)
+          GestureDetector(
+            onTap: () => onChanged(i),
+            behavior: HitTestBehavior.opaque,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: i == selectedIndex
+                    ? BossColors.led.withValues(alpha: 0.18)
+                    : BossColors.recess,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: i == selectedIndex
+                      ? BossColors.led
+                      : BossColors.subtleBorder,
+                ),
+              ),
+              child: Text(
+                options[i].toUpperCase(),
+                style: TextStyle(
+                  fontSize: 8,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.2,
+                  color: i == selectedIndex
+                      ? BossColors.led
+                      : BossColors.textSecondary,
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

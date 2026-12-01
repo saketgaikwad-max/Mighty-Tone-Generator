@@ -1,97 +1,173 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/models/chain.dart';
 import '../../core/models/dsp_effect.dart';
 import '../../core/models/effect.dart';
 import '../../core/state/amp_state.dart';
+import '../../core/state/meter_state.dart';
 import '../../core/theme/boss_theme.dart';
 import '../../widgets/chain_block_card.dart';
 import 'dsp_library_sheet.dart';
 
-/// Zig-zag signal chain display with arrow/curve connectors.
+/// Zig-zag signal chain: 2 rows × 6 cells (11 firmware blocks + ADD).
 ///
-/// Lays out blocks in rows of 4, alternating LTR and RTL,
-/// with horizontal arrow connectors between blocks in a row
-/// and curved turn connectors between rows.
-///
-/// The eq slot renders as a PEQ card variant (firmware-baked, no capture).
+/// Row 1 runs left-to-right (slots 0–5); row 2 runs right-to-left
+/// (slots 6–10, then ADD). Arrows join neighbours in a row and a rounded
+/// bracket connector turns from the end of row 1 into the start of row 2.
+/// The grid scales down to fit narrow screens.
 class ChainStrip extends ConsumerWidget {
   const ChainStrip({super.key});
 
-  static const int _blocksPerRow = 4;
+  static const int blocksPerRow = 6;
+  static const double gap = 6;
+  static const double rowGap = 16;
+
+  /// Room to the right of row 1 for the turn connector.
+  static const double turnMargin = 10;
+
+  static const double gridWidth = blocksPerRow * ChainBlockCard.width +
+      (blocksPerRow - 1) * gap +
+      turnMargin;
+  static const double gridHeight = 2 * ChainBlockCard.height + rowGap;
+
+  /// Top-left of grid cell [cell] (0–11, chain order).
+  static Offset cellOrigin(int cell) {
+    final row = cell ~/ blocksPerRow;
+    final col = cell % blocksPerRow;
+    final visualCol = row.isEven ? col : blocksPerRow - 1 - col;
+    return Offset(
+      visualCol * (ChainBlockCard.width + gap),
+      row * (ChainBlockCard.height + rowGap),
+    );
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ampState = ref.watch(ampProvider);
+    final meters = ref.watch(meterLevelsProvider);
     final chain = ampState.chain;
-    final selectedIdx = ampState.selectedSlotIndex;
     final notifier = ref.read(ampProvider.notifier);
+    final hotSlot = meters.isCpuHigh ? meters.hottestSlot : -1;
+    final isDry = ampState.isDryMode;
 
-    // Build a flat list of block data: all 11 slots
-    final blocks = <_BlockData>[];
+    void onSwipe(int index, bool enabled) {
+      if (isDry) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(const SnackBar(
+            content: Text('Chain bypassed — tap DRY to return'),
+          ));
+        return;
+      }
+      if (notifier.setSlotEnabled(index, enabled)) {
+        HapticFeedback.lightImpact();
+      }
+    }
+
+    final cards = <Widget>[];
     for (var i = 0; i < chain.slots.length; i++) {
-      blocks.add(_BlockData(
-        index: i,
-        slot: chain.slots[i],
-        isSelected: i == selectedIdx,
+      // DRY shows every block bypassed (hollow LED); the chain keeps the
+      // user's states for restore.
+      final slot = isDry
+          ? chain.slots[i].copyWith(enabled: false)
+          : chain.slots[i];
+      final isSelected = i == ampState.selectedSlotIndex;
+      if (slot.slotType == EffectSlotType.eq) {
+        cards.add(ChainBlockCard.peqSlot(
+          peq: isDry ? chain.peq.copyWith(enabled: false) : chain.peq,
+          isSelected: isSelected,
+          isCpuHot: i == hotSlot,
+          onTap: () => notifier.selectSlot(i),
+          onSwipeEnable: (en) => onSwipe(i, en),
+        ));
+        continue;
+      }
+      cards.add(ChainBlockCard.fromSlot(
+        slot: slot,
+        isSelected: isSelected,
+        isCpuHot: i == hotSlot,
+        onTap: () => notifier.selectSlot(i),
+        onLongPress: () => _onLongPress(context, ref, i),
+        onSwipeEnable: (en) => onSwipe(i, en),
+        // 'IN NAM' on the cab block when an amp+cab capture is loaded (the
+        // cab IR is already part of that capture).
+        isAmpCabActive:
+            slot.slotType == EffectSlotType.cab && ampState.isAmpCabLoaded,
+        dspAlgoName: _dspAlgoName(ampState.slotAlgoIds, slot.slotType.planASlot),
       ));
     }
-
-    // Split into rows of _blocksPerRow
-    final rows = <List<_BlockData>>[];
-    for (var i = 0; i < blocks.length; i += _blocksPerRow) {
-      final end = (i + _blocksPerRow).clamp(0, blocks.length);
-      rows.add(blocks.sublist(i, end));
-    }
+    cards.add(ChainBlockCard.empty(
+      onTap: () => _showAddCaptureDialog(context),
+    ));
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 2),
-      child: Column(
-        children: [
-          for (var rowIdx = 0; rowIdx < rows.length; rowIdx++) ...[
-            if (rowIdx > 0) _TurnConnector(isRightToLeft: rowIdx.isOdd),
-            _ChainRow(
-              blocks: rows[rowIdx],
-              chain: chain,
-              isReversed: rowIdx.isOdd,
-              slotAlgoIds: ampState.slotAlgoIds,
-              onBlockTap: (data) => notifier.selectSlot(data.index),
-              onBlockLongPress: (data) {
-                // Slots 0–8: open DSP library to assign a DaisySP algorithm.
-                if (data.index < 9) {
-                  showModalBottomSheet<void>(
-                    context: context,
-                    isScrollControlled: true,
-                    backgroundColor: Colors.transparent,
-                    builder: (_) => DspLibrarySheet(
-                      slotIndex: data.index,
-                      slotName: chain
-                          .slotAt(data.index)
-                          .slotType
-                          .displayName
-                          .toUpperCase(),
-                      currentAlgoId: ampState.slotAlgoIds[data.index],
-                    ),
-                  );
-                } else {
-                  // Slots 9–10 (Cab / SR): keep existing bypass toggle.
-                  final isCabLocked =
-                      data.slot.slotType == EffectSlotType.cab &&
-                          ampState.isAmpCabLoaded;
-                  if (!isCabLocked && data.slot.isNotEmpty) {
-                    notifier.toggleSlotBypass(data.index);
-                  }
-                }
-              },
-              onAddTap: () => _showAddCaptureDialog(context),
-              showAddButton: rowIdx == rows.length - 1,
-              isAmpCabActive: ampState.isAmpCabLoaded,
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: SizedBox(
+            width: gridWidth,
+            height: gridHeight,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _ChainConnectorPainter(cellCount: cards.length),
+                  ),
+                ),
+                for (var c = 0; c < cards.length; c++)
+                  Positioned(
+                    left: cellOrigin(c).dx,
+                    top: cellOrigin(c).dy,
+                    child: isDry && c < chain.slots.length
+                        ? Opacity(opacity: 0.35, child: cards[c])
+                        : cards[c],
+                  ),
+              ],
             ),
-          ],
-        ],
+          ),
+        ),
       ),
     );
+  }
+
+  /// DaisySP algorithm name for Plan A [planASlot], or null when Stock.
+  static String? _dspAlgoName(List<int> slotAlgoIds, int? planASlot) {
+    if (planASlot == null) return null;
+    final algoId = planASlot < slotAlgoIds.length ? slotAlgoIds[planASlot] : 0;
+    if (algoId == 0) return null;
+    for (final e in kDspCatalog) {
+      if (e.algoId == algoId) return e.name;
+    }
+    return null;
+  }
+
+  void _onLongPress(BuildContext context, WidgetRef ref, int index) {
+    final ampState = ref.read(ampProvider);
+    final slot = ampState.chain.slotAt(index);
+    // Nodes 1–9: open DSP library. The firmware addresses Plan A slots by
+    // node id − 1, not by display position (the chain may be reordered).
+    final planASlot = slot.slotType.planASlot;
+    if (planASlot != null) {
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (_) => DspLibrarySheet(
+          slotIndex: planASlot,
+          slotName: slot.slotType.displayName.toUpperCase(),
+          currentAlgoId: ampState.slotAlgoIds[planASlot],
+        ),
+      );
+      return;
+    }
+    // WAH / SR endpoints (nodes 0 and 10): keep existing bypass toggle.
+    final isCabLocked =
+        slot.slotType == EffectSlotType.cab && ampState.isAmpCabLoaded;
+    if (!isCabLocked && slot.isNotEmpty) {
+      ref.read(ampProvider.notifier).toggleSlotBypass(index);
+    }
   }
 
   void _showAddCaptureDialog(BuildContext context) {
@@ -129,246 +205,89 @@ class ChainStrip extends ConsumerWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Internal data model
+// Connectors: in-row arrows + rounded turn from row 1 into row 2
 // ---------------------------------------------------------------------------
 
-class _BlockData {
-  final int index;
-  final ChainSlot slot;
-  final bool isSelected;
+class _ChainConnectorPainter extends CustomPainter {
+  const _ChainConnectorPainter({required this.cellCount});
 
-  const _BlockData({
-    required this.index,
-    required this.slot,
-    required this.isSelected,
-  });
-}
+  final int cellCount;
 
-// ---------------------------------------------------------------------------
-// Row widget
-// ---------------------------------------------------------------------------
-
-class _ChainRow extends StatelessWidget {
-  const _ChainRow({
-    required this.blocks,
-    required this.chain,
-    required this.isReversed,
-    required this.onBlockTap,
-    required this.onAddTap,
-    required this.slotAlgoIds,
-    this.onBlockLongPress,
-    this.showAddButton = false,
-    this.isAmpCabActive = false,
-  });
-
-  final List<_BlockData> blocks;
-  final SignalChain chain;
-  final bool isReversed;
-  final ValueChanged<_BlockData> onBlockTap;
-  final ValueChanged<_BlockData>? onBlockLongPress;
-  final VoidCallback onAddTap;
-  final bool showAddButton;
-
-  /// DaisySP algorithm IDs for the 9 reorderable slots (from AmpState).
-  /// Length is always 9; slots beyond index 8 (Cab/SR) use 0.
-  final List<int> slotAlgoIds;
-
-  /// Forwarded from [AmpState.isAmpCabLoaded]; true when an amp+cab capture
-  /// is loaded in the NAM slot so the cab block can show its 'IN NAM' badge.
-  final bool isAmpCabActive;
-
-  /// Look up the DaisySP algo name for display, or null if Stock.
-  String? _dspAlgoName(int slotIndex) {
-    final algoId =
-        slotIndex < slotAlgoIds.length ? slotAlgoIds[slotIndex] : 0;
-    if (algoId == 0) return null;
-    for (final e in kDspCatalog) {
-      if (e.algoId == algoId) return e.name;
-    }
-    return null;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final children = <Widget>[];
-    final ordered = isReversed ? blocks.reversed.toList() : blocks;
-
-    for (var i = 0; i < ordered.length; i++) {
-      final data = ordered[i];
-      final slot = data.slot;
-      final algoId = data.index < slotAlgoIds.length
-          ? slotAlgoIds[data.index]
-          : 0;
-      final dspName = _dspAlgoName(data.index);
-
-      if (slot.isEmpty && slot.slotType != EffectSlotType.eq && algoId == 0) {
-        // Empty non-PEQ slot with no DSP assigned → "TAP TO ADD" placeholder.
-        // Long-press still opens DSP library so user can assign an effect.
-        children.add(
-          ChainBlockCard.empty(
-            onTap: () => onAddTap(),
-            onLongPress: onBlockLongPress != null
-                ? () => onBlockLongPress!(data)
-                : null,
-          ),
-        );
-      } else if (slot.slotType == EffectSlotType.eq) {
-        // Always render as PEQ card regardless of capture state.
-        children.add(
-          ChainBlockCard.peqSlot(
-            peq: chain.peq,
-            isSelected: data.isSelected,
-            onTap: () => onBlockTap(data),
-          ),
-        );
-      } else {
-        // Non-empty slot OR empty slot with a DSP algo assigned.
-        children.add(
-          ChainBlockCard.fromSlot(
-            slot: slot,
-            isSelected: data.isSelected,
-            onTap: () => onBlockTap(data),
-            onLongPress: onBlockLongPress != null
-                ? () => onBlockLongPress!(data)
-                : null,
-            // Show 'IN NAM' badge on the cab block when an amp+cab NAM capture
-            // is loaded (cab IR is already included in that capture).
-            isAmpCabActive:
-                slot.slotType == EffectSlotType.cab && isAmpCabActive,
-            // Show DSP algo name + badge when a custom algorithm is assigned.
-            dspAlgoName: dspName,
-          ),
-        );
-      }
-
-      // Arrow connector (not after the last block in row)
-      if (i < ordered.length - 1) {
-        children.add(const _HorizontalArrow());
-      }
-    }
-
-    // Add button at the end of the last row if there's room
-    if (showAddButton && ordered.length < 4) {
-      children.add(const _HorizontalArrow());
-      children.add(ChainBlockCard.empty(onTap: onAddTap));
-    }
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: children,
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Arrow / turn connectors
-// ---------------------------------------------------------------------------
-
-class _HorizontalArrow extends StatelessWidget {
-  const _HorizontalArrow();
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 16,
-      height: 20,
-      child: CustomPaint(painter: _ArrowPainter()),
-    );
-  }
-}
-
-class _ArrowPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = BossColors.chromeDark
-      ..strokeWidth = 1.3
-      ..strokeCap = StrokeCap.round;
-
-    final cy = size.height / 2;
-    canvas.drawLine(Offset(0, cy), Offset(size.width - 4, cy), paint);
-    canvas.drawLine(
-      Offset(size.width - 6, cy - 3),
-      Offset(size.width - 2, cy),
-      paint,
-    );
-    canvas.drawLine(
-      Offset(size.width - 6, cy + 3),
-      Offset(size.width - 2, cy),
-      paint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class _TurnConnector extends StatelessWidget {
-  const _TurnConnector({required this.isRightToLeft});
-  final bool isRightToLeft;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 16,
-      child: Padding(
-        padding: EdgeInsets.only(
-          left: isRightToLeft ? 0 : 6,
-          right: isRightToLeft ? 6 : 0,
-        ),
-        child: Align(
-          alignment:
-              isRightToLeft ? Alignment.centerRight : Alignment.centerLeft,
-          child: SizedBox(
-            width: 28,
-            height: 16,
-            child: CustomPaint(
-              painter: _TurnPainter(flipX: !isRightToLeft),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TurnPainter extends CustomPainter {
-  const _TurnPainter({this.flipX = false});
-  final bool flipX;
+  static const double _strokeWidth = 2;
+  static const double _turnStep = 8;
+  static const double _cornerRadius = 6;
+  static const double _arrowSize = 3;
 
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = BossColors.chromeDark.withOpacity(0.65)
-      ..strokeWidth = 1.3
+      ..color = BossColors.line
+      ..strokeWidth = _strokeWidth
       ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
 
-    if (flipX) {
-      canvas.scale(-1, 1);
-      canvas.translate(-size.width, 0);
+    const w = ChainBlockCard.width;
+    const midY = ChainBlockCard.height / 2;
+
+    // Arrows between neighbours in the same row, pointing along the flow.
+    for (var c = 0; c + 1 < cellCount; c++) {
+      if ((c + 1) % ChainStrip.blocksPerRow == 0) continue;
+      final a = ChainStrip.cellOrigin(c);
+      final b = ChainStrip.cellOrigin(c + 1);
+      final y = a.dy + midY;
+      if (b.dx > a.dx) {
+        final start = a.dx + w + 1;
+        final end = b.dx - 1;
+        canvas.drawLine(Offset(start, y), Offset(end, y), paint);
+        _arrowHead(canvas, Offset(end, y), pointsRight: true, paint: paint);
+      } else {
+        final start = a.dx - 1;
+        final end = b.dx + w + 1;
+        canvas.drawLine(Offset(start, y), Offset(end, y), paint);
+        _arrowHead(canvas, Offset(end, y), pointsRight: false, paint: paint);
+      }
     }
 
-    final path = Path()
-      ..moveTo(size.width, 0)
-      ..quadraticBezierTo(
-        size.width, size.height, size.width - 14, size.height,
-      );
+    // Turn: right edge of the last row-1 block → right, down, left into the
+    // first row-2 block (directly below it, since row 2 runs right-to-left).
+    if (cellCount > ChainStrip.blocksPerRow) {
+      final from = ChainStrip.cellOrigin(ChainStrip.blocksPerRow - 1);
+      final to = ChainStrip.cellOrigin(ChainStrip.blocksPerRow);
+      final startX = from.dx + w;
+      final endX = to.dx + w;
+      final turnX = startX + _turnStep;
+      final y1 = from.dy + midY;
+      final y2 = to.dy + midY;
+      const r = Radius.circular(_cornerRadius);
+      final path = Path()
+        ..moveTo(startX, y1)
+        ..lineTo(turnX - _cornerRadius, y1)
+        ..arcToPoint(Offset(turnX, y1 + _cornerRadius), radius: r)
+        ..lineTo(turnX, y2 - _cornerRadius)
+        ..arcToPoint(Offset(turnX - _cornerRadius, y2), radius: r)
+        ..lineTo(endX, y2);
+      canvas.drawPath(path, paint);
+      _arrowHead(canvas, Offset(endX, y2), pointsRight: false, paint: paint);
+    }
+  }
 
-    canvas.drawPath(path, paint);
-
-    final endPaint = Paint()
-      ..color = BossColors.chromeDark.withOpacity(0.65)
-      ..strokeWidth = 1.3
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(
-      Offset(size.width - 14, size.height),
-      Offset(size.width - 10, size.height - 3),
-      endPaint,
+  void _arrowHead(
+    Canvas canvas,
+    Offset tip, {
+    required bool pointsRight,
+    required Paint paint,
+  }) {
+    final back = pointsRight ? -_arrowSize : _arrowSize;
+    canvas.drawPath(
+      Path()
+        ..moveTo(tip.dx + back, tip.dy - _arrowSize)
+        ..lineTo(tip.dx, tip.dy)
+        ..lineTo(tip.dx + back, tip.dy + _arrowSize),
+      paint,
     );
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(_ChainConnectorPainter old) => old.cellCount != cellCount;
 }
-

@@ -55,6 +55,14 @@ enum EffectSlotType {
         sr     => 'SR',
       };
 
+  /// Firmware audio-chain node id (0–10) — identical to the enum ordinal.
+  int get nodeId => index;
+
+  /// Plan A light-DSP slot (0–8) for this node, or null for the WAH (0) and
+  /// SR (10) endpoints. `active_chain.cpp` only intercepts node ids 1..9 and
+  /// indexes `g_slot_algo[nodeId - 1]`.
+  int? get planASlot => (nodeId >= 1 && nodeId <= 9) ? nodeId - 1 : null;
+
   /// Hardware node order — ordinals map 1:1 to firmware CC indices 0–10.
   static const List<EffectSlotType> defaultOrder = [
     wah, comp, efx, nam, eq, gate, mod, delay, reverb, cab, sr,
@@ -215,11 +223,14 @@ const Map<EffectSlotType, List<StockEffect>> nuxEffectCatalog = {
 // ---------------------------------------------------------------------------
 
 /// Fixed NAM tone knobs sent as MIDI CC alongside the loaded capture.
+///
+/// r24+ stored scale (p[27..32]): gain/out 0–96 (48 = 0 dB; firmware clamps
+/// 97–100 to 96), bass/mid/treble 0–100 (50 = flat, remapped v*24/100).
 const namToneParameters = [
   EffectParameter(name: 'Gain',   defaultValue: 48, minValue: 0, maxValue: 96),
-  EffectParameter(name: 'Bass',   defaultValue: 12, minValue: 0, maxValue: 24),
-  EffectParameter(name: 'Mid',    defaultValue: 12, minValue: 0, maxValue: 24),
-  EffectParameter(name: 'Treble', defaultValue: 12, minValue: 0, maxValue: 24),
+  EffectParameter(name: 'Bass',   defaultValue: 50, minValue: 0, maxValue: 100),
+  EffectParameter(name: 'Mid',    defaultValue: 50, minValue: 0, maxValue: 100),
+  EffectParameter(name: 'Treble', defaultValue: 50, minValue: 0, maxValue: 100),
   EffectParameter(name: 'Mix',    defaultValue: 100, minValue: 0, maxValue: 100),
   EffectParameter(name: 'Output', defaultValue: 48, minValue: 0, maxValue: 96),
 ];

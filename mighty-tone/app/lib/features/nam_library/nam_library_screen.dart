@@ -7,7 +7,6 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/theme/boss_theme.dart';
 import '../../widgets/boss_switcher.dart';
 import 'dsp_segment.dart';
 import 'nam_segment.dart';

@@ -1,13 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/preset.dart';
 import '../../core/state/amp_state.dart';
 import '../../core/state/connection_state.dart' as conn_state;
+import '../../core/state/meter_state.dart';
 import '../../core/theme/boss_theme.dart';
 import '../../widgets/boss_action_button.dart';
 import '../../widgets/boss_fader.dart';
+import '../../widgets/boss_led.dart';
 import '../../widgets/boss_module.dart';
+import '../../widgets/boss_vertical_meter.dart';
+import '../../widgets/patch_state_pill.dart';
+import '../../widgets/text_entry_dialog.dart';
+import 'chain_strip.dart';
 import 'connection_pill.dart';
 import 'connection_progress_overlay.dart';
 import 'effect_editor.dart';
@@ -35,16 +42,14 @@ class AmpScreen extends ConsumerWidget {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
                 children: const [
-                  _PatchHeaderModule(),
+                  _TopPanelModule(),
                   SizedBox(height: 12),
-                  _HorizontalChainModule(),
+                  _SignalChainModule(),
                   SizedBox(height: 12),
                   EffectEditor(),
                 ],
               ),
             ),
-            // Fixed preset footswitch strip at the bottom
-            const _PresetFootswitchStrip(),
           ],
         ),
         // ── Connection progress overlay (full-screen, shown while connecting) ─
@@ -77,23 +82,31 @@ class _AmpAppBar extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
               children: [
-                const Text(
-                  'SPACE TONES',
-                  style: TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 2.4,
-                    color: BossColors.textPrimary,
+                const Flexible(
+                  child: Text(
+                    'SPACE TONES',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 19,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 2.4,
+                      color: BossColors.textPrimary,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 10),
-                Text(
-                  'NAM amp\ncontroller',
-                  style: TextStyle(
-                    fontSize: 7,
-                    letterSpacing: 1.6,
-                    height: 1.25,
-                    color: BossColors.textPrimary.withOpacity(0.9),
+                Flexible(
+                  child: Text(
+                    'NAM amp\ncontroller',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 7,
+                      letterSpacing: 1.6,
+                      height: 1.25,
+                      color: BossColors.textPrimary.withValues(alpha: 0.9),
+                    ),
                   ),
                 ),
               ],
@@ -134,16 +147,16 @@ class _BleIndicator extends StatelessWidget {
           ? BoxDecoration(
               shape: BoxShape.circle,
               border: Border.all(
-                color: BossColors.led.withOpacity(0.75),
+                color: BossColors.led.withValues(alpha: 0.75),
                 width: 1.5,
               ),
               boxShadow: [
                 BoxShadow(
-                  color: BossColors.led.withOpacity(0.55),
+                  color: BossColors.led.withValues(alpha: 0.55),
                   blurRadius: 10,
                 ),
                 BoxShadow(
-                  color: BossColors.led.withOpacity(0.25),
+                  color: BossColors.led.withValues(alpha: 0.25),
                   blurRadius: 20,
                 ),
               ],
@@ -154,1065 +167,667 @@ class _BleIndicator extends StatelessWidget {
         size: 16,
         color: isConnected
             ? BossColors.textPrimary
-            : BossColors.textPrimary.withOpacity(0.3),
+            : BossColors.textPrimary.withValues(alpha: 0.3),
       ),
     );
   }
 }
 
 // =============================================================================
-// 2. PATCH HEADER MODULE (collapsible)
+// 2. TOP PANEL MODULE — collapsible big panel. Collapsed: OUT/CPU LED meters
+//    around the preset header + compact PATCH VOL. Expanded: patch state,
+//    PATCH VOL, action buttons, 7 bank tiles, MATCH LEVELS, OUT/CPU bars.
 // =============================================================================
 
-/// Collapsible one-line patch header.
-///
-/// **Collapsed** (default): slot badge · patch name · STOCK/UNSAVED/SAVED ·
-/// mini VOL slider · tuner icon button · expand chevron.
-///
-/// **Expanded**: adds tappable rename field · SAVE TO AMP · SAVE TO PHONE
-/// action buttons · explanatory footer label.
-/// Expand/collapse animates with AnimatedSize (~200 ms, easeInOut).
-///
-/// TODO (Sprint 2): wire SAVE TO AMP to BLE NS op2 save command.
-/// TODO (Sprint 2): wire SAVE TO PHONE to Hive persistence.
-/// TODO (Sprint 2): replace Slider with compact custom-painted fader.
-class _PatchHeaderModule extends ConsumerStatefulWidget {
-  const _PatchHeaderModule();
+/// Preset names shown on the 7 slot tiles (static display for MVP).
+const _presetNames = [
+  'Twin Reverb 73',
+  'Dumble SSS',
+  'Dumble ODS',
+  'Marshall JTM45',
+  'Hotone OMNI AC',
+  'HB CLP5 Parlor',
+  'Vox AC30',
+];
+
+/// Bank tile caption: at most 6 characters, then '…'.
+String bankTileShortName(String name) =>
+    name.length <= 6 ? name : '${name.substring(0, 6).trimRight()}…';
+
+class _TopPanelModule extends ConsumerStatefulWidget {
+  const _TopPanelModule();
 
   @override
-  ConsumerState<_PatchHeaderModule> createState() =>
-      _PatchHeaderModuleState();
+  ConsumerState<_TopPanelModule> createState() => _TopPanelModuleState();
 }
 
-class _PatchHeaderModuleState extends ConsumerState<_PatchHeaderModule>
-    with SingleTickerProviderStateMixin {
-  bool _isExpanded = false;
+class _TopPanelModuleState extends ConsumerState<_TopPanelModule> {
+  /// Whether the full panel is expanded (default: true).
+  bool _isExpanded = true;
 
-  /// Drives both the chevron rotation (0→0.5 turns = 0°→180°) and the
-  /// AnimatedSize reveal of the expanded body.
-  late final AnimationController _chevronCtrl;
-  late final Animation<double> _chevronTurns;
+  void _toggleExpanded() => setState(() => _isExpanded = !_isExpanded);
 
-  @override
-  void initState() {
-    super.initState();
-    _chevronCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 200),
+  void _stub(String msg) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
     );
-    _chevronTurns = Tween<double>(begin: 0.0, end: 0.5).animate(
-      CurvedAnimation(parent: _chevronCtrl, curve: Curves.easeInOut),
-    );
+
+  /// Switch bank slot, confirming first when there are unsaved edits.
+  Future<void> _switchBankSlot(int slot) async {
+    final amp = ref.read(ampProvider);
+    if (slot == amp.activeBankSlot) return;
+    if (amp.unsaved) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: BossColors.surfaceDark,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: BossColors.outline),
+          ),
+          content: const Text(
+            'Unsaved changes will be lost. Continue?',
+            style: TextStyle(fontSize: 13, color: BossColors.textPrimary),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text(
+                'Cancel',
+                style: TextStyle(color: BossColors.textSecondary),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text(
+                'Discard',
+                style: TextStyle(color: BossColors.meterRed),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (discard != true || !mounted) return;
+    }
+    ref.read(ampProvider.notifier).selectBankSlot(slot);
   }
 
-  @override
-  void dispose() {
-    _chevronCtrl.dispose();
-    super.dispose();
-  }
-
-  void _toggleExpanded() {
-    setState(() => _isExpanded = !_isExpanded);
-    _isExpanded ? _chevronCtrl.forward() : _chevronCtrl.reverse();
+  Future<void> _renamePreset(String current) async {
+    final name = await showTextEntryDialog(
+      context,
+      title: 'Rename preset',
+      initialValue: current,
+      confirmLabel: 'Rename',
+      maxLength: 16,
+      // Device name field is 16 chars of 7-bit printable ASCII.
+      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[ -~]'))],
+    );
+    if (name == null || !mounted) return;
+    ref.read(ampProvider.notifier).renamePreset(name);
   }
 
   @override
   Widget build(BuildContext context) {
     final ampState = ref.watch(ampProvider);
-    final preset = ampState.currentPreset;
-    final notifier = ref.read(ampProvider.notifier);
-
-    // ── Patch save-state label & colour ──────────────────────────────────
-    final String patchStateLabel;
-    final Color patchStateColor;
-    if (ampState.isDirty) {
-      patchStateLabel = 'UNSAVED';
-      patchStateColor = BossColors.bankOrange;
-    } else if (preset.rawBytes != null) {
-      patchStateLabel = 'SAVED';
-      patchStateColor = BossColors.led;
-    } else {
-      patchStateLabel = 'STOCK';
-      patchStateColor = BossColors.textDim;
-    }
-
-    // Slot badge colour — sky-blue NAM block colour, fallback to same value.
-    final slotBadgeColor =
-        BossColors.blockColors['nam'] ?? const Color(0xFF7BDDF3);
+    final meters = ref.watch(meterLevelsProvider);
+    final isConnected = ref.watch(conn_state.isConnectedProvider);
 
     return BossModule(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: EdgeInsets.zero,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // ── Collapsed bar (always visible) ──────────────────────────
-          GestureDetector(
-            onTap: _toggleExpanded,
-            behavior: HitTestBehavior.opaque,
-            child: Row(
-              children: [
-                // Slot badge — small sky-blue circle with slot number 1–7.
-                Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: slotBadgeColor,
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    '${(preset.slotIndex % 7) + 1}',
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: BossColors.recess,
-                      letterSpacing: 0,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // Patch name — Archivo 14px, truncated with ellipsis.
-                Expanded(
-                  child: Text(
-                    preset.name,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
-                      letterSpacing: 0.5,
-                      color: BossColors.textPrimary,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                // STOCK / UNSAVED / SAVED label.
-                Text(
-                  patchStateLabel,
-                  style: TextStyle(
-                    fontSize: 8,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.4,
-                    color: patchStateColor,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // Mini VOL slider (compact inline — fits in one line).
-                SizedBox(
-                  width: 76,
-                  child: Row(
-                    children: [
-                      const Text(
-                        'VOL',
-                        style: TextStyle(
-                          fontSize: 7,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 1.4,
-                          color: BossColors.textDim,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 2.0,
-                            thumbShape: const RoundSliderThumbShape(
-                                enabledThumbRadius: 5.0),
-                            activeTrackColor: BossColors.led,
-                            inactiveTrackColor: BossColors.track,
-                            thumbColor: BossColors.textPrimary,
-                            overlayShape: const RoundSliderOverlayShape(
-                                overlayRadius: 0),
-                          ),
-                          child: Slider(
-                            value: preset.masterVolume.toDouble(),
-                            min: 0,
-                            max: 100,
-                            onChanged: (v) =>
-                                notifier.setMasterVolume(v.round()),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                // Tuner icon — inactive (textDim). Tap → "coming soon" SnackBar.
-                GestureDetector(
-                  onTap: () =>
-                      ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Tuner — coming soon'),
-                      duration: Duration(seconds: 2),
-                    ),
-                  ),
-                  behavior: HitTestBehavior.opaque,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 4, vertical: 2),
-                    child: const Icon(
-                      Icons.graphic_eq,
-                      size: 18,
-                      color: BossColors.textDim,
-                    ),
-                  ),
-                ),
-                // Expand/collapse chevron (rotates 180° when expanded).
-                RotationTransition(
-                  turns: _chevronTurns,
-                  child: const Icon(
-                    Icons.keyboard_arrow_down,
-                    size: 18,
-                    color: BossColors.textDim,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          // ── Expanded body (AnimatedSize height transition) ───────────
+          const _FaderCapStrip(),
           AnimatedSize(
             duration: const Duration(milliseconds: 200),
             curve: Curves.easeInOut,
             alignment: Alignment.topCenter,
             child: _isExpanded
-                ? _buildExpandedBody(context, preset, notifier)
-                : const SizedBox.shrink(),
+                ? _buildExpanded(ampState, meters)
+                : _buildCollapsed(ampState, meters, isConnected),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildExpandedBody(
-    BuildContext context,
-    Preset preset,
-    AmpNotifier notifier,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SizedBox(height: 12),
-        // Full patch name as tappable rename field.
-        GestureDetector(
-          onTap: () => _showRenameDialog(context, preset, notifier),
-          child: Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: BossColors.recess,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: BossColors.subtleBorder),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    preset.name,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w500,
-                      letterSpacing: 0.5,
-                      color: BossColors.textPrimary,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const Icon(
-                  Icons.edit,
-                  size: 13,
-                  color: BossColors.textDim,
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        // SAVE TO AMP + SAVE TO PHONE side by side.
-        // TODO (Sprint 2): SAVE TO AMP → BLE NS op2 save command.
-        // TODO (Sprint 2): SAVE TO PHONE → Hive persistence.
-        Row(
-          children: [
-            Expanded(
-              child: BossActionButton(
-                label: 'SAVE TO AMP',
-                icon: const Icon(Icons.upload, size: 13),
-                onTap: () =>
-                    ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Saving to amp…'),
-                    duration: Duration(seconds: 2),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: BossActionButton(
-                label: 'SAVE TO PHONE',
-                icon: const Icon(Icons.smartphone, size: 13),
-                onTap: () =>
-                    ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Saved to phone'),
-                    duration: Duration(seconds: 2),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        // Explanatory footer — 9 px, letterSpacing 1.4, BossColors.textDim.
-        const Text(
-          'SAVE TO AMP PUSHES CHANGES TO THE HARDWARE. SAVE TO PHONE STORES A LOCAL COPY.',
-          style: TextStyle(
-            fontSize: 9,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 1.4,
-            color: BossColors.textDim,
-          ),
-        ),
-        const SizedBox(height: 4),
-      ],
-    );
-  }
+  // ── Header: ‹ tile name+tuner › chevron ──────────────────────────────────
 
-  void _showRenameDialog(
-    BuildContext context,
-    Preset preset,
-    AmpNotifier notifier,
-  ) {
-    final controller = TextEditingController(text: preset.name);
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: BossColors.surfaceDarker,
-        title: const Text(
-          'RENAME PRESET',
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 1.4,
-            color: BossColors.textPrimary,
-          ),
-        ),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 16,
-          style: const TextStyle(color: BossColors.textPrimary),
-          decoration: const InputDecoration(
-            hintText: 'Preset name (max 16 chars)',
-            hintStyle: TextStyle(color: BossColors.textDim),
-            enabledBorder: UnderlineInputBorder(
-              borderSide: BorderSide(color: BossColors.subtleBorder),
-            ),
-            focusedBorder: UnderlineInputBorder(
-              borderSide: BorderSide(color: BossColors.led),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text(
-              'CANCEL',
-              style: TextStyle(
-                fontSize: 9,
-                letterSpacing: 1.4,
-                color: BossColors.textDim,
-              ),
-            ),
-          ),
-          TextButton(
-            onPressed: () {
-              final newName = controller.text.trim();
-              if (newName.isNotEmpty) {
-                notifier.renamePreset(newName);
-              }
-              Navigator.of(ctx).pop();
-            },
-            child: const Text(
-              'RENAME',
-              style: TextStyle(
-                fontSize: 9,
-                letterSpacing: 1.4,
-                color: BossColors.led,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
+  Widget _buildHeader(AmpState ampState, {required bool compact}) {
+    final preset = ampState.currentPreset;
+    final activeBankSlot = ampState.activeBankSlot;
+    final slotColor = BossColors.bank[activeBankSlot % BossColors.bank.length];
+    final tileSize = compact ? 26.0 : 32.0;
 
-// =============================================================================
-// 5. HORIZONTAL CHAIN MODULE — scrollable signal chain (mock data)
-// =============================================================================
-
-/// Data class for a mock signal chain block.
-class _MockBlock {
-  final String label;
-  final String subLabel;
-  final bool enabled;
-  final String colorKey;
-
-  const _MockBlock({
-    required this.label,
-    required this.subLabel,
-    required this.enabled,
-    required this.colorKey,
-  });
-}
-
-/// Horizontal, scrollable signal chain strip using mock preset data.
-///
-/// The blocks shown depend on [AmpState.activeBankSlot]:
-///   • Electric presets (slots 0–3, 6): EQ active, RVB bypassed, CAB active.
-///   • Acoustic presets (slots 4–5): EQ bypassed, RVB='Room', CAB bypassed.
-///
-/// Tapping any block opens a bottom sheet with mock BossFader controls.
-class _HorizontalChainModule extends ConsumerWidget {
-  const _HorizontalChainModule();
-
-  static const _presetNames = [
-    'Twin Reverb 73',
-    'Dumble SSS',
-    'Dumble ODS',
-    'Marshall JTM45',
-    'Hotone OMNI AC',
-    'HB CLP5 Parlor',
-    'Vox AC30',
-  ];
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final activeBankSlot = ref.watch(ampProvider).activeBankSlot;
-    final blocks = _buildBlocks(activeBankSlot);
-
-    return BossModule(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Header
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              const Expanded(
-                child: Text(
-                  'Signal Chain',
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 1,
-                    color: BossColors.textPrimary,
-                  ),
-                ),
-              ),
-              const Text(
-                'Tap: edit',
-                textAlign: TextAlign.right,
-                style: TextStyle(
-                  fontSize: 8,
-                  letterSpacing: 2,
-                  height: 1.3,
-                  color: BossColors.textDim,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          // Horizontal scrollable chain
-          SizedBox(
-            height: 90,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: blocks.length,
-              separatorBuilder: (_, __) => const _ChainArrow(),
-              itemBuilder: (ctx, i) => _ChainBlockTile(
-                block: blocks[i],
-                onTap: () => _showBlockSheet(ctx, blocks[i]),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  List<_MockBlock> _buildBlocks(int slot) {
-    final isAcoustic = slot == 4 || slot == 5;
-    final captureName = _presetNames[slot.clamp(0, 6)];
-    final cabName = isAcoustic ? 'Parlor 1×12' : 'JTM45 1×12';
-
-    return [
-      const _MockBlock(
-          label: 'GATE', subLabel: 'Noise Gate', enabled: false, colorKey: 'gate'),
-      const _MockBlock(
-          label: 'COMP', subLabel: 'Compressor', enabled: false, colorKey: 'comp'),
-      const _MockBlock(
-          label: 'EFX', subLabel: 'Effects', enabled: false, colorKey: 'efx'),
-      _MockBlock(
-          label: 'NAM', subLabel: captureName, enabled: true, colorKey: 'nam'),
-      _MockBlock(
-          label: 'EQ',
-          subLabel: '10-band',
-          enabled: !isAcoustic,
-          colorKey: 'eq'),
-      const _MockBlock(
-          label: 'MOD', subLabel: 'Modulation', enabled: false, colorKey: 'mod'),
-      const _MockBlock(
-          label: 'DLY', subLabel: 'Delay', enabled: false, colorKey: 'delay'),
-      _MockBlock(
-          label: 'RVB',
-          subLabel: isAcoustic ? 'Room' : 'Reverb',
-          enabled: isAcoustic,
-          colorKey: 'reverb'),
-      _MockBlock(
-          label: 'CAB',
-          subLabel: cabName,
-          enabled: !isAcoustic,
-          colorKey: 'cab'),
-    ];
-  }
-
-  void _showBlockSheet(BuildContext context, _MockBlock block) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _BlockParamSheet(block: block),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Chain arrow connector
-// ---------------------------------------------------------------------------
-
-class _ChainArrow extends StatelessWidget {
-  const _ChainArrow();
-
-  @override
-  Widget build(BuildContext context) {
-    return const SizedBox(
-      width: 10,
-      child: Center(
-        child: Icon(
-          Icons.chevron_right,
-          size: 12,
-          color: BossColors.chromeDark,
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Individual chain block tile
-// ---------------------------------------------------------------------------
-
-class _ChainBlockTile extends StatelessWidget {
-  const _ChainBlockTile({required this.block, this.onTap});
-  final _MockBlock block;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final accentColor =
-        BossColors.blockColors[block.colorKey] ?? BossColors.textDim;
-
-    return GestureDetector(
-      onTap: onTap,
-      child: Opacity(
-        opacity: block.enabled ? 1.0 : 0.5,
-        child: Container(
-          width: 72,
-          height: 90,
-          decoration: BoxDecoration(
-            color: BossColors.recess,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: block.enabled
-                  ? BossColors.led.withOpacity(0.65)
-                  : BossColors.outline,
-              width: block.enabled ? 1.5 : 1.0,
-            ),
-            boxShadow: block.enabled
-                ? [
-                    BoxShadow(
-                      color: BossColors.led.withOpacity(0.1),
-                      blurRadius: 10,
-                    ),
-                  ]
-                : null,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                // Label row: type label + power LED
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Text(
-                      block.label,
-                      style: TextStyle(
-                        fontSize: 8,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2,
-                        color: block.enabled
-                            ? accentColor
-                            : BossColors.textDim,
-                      ),
-                    ),
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: block.enabled ? BossColors.led : BossColors.ledOff,
-                        boxShadow: block.enabled
-                            ? [
-                                BoxShadow(
-                                  color: BossColors.led.withOpacity(0.7),
-                                  blurRadius: 5,
-                                ),
-                              ]
-                            : null,
-                      ),
-                    ),
-                  ],
-                ),
-                // Mini icon area (accent circle or bar)
-                Container(
-                  width: 40,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: BossColors.surfaceDarker,
-                    borderRadius: BorderRadius.circular(5),
-                    border: Border.all(
-                      color: block.enabled
-                          ? accentColor.withOpacity(0.3)
-                          : BossColors.outline.withOpacity(0.3),
-                      width: 1,
-                    ),
-                  ),
-                  child: Center(
-                    child: Text(
-                      block.enabled ? '■' : '□',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: block.enabled
-                            ? accentColor.withOpacity(0.7)
-                            : BossColors.textDim.withOpacity(0.35),
-                      ),
-                    ),
-                  ),
-                ),
-                // Sub-label
-                Text(
-                  block.subLabel,
-                  style: const TextStyle(
-                    fontSize: 7,
-                    letterSpacing: 0.2,
-                    height: 1.2,
-                    color: BossColors.textSecondary,
-                  ),
-                  textAlign: TextAlign.center,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Block parameter bottom sheet
-// ---------------------------------------------------------------------------
-
-class _BlockParamSheet extends StatefulWidget {
-  const _BlockParamSheet({required this.block});
-  final _MockBlock block;
-
-  @override
-  State<_BlockParamSheet> createState() => _BlockParamSheetState();
-}
-
-class _BlockParamSheetState extends State<_BlockParamSheet> {
-  // Local mock state for all faders — changes are NOT sent to the amp here.
-  double _gain = 48;
-  double _bass = 50;
-  double _mid = 50;
-  double _treble = 50;
-  double _mix = 100;
-  double _out = 48;
-  double _param1 = 50;
-  double _param2 = 50;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: BossColors.surfaceDarker,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        border: Border(top: BorderSide(color: BossColors.subtleBorder, width: 1)),
-      ),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Handle bar
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: BossColors.outline,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            _buildHeader(),
-            const SizedBox(height: 14),
-            _buildParams(),
-            const SizedBox(height: 10),
-            _buildOfflineNotice(context),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeader() {
-    final accentColor =
-        BossColors.blockColors[widget.block.colorKey] ?? BossColors.textDim;
     return Row(
       children: [
+        _HeaderArrow(
+          icon: Icons.chevron_left,
+          onTap: () => _switchBankSlot((activeBankSlot - 1 + 7) % 7),
+        ),
+        const SizedBox(width: 4),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          width: tileSize,
+          height: tileSize,
           decoration: BoxDecoration(
-            border: Border.all(
-                color: accentColor.withOpacity(0.6), width: 1.5),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Text(
-            widget.block.label,
-            style: TextStyle(
-              fontSize: 9,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 1.6,
-              color: accentColor,
-            ),
+            color: slotColor,
+            borderRadius: BorderRadius.circular(8),
+            boxShadow: [
+              BoxShadow(
+                color: slotColor.withValues(alpha: 0.5),
+                blurRadius: 10,
+                spreadRadius: 1,
+              ),
+            ],
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: Text(
-            widget.block.subLabel,
-            style: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w500,
-              letterSpacing: 0.5,
-              color: BossColors.textPrimary,
-            ),
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-        // Active LED
-        Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: widget.block.enabled ? BossColors.led : BossColors.ledOff,
-            boxShadow: widget.block.enabled
-                ? [
-                    BoxShadow(
-                      color: BossColors.led.withOpacity(0.6),
-                      blurRadius: 8,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    child: GestureDetector(
+                      key: const ValueKey('preset-name'),
+                      onTap: () => _renamePreset(preset.name),
+                      behavior: HitTestBehavior.opaque,
+                      child: Text(
+                        preset.name,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.5,
+                          color: BossColors.textPrimary,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ]
-                : null,
+                  ),
+                  GestureDetector(
+                    key: const ValueKey('tuner-button'),
+                    onTap: () => _stub('Tuner — coming soon'),
+                    behavior: HitTestBehavior.opaque,
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      child: Icon(
+                        Icons.tune,
+                        size: 15,
+                        color: BossColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'BANK A · SLOT ${activeBankSlot + 1}'
+                '${ampState.isDirty ? ' · EDITED' : ''}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 8,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.4,
+                  color: BossColors.textDim,
+                ),
+              ),
+            ],
+          ),
+        ),
+        _HeaderArrow(
+          icon: Icons.chevron_right,
+          onTap: () => _switchBankSlot((activeBankSlot + 1) % 7),
+        ),
+        GestureDetector(
+          key: const ValueKey('top-panel-chevron'),
+          onTap: _toggleExpanded,
+          behavior: HitTestBehavior.opaque,
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: Container(
+              width: 22,
+              height: 22,
+              decoration: const BoxDecoration(
+                color: BossColors.translucentButton,
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                _isExpanded
+                    ? Icons.keyboard_arrow_up
+                    : Icons.keyboard_arrow_down,
+                size: 18,
+                color: Colors.white,
+              ),
+            ),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildParams() {
-    if (widget.block.label == 'NAM') return _buildNamParams();
-    if (!widget.block.enabled) return _buildBypassedPlaceholder();
-    return _buildGenericParams();
-  }
+  // ── Collapsed: [OUT] header + compact vol [CPU] ──────────────────────────
 
-  /// NAM block: 6 faders — Gain, Bass, Mid, Treble, Mix, Out.
-  Widget _buildNamParams() {
-    return Column(
-      children: [
-        BossFader(
-          label: 'Gain',
-          value: _gain,
-          min: 0,
-          max: 96,
-          onChanged: (v) => setState(() => _gain = v),
-        ),
-        const SizedBox(height: 4),
-        BossFader(
-          label: 'Bass',
-          value: _bass,
-          min: 0,
-          max: 100,
-          onChanged: (v) => setState(() => _bass = v),
-        ),
-        const SizedBox(height: 4),
-        BossFader(
-          label: 'Mid',
-          value: _mid,
-          min: 0,
-          max: 100,
-          onChanged: (v) => setState(() => _mid = v),
-        ),
-        const SizedBox(height: 4),
-        BossFader(
-          label: 'Treble',
-          value: _treble,
-          min: 0,
-          max: 100,
-          onChanged: (v) => setState(() => _treble = v),
-        ),
-        const SizedBox(height: 4),
-        BossFader(
-          label: 'Mix',
-          value: _mix,
-          min: 0,
-          max: 100,
-          onChanged: (v) => setState(() => _mix = v),
-        ),
-        const SizedBox(height: 4),
-        BossFader(
-          label: 'Out',
-          value: _out,
-          min: 0,
-          max: 96,
-          onChanged: (v) => setState(() => _out = v),
-        ),
-      ],
-    );
-  }
-
-  /// Bypassed blocks: simple placeholder.
-  Widget _buildBypassedPlaceholder() {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 24),
-      alignment: Alignment.center,
-      child: Column(
+  Widget _buildCollapsed(
+    AmpState ampState,
+    MeterLevels meters,
+    bool isConnected,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+      child: Row(
         children: [
-          Icon(
-            Icons.block_outlined,
-            size: 28,
-            color: BossColors.textDim.withOpacity(0.45),
+          BossVerticalMeter(
+            label: 'OUT',
+            value: meters.output,
+            connected: isConnected,
           ),
-          const SizedBox(height: 8),
-          const Text(
-            'Block bypassed',
-            style: TextStyle(
-              fontSize: 12,
-              letterSpacing: 0.5,
-              color: BossColors.textDim,
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(ampState, compact: true),
+                const SizedBox(height: 6),
+                _buildVolFader(ampState.currentPreset, height: 40),
+              ],
             ),
           ),
-          const SizedBox(height: 4),
-          const Text(
-            'Tap the power LED on the block to enable.',
-            style: TextStyle(
-              fontSize: 9,
-              letterSpacing: 0.3,
-              color: BossColors.textDim,
-            ),
-            textAlign: TextAlign.center,
+          const SizedBox(width: 8),
+          BossVerticalMeter(
+            label: 'CPU',
+            value: meters.cpu,
+            connected: isConnected,
           ),
         ],
       ),
     );
   }
 
-  /// Generic active blocks: 2 mock faders.
-  Widget _buildGenericParams() {
+  // ── Expanded body ─────────────────────────────────────────────────────────
+
+  Widget _buildExpanded(AmpState ampState, MeterLevels meters) {
+    const divider =
+        Divider(color: BossColors.subtleBorder, thickness: 1, height: 1);
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        BossFader(
-          label: 'Level',
-          value: _param1,
-          min: 0,
-          max: 100,
-          onChanged: (v) => setState(() => _param1 = v),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+          child: _buildHeader(ampState, compact: false),
         ),
-        const SizedBox(height: 4),
-        BossFader(
-          label: 'Mix',
-          value: _param2,
-          min: 0,
-          max: 100,
-          onChanged: (v) => setState(() => _param2 = v),
+        divider,
+        // 1. Patch state pill
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: PatchStatePill(state: ampState.patchState),
+          ),
+        ),
+        // 2. PATCH VOL
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 2, 10, 4),
+          child: _buildVolFader(ampState.currentPreset, height: 60),
+        ),
+        divider,
+        // 3. Action buttons
+        Padding(
+          padding: const EdgeInsets.all(10),
+          child: _buildActionButtons(ampState),
+        ),
+        divider,
+        // 4. Bank strip + MATCH LEVELS
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+          child: _buildSlotTiles(ampState.activeBankSlot, meters.bankPeaks),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+          child: Center(
+            child: BossActionButton(
+              label: 'MATCH LEVELS',
+              icon: const Icon(Icons.equalizer, size: 13),
+              onTap: () => _stub('Match Levels — coming soon'),
+            ),
+          ),
+        ),
+        divider,
+        // 5. OUTPUT + CPU meters
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
+          child: _buildMeters(meters),
         ),
       ],
     );
   }
 
-  Widget _buildOfflineNotice(BuildContext context) {
-    return Consumer(
-      builder: (_, ref, __) {
-        final isConnected = ref.watch(conn_state.isConnectedProvider);
-        if (isConnected) return const SizedBox.shrink();
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: BossColors.bankOrange.withOpacity(0.1),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: BossColors.bankOrange.withOpacity(0.4),
-              width: 1,
+  // ── Action buttons grid (2 rows × 4 cols) ─────────────────────────────────
+
+  Widget _buildActionButtons(AmpState ampState) {
+    final notifier = ref.read(ampProvider.notifier);
+    Widget button(String label, IconData icon, VoidCallback? onTap) =>
+        Expanded(
+          child: BossActionButton(
+            label: label,
+            icon: Icon(icon, size: 13),
+            onTap: onTap,
+          ),
+        );
+    const gap = SizedBox(width: 6);
+
+    return Column(
+      children: [
+        Row(
+          children: [
+            button('AMP', Icons.save_alt,
+                () => _stub('Save to Amp — coming soon')),
+            gap,
+            button('PHONE', Icons.smartphone,
+                () => _stub('Save to Phone — coming soon')),
+            gap,
+            button('SHARE QR', Icons.qr_code,
+                () => _stub('Share QR — coming soon')),
+            gap,
+            button('LOAD QR', Icons.qr_code_scanner,
+                () => _stub('Load QR — coming soon')),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            button('UNDO', Icons.undo,
+                ampState.canUndo ? notifier.undo : null),
+            gap,
+            button('REDO', Icons.redo,
+                ampState.canRedo ? notifier.redo : null),
+            gap,
+            button('MORE', Icons.more_horiz,
+                () => _stub('More — coming soon')),
+            gap,
+            button('OPTIMIZE', Icons.auto_fix_high, notifier.optimizeChain),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // ── 7 slot tiles ──────────────────────────────────────────────────────────
+
+  Widget _buildSlotTiles(int activeBankSlot, List<double> peaks) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: List.generate(7, (i) {
+        return Expanded(
+          child: Padding(
+            padding: EdgeInsets.only(left: i > 0 ? 4 : 0),
+            child: _SlotTile(
+              index: i,
+              name: _presetNames[i],
+              color: BossColors.bank[i % BossColors.bank.length],
+              isActive: i == activeBankSlot,
+              peak: i < peaks.length ? peaks[i] : 0,
+              onTap: () => _switchBankSlot(i),
             ),
           ),
-          child: const Row(
+        );
+      }),
+    );
+  }
+
+  // ── PATCH VOL fader ───────────────────────────────────────────────────────
+
+  Widget _buildVolFader(Preset preset, {required double height}) {
+    return BossFader(
+      label: 'PATCH VOL',
+      value: preset.masterVolume.toDouble(),
+      min: 0,
+      max: 100,
+      height: height,
+      labelWidth: 72,
+      onChanged: (v) =>
+          ref.read(ampProvider.notifier).setMasterVolume(v.round()),
+    );
+  }
+
+  // ── OUTPUT / CPU meters (mock until NP page 8 is wired) ───────────────────
+
+  Widget _buildMeters(MeterLevels meters) {
+    return Row(
+      children: [
+        Expanded(child: _buildMeterCard('OUTPUT', meters.output)),
+        const SizedBox(width: 8),
+        Expanded(child: _buildMeterCard('CPU', meters.cpu)),
+      ],
+    );
+  }
+
+  Widget _buildMeterCard(String label, double fill) {
+    final clamped = fill.clamp(0.0, 1.0);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: BossColors.recess,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: BossColors.subtleBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Icon(
-                Icons.wifi_off_rounded,
-                size: 13,
-                color: BossColors.bankOrange,
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 8,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.4,
+                  color: BossColors.textDim,
+                ),
               ),
-              SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  'OFFLINE — changes stored locally. Connect amp to send.',
-                  style: TextStyle(
-                    fontSize: 8,
-                    letterSpacing: 0.9,
-                    fontWeight: FontWeight.w500,
-                    color: BossColors.bankOrange,
+              Text(
+                '${(clamped * 100).round()}%',
+                style: const TextStyle(
+                  fontFamily: 'ShareTechMono',
+                  fontSize: 10,
+                  color: BossColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Stack(
+            children: [
+              Container(
+                height: 8,
+                decoration: BoxDecoration(
+                  color: BossColors.track,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              FractionallySizedBox(
+                widthFactor: clamped,
+                child: Container(
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: BossColors.led,
+                    borderRadius: BorderRadius.circular(4),
                   ),
                 ),
               ),
             ],
           ),
-        );
-      },
+        ],
+      ),
+    );
+  }
+}
+
+class _HeaderArrow extends StatelessWidget {
+  const _HeaderArrow({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Icon(icon, color: BossColors.textPrimary, size: 24),
+      ),
     );
   }
 }
 
 // =============================================================================
-// 6. PRESET FOOTSWITCH STRIP — 7 tappable preset buttons at the bottom
+// Decorative fader-cap strip across the top of the panel
 // =============================================================================
 
-/// Compact 7-button strip pinned to the bottom of the AMP screen.
-///
-/// Numbers 1–7 are shown above each button.  The active slot is highlighted
-/// with a teal accent.  Tapping changes [AmpState.activeBankSlot] locally;
-/// when connected the MIDI program change is also sent via [AmpNotifier].
-class _PresetFootswitchStrip extends ConsumerWidget {
-  const _PresetFootswitchStrip();
-
-  static const _presetNames = [
-    'Twin Reverb 73',
-    'Dumble SSS',
-    'Dumble ODS',
-    'Marshall JTM45',
-    'Hotone OMNI AC',
-    'HB CLP5 Parlor',
-    'Vox AC30',
-  ];
+class _FaderCapStrip extends StatelessWidget {
+  const _FaderCapStrip();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final activeBankSlot = ref.watch(ampProvider).activeBankSlot;
-    final notifier = ref.read(ampProvider.notifier);
-
-    return Container(
-      height: 80,
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-      decoration: const BoxDecoration(
-        color: BossColors.surfaceDarker,
-        border: Border(
-          top: BorderSide(color: BossColors.subtleBorder, width: 1),
-        ),
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.only(top: 8),
+      child: SizedBox(
+        height: 20,
+        child: CustomPaint(painter: _FaderCapPainter()),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
-        children: List.generate(7, (i) {
-          final isActive = i == activeBankSlot;
-          final name = _presetNames[i];
-          return Expanded(
-            child: GestureDetector(
-              onTap: () => notifier.selectBankSlot(i),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+    );
+  }
+}
+
+class _FaderCapPainter extends CustomPainter {
+  const _FaderCapPainter();
+
+  static const int _count = 5;
+  static const double _capWidth = 8;
+  static const double _capHeight = 20;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Evenly spaced: equal gaps between caps and at both edges.
+    final gap = (size.width - _count * _capWidth) / (_count + 1);
+    for (var i = 0; i < _count; i++) {
+      final left = gap + i * (_capWidth + gap);
+      final rect = Rect.fromLTWH(left, 0, _capWidth, _capHeight);
+      final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(4));
+      canvas.drawRRect(
+        rrect.shift(const Offset(0, 1.5)),
+        Paint()
+          ..color = Colors.black.withValues(alpha: 0.45)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.5),
+      );
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [BossColors.faderCapTop, BossColors.faderCapBottom],
+          ).createShader(rect),
+      );
+      canvas.drawLine(
+        Offset(left + 2, 2),
+        Offset(left + _capWidth - 2, 2),
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.35)
+          ..strokeWidth = 1,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+// =============================================================================
+// 3. SLOT TILE — 48×56 colour swatch, slot number, peak bar; caption below
+// =============================================================================
+
+class _SlotTile extends StatelessWidget {
+  const _SlotTile({
+    required this.index,
+    required this.name,
+    required this.color,
+    required this.isActive,
+    required this.peak,
+    required this.onTap,
+  });
+
+  final int index;
+  final String name;
+  final Color color;
+  final bool isActive;
+
+  /// Last measured peak level, 0.0–1.0.
+  final double peak;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 48),
+              child: Container(
+                height: 56,
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color: isActive ? color : color.withValues(alpha: 0.75),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                foregroundDecoration: isActive
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.white, width: 2),
+                      )
+                    : null,
+                child: Stack(
                   children: [
-                    // Slot number above the button
-                    Text(
-                      '${i + 1}',
-                      style: TextStyle(
-                        fontSize: 8,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.5,
-                        color: isActive ? BossColors.led : BossColors.textDim,
+                    Positioned(
+                      left: 5,
+                      top: 4,
+                      child: Text(
+                        '${index + 1}',
+                        style: TextStyle(
+                          fontSize: 8,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white.withValues(alpha: 0.8),
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    // Preset button
-                    Container(
-                      height: 46,
-                      decoration: BoxDecoration(
-                        color: isActive
-                            ? BossColors.led.withOpacity(0.12)
-                            : BossColors.recess,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color:
-                              isActive ? BossColors.led : BossColors.outline,
-                          width: isActive ? 1.5 : 1.0,
-                        ),
-                        boxShadow: isActive
-                            ? [
-                                BoxShadow(
-                                  color: BossColors.led.withOpacity(0.22),
-                                  blurRadius: 10,
-                                ),
-                              ]
-                            : null,
-                      ),
-                      alignment: Alignment.center,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 3),
-                        child: Text(
-                          name,
-                          style: TextStyle(
-                            fontSize: 7,
-                            fontWeight: isActive
-                                ? FontWeight.w600
-                                : FontWeight.w400,
-                            letterSpacing: 0.2,
-                            height: 1.2,
-                            color: isActive
-                                ? BossColors.led
-                                : BossColors.textSecondary,
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 3,
+                      child: ColoredBox(
+                        color: Colors.black.withValues(alpha: 0.35),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: FractionallySizedBox(
+                            key: ValueKey('bank-peak-$index'),
+                            widthFactor: peak.clamp(0.0, 1.0),
+                            heightFactor: 1,
+                            child: const ColoredBox(color: BossColors.led),
                           ),
-                          textAlign: TextAlign.center,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ),
@@ -1220,8 +835,126 @@ class _PresetFootswitchStrip extends ConsumerWidget {
                 ),
               ),
             ),
-          );
-        }),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            bankTileShortName(name),
+            maxLines: 1,
+            overflow: TextOverflow.clip,
+            softWrap: false,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 9,
+              color: Colors.white,
+              letterSpacing: 0.1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// 4. SIGNAL CHAIN MODULE — zig-zag chain using the real ChainStrip widget
+// =============================================================================
+
+/// BossModule wrapper that places the zig-zag [ChainStrip] in a card with
+/// a 'Signal Chain' header, OPTIMIZE and DRY buttons and CPU HIGH warning.
+class _SignalChainModule extends ConsumerWidget {
+  const _SignalChainModule();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cpuHigh = ref.watch(meterLevelsProvider).isCpuHigh;
+    final isDry = ref.watch(ampProvider.select((s) => s.isDryMode));
+    return BossModule(
+      title: 'Signal Chain',
+      padding: const EdgeInsets.fromLTRB(10, 14, 10, 12),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (cpuHigh) ...[
+            const _CpuHighBadge(),
+            const SizedBox(width: 6),
+          ],
+          BossActionButton(
+            label: 'OPTIMIZE',
+            icon: const Icon(Icons.auto_fix_high, size: 12),
+            onTap: () => ref.read(ampProvider.notifier).optimizeChain(),
+          ),
+          const SizedBox(width: 6),
+          BossActionButton(
+            label: 'DRY',
+            activeColor: isDry ? BossColors.ledRed : null,
+            icon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                BossLed(isOn: isDry, isRed: true, size: 6),
+                const SizedBox(width: 3),
+                const Icon(Icons.do_not_disturb_alt, size: 12),
+              ],
+            ),
+            onTap: () => ref.read(ampProvider.notifier).toggleDryMode(),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isDry) const _DryBanner(),
+          const ChainStrip(),
+        ],
+      ),
+    );
+  }
+}
+
+class _DryBanner extends StatelessWidget {
+  const _DryBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      color: BossColors.ledRed.withValues(alpha: 0.18),
+      alignment: Alignment.center,
+      child: const Text(
+        'DRY — CHAIN BYPASSED',
+        style: TextStyle(
+          fontSize: 8,
+          letterSpacing: 1.4,
+          fontWeight: FontWeight.w600,
+          color: BossColors.ledRed,
+        ),
+      ),
+    );
+  }
+}
+
+class _CpuHighBadge extends StatelessWidget {
+  const _CpuHighBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: BossColors.ledRed.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: BossColors.ledRed),
+      ),
+      child: const Text(
+        'CPU HIGH',
+        style: TextStyle(
+          fontSize: 8,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1.2,
+          color: BossColors.ledRed,
+        ),
       ),
     );
   }
