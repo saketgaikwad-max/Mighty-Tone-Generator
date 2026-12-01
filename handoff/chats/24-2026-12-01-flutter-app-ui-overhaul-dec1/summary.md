@@ -64,6 +64,9 @@ Workspace rule `.cursor/rules/no-silent-regressions.mdc` updated to the r24 NAM 
 6. **BLE wiring + DRY edge cases** — wire `setSlotEnabled` send (s2-amp-notifier); block undo/redo, `togglePeq`, `loadCapture` while DRY is active.
 7. **DRY Route B** — firmware live-bypass flag (no mute, no NAM reset). Check against North Star before starting.
 8. **Device + hardware verification** — rebuild on iPhone for the overhaul; on the amp, verify the CC 24–26 wiring, `0x0D` reorder, and bypass model bits. Deferred UI items: F009 BOOST footswitch + MODE switcher (needs protocol), confirm the removal of "TAP TO EDIT".
+9. **s2-device-session** — BLE connect, NP handshake, real amp state sync (next sprint, together with the block picker and Option B starting chain).
+10. **iOS signing certificate** — export it from this Mac (Keychain → .p12) before switching laptops.
+11. **rclone Google Drive** — OAuth still not completed (see chat 23); Drive backups are skipped until it is.
 
 ## Key files
 

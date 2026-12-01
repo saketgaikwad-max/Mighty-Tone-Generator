@@ -25,7 +25,7 @@
 | 21 | 2026-11-23 | flutter-app | Space Tones context skill session — context review | [21-2026-11-23-flutter-app-space-tones-context](21-2026-11-23-flutter-app-space-tones-context/) |
 | 22 | 2026-11-24 | flutter-app | Stage 0 library features — NAM library + Tone3000 browse | [22-2026-11-24-flutter-app-stage0-library](22-2026-11-24-flutter-app-stage0-library/) |
 | 23 | 2026-11-26 | misc | Install + configure rclone with Google Drive | [23-2026-11-26-misc-rclone-gdrive-setup](23-2026-11-26-misc-rclone-gdrive-setup/) |
-| 24 | 2026-12-01 | flutter-app | AMP screen UI overhaul — meters, chain 2×6, DRY button, protocol bug fixes, PEQ + chain research (269 tests) | [24-2026-12-01-flutter-app-ui-overhaul-dec1](24-2026-12-01-flutter-app-ui-overhaul-dec1/) |
+| 24 | 2026-12-01 | flutter-app | AMP screen full UI overhaul — meters, chain 2×6, DRY button, 7 bug fixes | [24-2026-12-01-flutter-app-ui-overhaul-dec1](24-2026-12-01-flutter-app-ui-overhaul-dec1/) |
 
 ---
 
